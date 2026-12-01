@@ -968,6 +968,46 @@ def crear_orden_compra(conn, proveedor_id, departamento, lineas, fecha=None,
     return orden(conn, doc_id)
 
 
+def crear_ordenes_en_lote(conn, grupos, usuario=None):
+    """Varias órdenes de una vez, una por proveedor y bodega. Devuelve qué salió y qué no.
+
+    DE DÓNDE SALE. El pedido sugerido de una semana son 223 productos de 18 proveedores
+    repartidos en 6 bodegas: armarlas a mano es abrir la ventana de «nueva orden»
+    dieciocho veces y copiar las cantidades. Hecho así, no se hace.
+
+    UNA POR PROVEEDOR Y BODEGA, que es lo que pidió el lodge: cada bodega lleva su
+    inventario aparte, así que cada una tiene su orden, su número y su control. Un solo
+    proveedor puede generar cinco.
+
+    NACEN SOLICITADAS, QUE ES UN BORRADOR. No sale nada al proveedor hasta que alguien
+    abra la orden, la mire y la marque como enviada. Generar en lote es seguro
+    justamente porque generar no es enviar; por eso no hay —a propósito— un botón que
+    mande todas de una vez.
+
+    UNA QUE FALLA NO TUMBA A LAS DEMÁS. Si un grupo trae un código sin ficha, esa orden
+    no se crea y las otras diecisiete sí: decirle a alguien «no se creó ninguna porque un
+    producto no tiene ficha» es hacerle perder el trabajo de las que sí estaban bien.
+    """
+    creadas, fallos = [], []
+    for g in (grupos or []):
+        etiqueta = {"proveedor": g.get("proveedor"),
+                    "departamento": g.get("departamento")}
+        try:
+            o = crear_orden_compra(
+                conn, g.get("proveedor_id"), g.get("departamento"),
+                g.get("lineas") or [],
+                solicitado_por=normalizar_texto(g.get("solicitado_por")),
+                observaciones=normalizar_texto(g.get("observaciones")),
+                usuario=usuario)
+        except ValueError as e:
+            fallos.append({**etiqueta, "motivo": str(e)})
+            continue
+        o.pop("lineas", None)
+        o.pop("pasos", None)
+        creadas.append(o)
+    return {"creadas": creadas, "fallos": fallos}
+
+
 def orden(conn, doc_id):
     """Una orden de compra entera: cabecera, líneas, estado y total."""
     d = conn.execute(
@@ -1058,8 +1098,12 @@ def orden(conn, doc_id):
     # orden pareciera cobrada de menos cuando lo que pasó es que se pagó de más.
     salida["acreditado"] = sum(cr["monto"] or 0 for cr in salida["creditos"]
                                if cr["tipo"] == "NOTA")
-    salida["total"] = salida["total"] - salida["acreditado"]
-    salida["total_a_pagar"] = salida["total"]
+    # Y LO QUE SE COMIÓ EL LODGE, aparte. Sumado al rebajo haría que la orden pareciera
+    # cobrada de menos cuando lo que pasó es que se pagó de más — pero callado, nadie
+    # sabría nunca cuánto cuesta al año no reclamar.
+    salida["asumido"] = sum(cr["monto"] or 0 for cr in salida["creditos"]
+                            if cr["tipo"] == "ASUMIDO")
+    salida["total_a_pagar"] = salida["total"] - salida["acreditado"]
     # PENDIENTE DE RECLAMAR mientras falte algo y nadie lo haya cerrado, ni con nota ni
     # asumiéndolo. Es lo que arma la lista de reclamos.
     salida["pendiente_de_credito"] = bool(con_falta) and not salida["creditos"]
@@ -1350,14 +1394,22 @@ def registrar_credito(conn, doc_id, tipo="NOTA", numero=None, fecha=None, monto=
     if tipo == "ASUMIDO" and not motivo:
         raise ValueError(
             "Para cerrar un faltante sin nota de crédito hay que escribir por qué.")
+    # EL MONTO SE GUARDA TAMBIÉN CUANDO SE ASUME, y no es un detalle de más: cuánto se
+    # comió el lodge en faltantes durante el año es un número que hace falta, y si no se
+    # anota aquí no se anota en ningún lado.
+    #
+    # Que no cuente como rebajo lo decide UNA sola línea —la suma de `acreditado` mira el
+    # tipo— y no el hecho de guardarlo vacío. Con las dos cosas a la vez, la regla estaba
+    # escrita dos veces y la prueba que la vigilaba pasaba por el lado equivocado: con el
+    # filtro deshecho seguía en verde. Lo destapó la vuelta atrás.
+    monto = centimos(monto)
     if tipo == "NOTA":
-        monto = centimos(monto)
         if monto is None:
             raise ValueError("Falta por cuánto es la nota de crédito.")
         if monto <= 0:
             raise ValueError("La nota de crédito tiene que ser mayor que cero.")
-    else:
-        monto = None
+    elif monto is not None and monto < 0:
+        raise ValueError("Lo que se asume no puede ser negativo.")
     if not o["lineas_con_diferencia"]:
         raise ValueError(
             "Esa orden llegó completa: no hay nada que acreditar. Si falta algo, "

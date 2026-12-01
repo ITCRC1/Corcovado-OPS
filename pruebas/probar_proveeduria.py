@@ -1355,10 +1355,10 @@ def la_pantalla_lleva_del_sugerido_a_la_orden(c):
     with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()
     c.cierto("function verSugeridoPv(" in pantalla, "la pantalla tiene «Qué pedir»")
-    c.cierto("function ordenDesdeSugeridoPv(" in pantalla,
-             "y lleva de la sugerencia a la orden sin copiar nada a mano")
+    c.cierto("function generarOrdenesPv(" in pantalla,
+             "y lleva de la sugerencia a las ordenes sin copiar nada a mano")
     i = pantalla.find("function pintarSugeridoPv(")
-    fn = pantalla[i:pantalla.find("\n// De la sugerencia", i)]
+    fn = pantalla[i:pantalla.find("\n// DE LA SUGERENCIA A LAS ÓRDENES", i)]
     c.cierto("ocupacion_pct" in fn, "enseña con que ocupacion se calculo")
     c.cierto("s.desde" in fn and "s.hasta" in fn, "y para que fechas")
     c.cierto("sin_nivel" in fn, "y cuantos productos quedan fuera por no tener minimo")
@@ -2170,7 +2170,7 @@ def la_pantalla_abre_en_el_dia_y_deja_llegar_a_lo_pendiente(c):
 
     # Y una orden recien creada tiene que SALIR en la lista. Con el filtro puesto en otro
     # dia, crearla dejaba un aviso de «orden creada» y una lista donde no estaba.
-    for crear in ("guardarNuevaCompraPv", "ordenDesdeSugeridoPv"):
+    for crear in ("guardarNuevaCompraPv", "generarOrdenesPv"):
         i = pantalla.find(f"function {crear}(")
         cuerpo = pantalla[i:pantalla.find("\n}", pantalla.find("verComprasPv(", i))]
         c.cierto(i > 0 and 'verComprasPv({ vista: "dia"' in cuerpo,
@@ -2851,10 +2851,13 @@ def asumir_un_faltante_pide_un_motivo(c):
     except ValueError as e:
         c.cierto("por qué" in str(e), "y pedir que se escriba por que")
 
-    o = pv.registrar_credito(conn, doc, tipo="ASUMIDO",
+    # CON SU MONTO: cuanto se comio el lodge es un numero que hace falta, y si no se
+    # anota aqui no se anota en ningun lado.
+    o = pv.registrar_credito(conn, doc, tipo="ASUMIDO", monto="1000",
                              motivo="El proveedor no acredita menos de 5.000",
                              usuario="gerencia")
     c.igual(o["pendiente_de_credito"], False, "cerrado, deja de salir en la lista")
+    c.igual(o["asumido"], 100000, "queda anotado cuanto se comio el lodge")
     c.igual(o["acreditado"], 0, "pero NO cuenta como rebajo")
     c.igual(o["total_a_pagar"], o["total"], "se paga la orden entera")
     c.igual(o["creditos"][0]["motivo"], "El proveedor no acredita menos de 5.000",
@@ -2960,6 +2963,119 @@ def el_camino_entero_del_reclamo_por_la_pantalla(c):
                       pantalla.find("// LA LISTA DE LO QUE HAY QUE RECLAMARLE")]
     c.cierto("subirPruebasPv(" in bloque,
              "el papel de la nota se adjunta como cualquier otra prueba")
+    # Y LO ASUMIDO SE ENSEÑA, aparte del rebajo. Si no se ve, nadie sabe nunca cuanto
+    # cuesta al año no reclamar.
+    c.cierto("se asumieron: se pagan igual" in pantalla,
+             "la pantalla enseña lo que el lodge se comio, sin restarlo")
+
+
+# ---------------------------------------------------------------------------
+# Fase 5: las ordenes del sugerido, generadas en lote
+# ---------------------------------------------------------------------------
+
+def el_sugerido_genera_una_orden_por_proveedor_y_bodega(c):
+    """CADA BODEGA LLEVA SU INVENTARIO APARTE, asi que cada una tiene su orden, su numero
+    y su control. Lo pidio el lodge.
+
+    Antes el boton creaba UNA orden con la primera bodega y avisaba «para las otras,
+    repeti el paso cambiando de bodega arriba»: pedirle a alguien que haga a mano lo que
+    la pantalla ya sabe."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    prov = _proveedor(conn)
+
+    d = pv.crear_ordenes_en_lote(conn, [
+        {"proveedor_id": prov, "proveedor": "BELCA", "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 5}]},
+        {"proveedor_id": prov, "proveedor": "BELCA", "departamento": "BAR EL BOSQUE",
+         "lineas": [{"codigo": "111180", "cantidad": 3}]},
+    ], usuario="bodega")
+    c.igual(len(d["creadas"]), 2, "el mismo proveedor genera una orden por bodega")
+    c.igual(d["fallos"], [], "y ninguna falla")
+    c.igual(sorted(o["departamento"] for o in d["creadas"]),
+            ["BAR EL BOSQUE", "F&B"], "cada una con la suya")
+    c.cierto(d["creadas"][0]["numero"] != d["creadas"][1]["numero"],
+             "y cada una con su numero")
+
+    # NACEN SOLICITADAS: son borradores. No sale nada al proveedor hasta que alguien las
+    # abra, las revise y las marque como enviadas.
+    c.cierto(all(o["estado"] == "Solicitado" for o in d["creadas"]),
+             "nacen solicitadas, que es un borrador")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], 15,
+            "y no tocan el inventario")
+    conn.close()
+
+
+def una_orden_que_falla_no_tumba_a_las_demas(c):
+    """Decirle a alguien «no se creo ninguna porque un producto no tiene ficha» es
+    hacerle perder el trabajo de las diecisiete que si estaban bien."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    prov = _proveedor(conn)
+
+    d = pv.crear_ordenes_en_lote(conn, [
+        {"proveedor_id": prov, "proveedor": "BELCA", "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 2}]},
+        {"proveedor_id": prov, "proveedor": "BELCA", "departamento": "F&B",
+         "lineas": [{"codigo": "NOEXISTE", "cantidad": 1}]},
+        {"proveedor_id": None, "proveedor": None, "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 1}]},
+    ], usuario="bodega")
+    c.igual(len(d["creadas"]), 1, "la buena se crea igual")
+    c.igual(len(d["fallos"]), 2, "y las dos malas se devuelven")
+    c.cierto(any("catálogo" in f["motivo"] for f in d["fallos"]),
+             "diciendo cual es el problema de cada una")
+    c.cierto(any("proveedor" in f["motivo"] for f in d["fallos"]),
+             "tambien la que no tiene proveedor")
+    c.cierto(all(f["departamento"] for f in d["fallos"]),
+             "y de que bodega era, para poder ir a arreglarla")
+    conn.close()
+
+
+def la_pantalla_genera_en_lote_pero_no_manda_nada(c):
+    """GENERAR NO ES ENVIAR. Las ordenes nacen en borrador y no sale nada al proveedor
+    hasta que proveeduria abra cada una y la marque como enviada. Por eso generar
+    dieciocho de un golpe es seguro -- y por eso NO existe un boton que las mande todas,
+    ni aqui ni en el servidor."""
+    conn, _, _ = _importar()
+    prov = _proveedor(conn)
+    conn.close()
+    import main
+
+    admin = _usuario_con(usuario="gerencia", proveeduria="escribir")
+    d = main.proveeduria_crear_compras_en_lote({"grupos": [
+        {"proveedor_id": prov, "proveedor": "BELCA", "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 4}]},
+        {"proveedor_id": prov, "proveedor": "BELCA", "departamento": "BAR EL BOSQUE",
+         "lineas": [{"codigo": "111180", "cantidad": 2}]},
+    ]}, user=admin)
+    c.igual(len(d["creadas"]), 2, "el endpoint genera las dos")
+    c.cierto(all(o["estado"] == "Solicitado" for o in d["creadas"]),
+             "las dos en borrador")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function generarOrdenesPv(" in pantalla, "la pantalla genera en lote")
+    gen = pantalla[pantalla.find("async function generarOrdenesPv("):
+                   pantalla.find("// ---------- Órdenes de compra ----------")]
+    c.cierto("compras/lote" in gen, "contra el endpoint de lote")
+    c.cierto("quedan SOLICITADAS" in gen,
+             "y le dice a quien lo aprieta que nadie las mando")
+    c.cierto("d.fallos" in gen, "lo que no salio se dice, con su motivo")
+
+    # EL BOTON QUE NO EXISTE, y no puede aparecer por descuido: mandar en lote es lo
+    # unico de esta pantalla que no se puede deshacer desde aqui.
+    c.cierto("marcarPedidaPv(" in pantalla, "marcar como enviada sigue existiendo")
+    i = pantalla.find("async function generarOrdenesPv(")
+    c.cierto("marcarPedidaPv" not in pantalla[i:i + 2600],
+             "pero generar en lote NO manda ninguna")
+
+    pintar = pantalla[pantalla.find("function pintarSugeridoPv("):
+                      pantalla.find("async function generarOrdenesPv(")]
+    c.cierto("f.proveedor_id || 0}|${f.departamento" in pintar,
+             "y se agrupa por proveedor Y bodega, que es lo que hace una orden")
+    c.cierto("no tienen proveedor en la ficha" in pintar,
+             "lo que no se puede pedir se dice con su peso")
 
 
 PRUEBAS = [
@@ -3045,6 +3161,9 @@ PRUEBAS = [
     no_se_acredita_una_orden_que_llego_completa,
     la_lista_de_reclamos_ordena_por_lo_que_duele,
     el_camino_entero_del_reclamo_por_la_pantalla,
+    el_sugerido_genera_una_orden_por_proveedor_y_bodega,
+    una_orden_que_falla_no_tumba_a_las_demas,
+    la_pantalla_genera_en_lote_pero_no_manda_nada,
 ]
 
 

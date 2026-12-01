@@ -1515,6 +1515,26 @@ def proveeduria_crear_compra(payload: dict,
     return {"status": "ok", "orden": orden}
 
 
+@app.post("/api/proveeduria/compras/lote")
+def proveeduria_crear_compras_en_lote(payload: dict,
+                                      user: dict = Depends(exige("proveeduria",
+                                                                 escribir=True))):
+    """Genera varias órdenes del pedido sugerido, una por proveedor y bodega.
+
+    NACEN SOLICITADAS: son borradores. No sale nada al proveedor hasta que alguien abra
+    cada una, la revise y la marque como enviada — y por eso no existe un endpoint que
+    las mande todas de una vez.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        return {"status": "ok",
+                **pv.crear_ordenes_en_lote(conn, payload.get("grupos") or [],
+                                           usuario=user.get("usuario"))}
+    finally:
+        conn.close()
+
+
 @app.get("/api/proveeduria/compras/{doc_id}")
 def proveeduria_ver_compra(doc_id: int, user: dict = Depends(exige("proveeduria"))):
     import proveeduria as pv

@@ -7802,11 +7802,32 @@ function pintarSugeridoPv() {
   const s = window._pvSug || {};
   const caja = document.getElementById("pv-movimientos");
   const puede = puedeEscribir("proveeduria");
-  const porProveedor = {};
+  // SE AGRUPA POR PROVEEDOR **Y BODEGA**, porque cada grupo es exactamente UNA orden.
+  // Cada bodega lleva su inventario aparte, así que cada una tiene su orden, su número y
+  // su control. Un solo proveedor puede generar cinco: JMF surte BAR, HOUSEKEEPING,
+  // LAUNDRY, RESTAURANTE y STAFF COMEDOR.
+  //
+  // Antes se agrupaba solo por proveedor y el botón creaba UNA orden con la primera
+  // bodega, avisando «para las otras, repetí el paso cambiando de bodega arriba». Eso
+  // es pedirle a alguien que haga a mano lo que la pantalla ya sabe.
+  const grupos = [];
+  const indice = {};
   (s.filas || []).forEach(f => {
-    const k = f.proveedor || "— sin proveedor en la ficha —";
-    (porProveedor[k] = porProveedor[k] || []).push(f);
+    const k = `${f.proveedor_id || 0}|${f.departamento}`;
+    if (!indice[k]) {
+      indice[k] = { proveedor_id: f.proveedor_id, proveedor: f.proveedor,
+                    departamento: f.departamento, filas: [], costo: 0, sin_precio: 0 };
+      grupos.push(indice[k]);
+    }
+    const g = indice[k];
+    g.filas.push(f);
+    if (f.costo === null) g.sin_precio++; else g.costo += f.costo;
   });
+  // De más plata a menos: lo que más pesa se mira primero.
+  grupos.sort((a, b) => b.costo - a.costo);
+  const creables = grupos.filter(g => g.proveedor_id);
+  const huerfanos = grupos.filter(g => !g.proveedor_id);
+  window._pvGrupos = grupos;
 
   caja.innerHTML = `<div class="detail-panel" style="margin-top:12px;">
     <p style="font-weight:600;margin:0 0 2px;">Qué pedir
@@ -7840,26 +7861,64 @@ function pintarSugeridoPv() {
         ${s.proveedores_de_hoy.map(p => `${escaparHTML(p.nombre)}
           <span style="color:var(--muted);font-size:11px;">(entrega ${escaparHTML(p.dias_entrega || "—")})</span>`).join(" · ")}</p>` : ""}
 
+    <!-- LAS ÓRDENES QUE SE VAN A GENERAR, antes de generarlas. Cada grupo es una orden:
+         se puede destildar la que no se quiera. GENERAR NO ES ENVIAR — nacen
+         «Solicitadas», que es un borrador, y no sale nada al proveedor hasta que alguien
+         abra cada una y la marque como enviada. Por eso no hay un botón que las mande
+         todas: generar en lote es seguro justamente porque no manda nada. -->
+    ${puede && creables.length ? `
+      <div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;
+                  margin:0 0 12px;">
+        <p style="font-weight:600;font-size:12.5px;margin:0 0 2px;
+                  display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          Órdenes que se van a generar
+          <button class="btn btn-primary" style="padding:2px 10px;font-size:12px;"
+                  onclick="generarOrdenesPv()">Generar las marcadas</button></p>
+        <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px;">
+          Nacen <strong>solicitadas</strong>: son borradores. No sale nada al proveedor
+          hasta que proveeduría abra cada una, la revise y la marque como enviada.</p>
+        ${creables.map((g, i) => `
+          <label style="display:flex;gap:8px;align-items:baseline;font-size:12.5px;
+                        padding:2px 0;">
+            <input type="checkbox" class="pv-grupo" value="${i}" checked
+                   style="width:16px;height:16px;">
+            <span style="flex:1;min-width:0;">${escaparHTML(g.proveedor)}
+              <span style="color:var(--muted);">· ${escaparHTML(g.departamento)}</span></span>
+            <span style="color:var(--muted);white-space:nowrap;">${g.filas.length} prod.</span>
+            <span style="white-space:nowrap;min-width:84px;text-align:right;">${
+              g.sin_precio === g.filas.length ? "sin precios" : pvColones(g.costo)}</span>
+          </label>`).join("")}
+      </div>` : ""}
+
+    <!-- LO QUE NO SE PUEDE PEDIR, con su peso. Medido hoy: 136 de los 223 productos
+         sugeridos no tienen proveedor en la ficha — 61% de la sugerencia. Dejarlo como
+         un grupo más al final de la lista escondía que esa es la tarea más rentable que
+         hay: ponerle proveedor a esos productos desbloquea más que cualquier botón. -->
+    ${huerfanos.length ? `<p style="font-size:11.5px;color:var(--warn-text);
+        background:var(--warn-bg);border-radius:8px;padding:8px 11px;margin:0 0 12px;">
+      <strong>${huerfanos.reduce((n, g) => n + g.filas.length, 0)} producto(s)
+      no tienen proveedor en la ficha</strong> —
+      ${pvColones(huerfanos.reduce((n, g) => n + g.costo, 0))} en
+      ${huerfanos.map(g => escaparHTML(g.departamento)).join(", ")}— y por eso no pueden
+      entrar en ninguna orden. Se arregla en el catálogo, diciéndoles a quién se le
+      compran.</p>` : ""}
+
     ${!(s.filas || []).length ? `<p class="empty" style="padding:14px 0;">
       No hace falta pedir nada con esta ocupación.
       <small>${s.sin_nivel ? "Ojo: los productos sin mínimo puesto no se miran."
         : "Todo está por encima de su objetivo."}</small></p>` :
-    Object.entries(porProveedor).map(([prov, filas]) => `
+    grupos.map(g => `
       <p style="margin:12px 0 4px;font-weight:600;font-size:13px;">
-        ${escaparHTML(prov)}
-        <span style="font-weight:400;color:var(--muted);">— ${filas.length} producto(s)</span>
-        ${puede && filas[0].proveedor_id ? `<button class="btn"
-           style="padding:2px 9px;font-size:11.5px;margin-left:6px;"
-           onclick="ordenDesdeSugeridoPv(${filas[0].proveedor_id})">
-           Crear orden con esto</button>` : ""}</p>
+        ${escaparHTML(g.proveedor || "— sin proveedor en la ficha —")}
+        <span style="font-weight:400;color:var(--muted);">·
+          ${escaparHTML(g.departamento)} — ${g.filas.length} producto(s)</span></p>
       <table>
-        <tr><th>Producto</th><th>Bodega</th><th>Hay</th><th>En camino</th>
+        <tr><th>Producto</th><th>Hay</th><th>En camino</th>
           <th>Objetivo</th><th>Pedir</th><th>Costo</th></tr>
-        ${filas.map(f => `<tr>
+        ${g.filas.map(f => `<tr>
           <td>${escaparHTML(f.descripcion)}
             <span style="color:var(--muted);font-family:monospace;font-size:11px;">${escaparHTML(f.codigo)}</span>
             ${f.huerfano ? '<span class="badge" style="background:#E5A93B;color:#3A2B08;">sin ficha</span>' : ""}</td>
-          <td style="font-size:11.5px;color:var(--muted);">${escaparHTML(f.departamento)}</td>
           <td>${f.stock}</td>
           <td>${f.en_camino || 0}</td>
           <td title="mínimo ${f.minimo} · máximo ${f.maximo}">${f.objetivo}</td>
@@ -7877,38 +7936,51 @@ function pintarSugeridoPv() {
   </div>`;
 }
 
-// De la sugerencia a la orden, sin volver a escribir nada. Es el paso que hace que la
+// DE LA SUGERENCIA A LAS ÓRDENES, sin volver a escribir nada. Es el paso que hace que la
 // sugerencia sirva: una lista que hay que copiar a mano se deja de usar a la semana.
-async function ordenDesdeSugeridoPv(proveedorId) {
+//
+// GENERAR NO ES ENVIAR. Nacen «Solicitadas», que es un borrador: no sale nada al
+// proveedor hasta que proveeduría abra cada una, la revise y la marque como enviada. Por
+// eso generar dieciocho de un golpe es seguro — y por eso no hay, a propósito, un botón
+// que las mande todas.
+async function generarOrdenesPv() {
   const s = window._pvSug || {};
-  const filas = (s.filas || []).filter(f => f.proveedor_id === proveedorId);
-  if (!filas.length) return;
-  const depto = filas[0].departamento;
-  const otras = filas.filter(f => f.departamento !== depto);
-  if (otras.length && !confirm(
-      `Hay productos de varias bodegas (${[...new Set(filas.map(f => f.departamento))].join(", ")}).\n\n`
-    + `La orden se va a crear para ${depto}, con los ${filas.filter(f => f.departamento === depto).length} `
-    + "de esa bodega. Para las otras, repetí el paso cambiando de bodega arriba.\n\n¿Seguir?")) return;
-  const mias = filas.filter(f => f.departamento === depto);
-  const res = await fetchAuth(`${API}/api/proveeduria/compras`, {
+  const todos = window._pvGrupos || [];
+  const marcados = [...document.querySelectorAll(".pv-grupo:checked")]
+    .map(x => (todos.filter(g => g.proveedor_id))[parseInt(x.value, 10)])
+    .filter(Boolean);
+  if (!marcados.length) { avisar("Marcá al menos una orden", true); return; }
+
+  avisar(`Generando ${marcados.length} orden(es)…`);
+  const res = await fetchAuth(`${API}/api/proveeduria/compras/lote`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      proveedor_id: proveedorId, departamento: depto,
-      observaciones: `Pedido sugerido para ${s.desde} → ${s.hasta}`
-                   + ` · ocupación ${s.ocupacion_pct}%`,
-      lineas: mias.map(f => ({ codigo: f.codigo, cantidad: f.sugerido })),
+      grupos: marcados.map(g => ({
+        proveedor_id: g.proveedor_id, proveedor: g.proveedor,
+        departamento: g.departamento,
+        observaciones: `Pedido sugerido para ${s.desde} → ${s.hasta}`
+                     + ` · ocupación ${s.ocupacion_pct}%`,
+        lineas: g.filas.map(f => ({ codigo: f.codigo, cantidad: f.sugerido })),
+      })),
     }),
   });
   if (!res.ok) {
-    avisar((await res.json().catch(() => ({}))).detail || "No se pudo crear", true);
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudieron generar", true);
     return;
   }
   const d = await res.json();
-  avisar(`Orden nº ${d.orden.numero} creada con ${mias.length} producto(s)`);
+  // LO QUE NO SALIÓ SE DICE, con su motivo. Una que falla no tumba a las demás, pero
+  // callarla dejaría a alguien creyendo que pidió algo que no pidió.
+  if ((d.fallos || []).length) {
+    avisarDeLaBodegaPv(d.fallos.map(
+      f => `${f.proveedor || "?"} · ${f.departamento || "?"}: ${f.motivo}`));
+  }
+  avisar(`${(d.creadas || []).length} orden(es) generadas · quedan SOLICITADAS`
+         + ", nadie las mandó todavía");
   const caja = document.getElementById("pv-movimientos");
   if (caja) caja.dataset.vista = "";
-  // Se abre EN EL DÍA DE LA ORDEN NUEVA. La lista está filtrada, así que dejándola como
-  // estaba la orden recién creada podía no salir en ninguna parte.
+  // Se abre EN EL DÍA DE LAS ÓRDENES NUEVAS, que es donde hay que ir a revisarlas: el
+  // paso siguiente es abrir cada una y decidir si se manda.
   verComprasPv({ vista: "dia", fecha: hoyISO() });
 }
 
@@ -8238,21 +8310,29 @@ async function abrirOrdenPv(id) {
             <p style="text-align:right;font-weight:600;margin:8px 0 0;">
               A pagar ${pvColones(o.total_a_pagar)}
               <span style="font-weight:400;color:var(--muted);font-size:11.5px;">
-                (${pvColones(o.total)} menos ${pvColones(o.acreditado)} acreditados)</span></p>`
+                (${pvColones(o.total)} menos ${pvColones(o.acreditado)} acreditados)</span></p>
+            <!-- LO ASUMIDO VA APARTE Y NO RESTADO. Es lo que se comió el lodge; sumarlo
+                 al rebajo haría que la orden pareciera cobrada de menos cuando lo que
+                 pasó es que se pagó de más. -->
+            ${o.asumido ? `<p style="text-align:right;font-size:11.5px;
+                color:var(--warn-text);margin:2px 0 0;">
+              ${pvColones(o.asumido)} se asumieron: se pagan igual</p>` : ""}`
           : puede ? `
             <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px;">
               La nota la emite el proveedor; acá se anota cuál fue y se aplica el rebajo.
               Si no va a haber nota, se puede cerrar asumiéndolo — pero hay que decir
               por qué.</p>
             <p style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin:0;">
+              <!-- 'pv-cr-' y no 'pv-nc-': ese prefijo ya es el de «nueva compra» y las
+                   dos ventanas hablan de cosas distintas. -->
               <label style="font-size:12px;">Nº de nota
-                <input id="pv-nc-num" style="font:inherit;font-size:12.5px;padding:4px 8px;width:120px;"></label>
+                <input id="pv-cr-num" style="font:inherit;font-size:12.5px;padding:4px 8px;width:120px;"></label>
               <label style="font-size:12px;">Monto
-                <input id="pv-nc-monto" inputmode="decimal"
+                <input id="pv-cr-monto" inputmode="decimal"
                        placeholder="${(o.faltante_valor / 100).toFixed(2)}"
                        style="font:inherit;font-size:12.5px;padding:4px 8px;width:110px;text-align:right;"></label>
               <label style="font-size:12px;flex:1;min-width:160px;">Motivo
-                <input id="pv-nc-motivo" placeholder="solo si se asume sin nota"
+                <input id="pv-cr-motivo" placeholder="solo si se asume sin nota"
                        style="font:inherit;font-size:12.5px;padding:4px 8px;width:100%;"></label>
             </p>
             <p style="margin:8px 0 0;display:flex;gap:8px;flex-wrap:wrap;">
@@ -8306,8 +8386,8 @@ async function registrarCreditoPv(id, tipo) {
   const val = (x) => (document.getElementById(x) || {}).value || "";
   const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}/credito`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tipo, numero: val("pv-nc-num"),
-                           monto: val("pv-nc-monto"), motivo: val("pv-nc-motivo") }),
+    body: JSON.stringify({ tipo, numero: val("pv-cr-num"),
+                           monto: val("pv-cr-monto"), motivo: val("pv-cr-motivo") }),
   });
   if (!res.ok) {
     avisar((await res.json().catch(() => ({}))).detail || "No se pudo registrar", true);
