@@ -7181,7 +7181,20 @@ function pintarProveeduria() {
           <input type="search" id="pv-busca" placeholder="Buscar producto o código"
                  value="${escaparAtributo(window._pvBusca)}"
                  onchange="loadProveeduria(undefined, this.value)"
-                 style="min-width:210px;">
+                 style="min-width:190px;">
+          <!-- LA BODEGA, EN UN SELECTOR Y NO EN TRECE BOTONES. El lodge tiene once
+               bodegas más el general, y esa fila ocupaba dos líneas enteras: más sitio
+               que la tabla en un teléfono. Un selector dice cuál está elegida igual de
+               claro y ocupa un renglón.
+               Va pegado al buscador porque las dos cosas preguntan lo mismo: QUÉ estoy
+               mirando. Lo que se hace con ello va después. -->
+          <select id="pv-depto" onchange="loadProveeduria(this.value)"
+                  style="min-width:195px;">
+            <option value=""${esGeneral ? " selected" : ""}>Todas · vista general</option>
+            ${(d.departamentos || []).map(x => `
+              <option value="${escaparAtributo(x)}"${
+                window._pvDepto === x ? " selected" : ""}>${escaparHTML(x)}</option>`).join("")}
+          </select>
           <!-- AQUÍ SOLO LO QUE ESCRIBE EN LA BODEGA. Antes esta fila llevaba nueve
                botones iguales haciendo dos cosas distintas: tres abrían un formulario
                para anotar algo y cinco cambiaban la vista del panel de abajo —pestañas
@@ -7194,16 +7207,6 @@ function pintarProveeduria() {
               Ajustar por conteo</button>
             <button class="btn" onclick="abrirMovimientoPv('MERMA')">Merma</button>` : ""}
         </div>
-      </div>
-
-      <!-- LAS BODEGAS, antes de las pestañas: qué bodega es una pregunta ANTERIOR a qué
-           se mira de ella. Filtra las existencias y también «Qué pedir». -->
-      <div class="filterbar" style="margin-bottom:8px;flex-wrap:wrap;">
-        <button class="btn${esGeneral ? " btn-primary" : ""}"
-                onclick="loadProveeduria('')">General</button>
-        ${(d.departamentos || []).map(x => `
-          <button class="btn${window._pvDepto === x ? " btn-primary" : ""}"
-                  onclick="loadProveeduria('${escaparAtributo(x)}')">${escaparHTML(x)}</button>`).join("")}
       </div>
 
       <!-- QUÉ SE MIRA. Son pestañas y se ven como tales: siempre hay una marcada, así

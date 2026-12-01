@@ -1901,6 +1901,26 @@ def la_pantalla_pide_las_dos_vistas_y_enseña_lo_que_hay_que_revisar(c):
              "«Ordenes de compra» dice cuantas esperan mercaderia")
     c.cierto('(d.compras || {}).reclamos' in pintar,
              "y «Que reclamar», cuantas hay")
+    # LA CIFRA LA CALCULA EL SERVIDOR, y eso se comprueba aparte: que la pantalla LEA el
+    # campo no dice nada si el campo viene siempre en cero. Lo destapo la vuelta atras.
+    import main
+    import proveeduria as pv
+    conn2 = comun.conexion()
+    esperadas = pv.cuantas_ordenes(conn2, pendientes=True)
+    conn2.close()
+    c.cierto(esperadas > 0, "la base de prueba tiene ordenes esperando mercaderia")
+    c.igual(main.proveeduria_existencias(user=USUARIO)["compras"]["esperando"],
+            esperadas, "y el servidor manda ESA cifra, no un cero")
+
+    # LA BODEGA, EN UN SELECTOR. Once bodegas mas el general ocupaban dos lineas de
+    # botones: mas sitio que la tabla en un telefono.
+    c.cierto('<select id="pv-depto"' in pintar, "la bodega se elige en un selector")
+    c.cierto('onchange="loadProveeduria(this.value)"' in pintar,
+             "y al cambiarla se recarga esa bodega")
+    c.cierto('window._pvDepto === x ? " selected"' in pintar,
+             "con la elegida marcada, que es lo que hacian los botones")
+    c.cierto("loadProveeduria('')\">General</button>" not in pintar,
+             "y ya no quedan trece botones de bodega")
     # Importar REEMPLAZA el inventario entero: no puede pesar lo mismo que el boton que
     # se usa veinte veces al dia.
     i_importar = pintar.find("abrirImportarProveeduria()")
