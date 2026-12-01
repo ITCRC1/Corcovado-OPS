@@ -43,9 +43,16 @@ AMENIDADES_PATRONES = [
     # romántica privada", "cena privada en la playa", "private candlelight dinner").
     # Importa detectarla bien porque no es solo una tarea de cocina: fija la mesa en
     # Bar el Bosque y ocupa uno de sus lugares, así que afecta el reparto del restaurante.
+    # «Del chef experience» es como el lodge vende esa cena en el paquete, y a veces es
+    # lo ÚNICO que dice: la reserva 596685904 escribe «PNC+SIR+Del chef experience +Tour
+    # de aves…» y en ningún lado aparece la palabra «cena». Sin esto, cocina no se
+    # enteraba de que hay que preparar una cena del chef, que es justo la que más trabajo
+    # da. Otras reservas sí la escriben entera —«Del chef Experience. Una cena especial
+    # privada»— y ésas ya se cazaban por «cena … privada».
     ("Cena privada", (
         r"cena\s+(?:\w+\s+){0,2}privada|cena\s+rom[áa]ntica|"
-        r"private\s+(?:\w+\s+){0,2}dinner|romantic\s+dinner"
+        r"private\s+(?:\w+\s+){0,2}dinner|romantic\s+dinner|"
+        r"chef\s*[''´`]?s?\s+experience"
     )),
     ("Botella de vino cortesía", r"botella\s+de\s+vino|vino\s+de\s+cortes[íi]a|champ[áa]n|champagne|"
                                  r"bottle\s+of\s+wine|wine\s+bottle|complimentary\s+wine"),

@@ -881,6 +881,44 @@ def _sumar_los_de_prosa(current, texto):
         del_itinerario.setdefault(t["tour"], []).append(nuevo)
 
 
+# Un día del itinerario escrito SIN encabezado de sección: «01: SIR 204050», «30: in».
+#
+# Hace falta porque el formato con «Operacion:» no es el único que se escribe. La
+# reserva 596685904 —cuarto 26, entrada del 30 de noviembre— separa los bloques SOLO con
+# rayas, y entonces el lector seguía creyendo que estaba leyendo el rooming: los tres
+# tours del huésped (C-EBT/GTT, SIR 204050 y PNC 206997) no llegaban a ninguna parte y la
+# pantalla decía «La reserva no tiene tours registrados».
+#
+# SE PIDE QUE EL DÍA VENGA ACOMPAÑADO DE ALGO RECONOCIBLE —un evento o un tour del
+# catálogo— y no solo del número. Un «NN:» suelto también es una hora o un precio, y
+# cambiar de sección por una hora escrita en una nota pondría el resto de esa nota a
+# buscar tours donde no los hay.
+_DIA_CON_EVENTO = re.compile(
+    r"^\s*\d{1,2}\s*:\s*(?:Check ?In|Check ?Out|Ingreso|Salida|In|Out)\b", re.IGNORECASE)
+_DIA_CON_TEXTO = re.compile(r"^\s*\d{1,2}\s*:\s*(?=[^\d\s])(.+)$")
+
+
+def _es_dia_de_itinerario(line):
+    """¿Esta línea es un día del itinerario, aunque nadie haya escrito el encabezado?"""
+    if _DIA_CON_EVENTO.match(line):
+        return True
+    m = _DIA_CON_TEXTO.match(line)
+    if not m:
+        return False
+    resto = m.group(1)
+    # «08/08 SNK para bruce» es una nota con fechas, no un día del itinerario. Es la
+    # misma distinción que ya hace el lector dentro de la sección.
+    if re.search(r"\d{1,2}\s*[/]\s*\d{1,2}", resto):
+        return False
+    for code in TOUR_CODES:
+        if re.search(rf"\b{code}\b", resto, re.IGNORECASE):
+            return True
+    for alias in TOUR_ALIASES:
+        if re.search(rf"\b{re.escape(alias)}\b", resto, re.IGNORECASE):
+            return True
+    return bool(_bt.BT.search(resto))
+
+
 def procesar_linea(line, current, section):
     """Una línea del bloque de una reserva. Devuelve la sección en que quedó.
 
@@ -912,6 +950,12 @@ def procesar_linea(line, current, section):
             return "notas"
         if set(line) <= {"-"}:
             return section
+
+        # EL ITINERARIO SE RECONOCE SOLO. Si llega un día con su tour y nadie había
+        # escrito «Operacion:», la sección empieza aquí — y esta misma línea se lee como
+        # lo que es, en vez de perderse por ser la primera. Ver `_es_dia_de_itinerario`.
+        if section != "operacion" and _es_dia_de_itinerario(line):
+            section = "operacion"
 
         m_adic = re.search(r"Adicionales:\s*(.+)", line)
         if m_adic:
@@ -1009,8 +1053,24 @@ def procesar_linea(line, current, section):
                     # Línea con solo el nombre, sin documento
                     solo = re.sub(r"^(?:Mr|Mrs|Ms|Sr|Sra|Srta)\.?\s+", "", texto,
                                   flags=re.IGNORECASE).strip(" .,:#–-")
-                    if (len(solo.split()) >= 2 and ":" not in solo
-                            and not re.search(r"\d", solo)
+                    # SIN DOCUMENTO, LO ÚNICO QUE DISTINGUE UN NOMBRE DE UNA FRASE ES
+                    # CÓMO ESTÁ ESCRITO. «Autorizado por gerente general una botella de
+                    # vino» no lleva ni un dígito ni dos puntos y es todo letras, así que
+                    # entraba como un huésped más: el itinerario del cuarto 26 salió
+                    # titulado «Fleischmann, Erich, Sarah & Autorizado».
+                    #
+                    # Un nombre lleva sus palabras en mayúscula —«Maria de los Angeles
+                    # Rodriguez Vargas» tiene cuatro de seis— y una frase solo la
+                    # primera. Se acepta además la lista escrita entera en minúscula,
+                    # que también pasa, pero solo si es corta: nadie escribe un nombre
+                    # de ocho palabras.
+                    palabras = solo.split()
+                    con_mayuscula = sum(1 for p in palabras if p[:1].isupper())
+                    parece_nombre = ((con_mayuscula >= 2
+                                      and con_mayuscula * 2 >= len(palabras))
+                                     or (solo.islower() and len(palabras) <= 4))
+                    if (len(palabras) >= 2 and ":" not in solo
+                            and not re.search(r"\d", solo) and parece_nombre
                             and all(ch.isalpha() or ch in " .,'-áéíóúñÁÉÍÓÚÑüÜöÖäÄ" for ch in solo)):
                         current["rooming"].append({"nombre": solo, "pasaporte": None})
 

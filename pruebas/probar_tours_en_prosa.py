@@ -393,7 +393,161 @@ CLIENTES SE HIPER CUIDAN CON EL COVID, Y POR ESO RESERVARON TODO PRIVADO."""
     c.igual(fechas["SIRENA"], "2026-11-25", "y la sirena el 25")
 
 
+# ---------------------------------------------------------------------------
+# El itinerario escrito SIN el encabezado «Operacion:»
+# ---------------------------------------------------------------------------
+
+# El comentario REAL de la reserva 596685904 —cuarto 26, entrada del 30 de noviembre—,
+# tal como lo trae Opera. Lo reportó el lodge: «en opera hay informacion que el sistema
+# no esta jalando». Separa los bloques SOLO con rayas; no dice «Operacion:» en ninguna
+# parte, y por eso el lector seguia creyendo que leia el rooming.
+NOTA_26 = """Paquete 4N/5D+Pension completa
+PNC+SIR+Del chef experience +Tour de aves sujeto a dispo + Experiencia del Jardín a la mesa + Regalo de bienvenida
+* Adicional Queque pequeño de Chocolate *
+-----------------------------------------------------------
+Rooming:
+Erich Fleischmann-Vörös 2884906
+Sarah Gaelle Fleischmann-Vörös 2884797
+-----------------------------------------------------------
+Entrada: via Sierpe
+Salida: via Sierpe
+-----------------------------------------------------------
+30: in
+01: C-EBT / GTT
+02: SIR 204050
+03: PNC 206997
+04: out
+-----------------------------------------------------------
+Birthday Mr Fleischmann 03.DEC PLEASE PROVIDE A SURPRISE
+Autorizado por gerente general una botella de vino
+Se cambia CIS x SIR cobrar 824.90 en recepcion a los clientes"""
+
+
+def un_itinerario_sin_encabezado_tambien_es_un_itinerario(c):
+    """EL FORMATO CON «Operacion:» NO ES EL UNICO QUE SE ESCRIBE. Esta reserva separa los
+    bloques solo con rayas, y el lector se quedaba en la seccion anterior: los tres tours
+    del huesped no llegaban a ninguna parte y la pantalla decia «La reserva no tiene tours
+    registrados» con el itinerario escrito a la vista en Opera.
+
+    Lo caro no es el tour que falta en una lista: es el guia que nadie asigna, el bote que
+    nadie cuenta y la entrada del parque que nadie compra."""
+    leido = pdf_parser.leer_texto_de_reserva(NOTA_26)
+    por_tour = {o["tour"]: o for o in leido["operacion"] if o.get("tour")}
+    c.igual(sorted(por_tour), ["CLARO", "PAJAREO", "PNC", "SIRENA"],
+            "los cuatro tours del itinerario, sin encabezado que los anuncie")
+    c.igual(por_tour["PAJAREO"]["dia"], "01", "el EBT el dia 01")
+    c.igual(por_tour["CLARO"]["dia"], "01", "el GTT tambien el 01")
+    c.igual(por_tour["SIRENA"]["dia"], "02", "Sirena el 02")
+    c.igual(por_tour["PNC"]["dia"], "03", "San Pedrillo el 03")
+    # LOS NUMEROS DE ENTRADA DEL PARQUE. Es lo que el paquete no tiene y solo esta aqui:
+    # sin ellos hay que volver a comprarlas o ir a buscarlas a Opera a mano.
+    c.igual(por_tour["SIRENA"]["conf_entrada"], "204050", "con su entrada del SINAC")
+    c.igual(por_tour["PNC"]["conf_entrada"], "206997", "y la del otro")
+    c.igual(por_tour["PAJAREO"]["cortesia"], True,
+            "el «C-» del C-EBT sigue leyendose: es de cortesia")
+    # Y los dos eventos, que son los que cierran la estadia.
+    eventos = {o["evento"]: o["dia"] for o in leido["operacion"] if o.get("evento")}
+    c.igual(eventos, {"IN": "30", "OUT": "04"}, "la entrada y la salida del itinerario")
+
+    # Y DE AHI A LA FECHA, que es donde esta el peligro: esta estadia CRUZA DE MES
+    # —entra el 30 de noviembre y sale el 4 de diciembre— asi que el dia «01» es el 1 de
+    # diciembre y no el 1 de noviembre. Un tour un mes antes no lo ve nadie hasta que el
+    # guia no aparece.
+    fechas = {t: importer.to_iso_date("30-11-26", o["dia"], o.get("mes"))
+              for t, o in por_tour.items()}
+    c.igual(fechas["PAJAREO"], "2026-12-01", "el pajareo cae el 1 de diciembre")
+    c.igual(fechas["CLARO"], "2026-12-01", "y el jardin a la mesa tambien")
+    c.igual(fechas["SIRENA"], "2026-12-02", "Sirena el 2")
+    # El 3 es ademas el cumpleaños que pide la nota: «Birthday Mr Fleischmann 03.DEC».
+    c.igual(fechas["PNC"], "2026-12-03", "y San Pedrillo el 3, el dia del cumpleaños")
+
+
+def una_hora_suelta_no_abre_un_itinerario(c):
+    """La seccion de operacion ahora se reconoce sola, y POR ESO tiene que ser dificil de
+    abrir: un «NN:» a secas tambien es una hora, un precio o un numero de cuarto. Si una
+    hora escrita en medio del rooming cambiara de seccion, los huespedes de las lineas
+    siguientes se perderian sin que nada lo diga.
+
+    De ahi que se exija que detras del dia venga algo reconocible: un evento o un tour."""
+    nota = ("Rooming:\n"
+            "Erich Fleischmann-Vörös 2884906\n"
+            "14:30 llegan al muelle\n"
+            "Sarah Gaelle Fleischmann-Vörös 2884797\n")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    c.igual([h["nombre"] for h in leido["rooming"]],
+            ["Erich Fleischmann-Vörös", "Sarah Gaelle Fleischmann-Vörös"],
+            "los dos huespedes siguen leyendose con una hora en medio")
+    c.igual(leido["operacion"], [], "y la hora no inventa ningun itinerario")
+
+    # Y un dia con texto que no nombra nada del catalogo tampoco abre la seccion.
+    otra = ("Rooming:\n"
+            "Mary Cline 1234567\n"
+            "12: pendiente\n"
+            "John Smith 7654321\n")
+    leido2 = pdf_parser.leer_texto_de_reserva(otra)
+    c.igual(len(leido2["rooming"]), 2, "ni un «12: pendiente» se lleva por delante nada")
+    c.igual(leido2["operacion"], [], "y no produce tours")
+
+
+def lo_que_viene_detras_del_itinerario_no_son_huespedes(c):
+    """«Autorizado por gerente general una botella de vino» entraba en el rooming como un
+    huesped mas, y salia impreso en el titulo del itinerario del cuarto 26:
+    «Fleischmann, Erich, Sarah & Autorizado».
+
+    Sin documento, lo unico que distingue un nombre de una frase es como esta escrito."""
+    leido = pdf_parser.leer_texto_de_reserva(NOTA_26)
+    c.igual([h["nombre"] for h in leido["rooming"]],
+            ["Erich Fleischmann-Vörös", "Sarah Gaelle Fleischmann-Vörös"],
+            "los dos huespedes de verdad, y nadie mas")
+
+    # Y las tres lineas de despues NO se pierden: son instrucciones de operacion.
+    notas = " · ".join(leido.get("notas_operacion") or [])
+    for pedazo in ("Birthday", "botella de vino", "cobrar 824.90"):
+        c.cierto(pedazo in notas, f"«{pedazo}» queda escrito en las notas de operacion")
+
+
+def una_frase_larga_no_es_un_nombre_pero_un_nombre_largo_si(c):
+    """La regla no puede dejar fuera a nadie de verdad. Un nombre lleva sus palabras en
+    mayuscula; una frase, solo la primera."""
+    def rooming(linea):
+        return [h["nombre"] for h in
+                pdf_parser.leer_texto_de_reserva(f"Rooming:\n{linea}")["rooming"]]
+
+    c.igual(rooming("Maria de los Angeles Rodriguez Vargas"),
+            ["Maria de los Angeles Rodriguez Vargas"],
+            "seis palabras, cuatro en mayuscula: es un nombre")
+    c.igual(rooming("Mary Cline"), ["Mary Cline"], "dos palabras sueltas tambien")
+    c.igual(rooming("maria jose perez"), ["maria jose perez"],
+            "y escrito todo en minuscula, si es corto, tambien")
+    c.igual(rooming("Autorizado por gerente general una botella de vino"), [],
+            "pero una frase de ocho palabras con una sola mayuscula, no")
+    c.igual(rooming("se les cambia la habitacion por una superior"), [],
+            "ni una frase larga en minusculas")
+
+
+def la_cena_del_chef_se_reconoce_aunque_no_diga_cena(c):
+    """«Del chef experience» es como el lodge la vende, y a veces es lo unico que dice.
+    Cocina tiene que enterarse: es la que mas trabajo da."""
+    # La reserva tal como queda despues de leer la nota, que es con lo que el importador
+    # busca amenidades: lee 'texto_completo'.
+    reserva = dict(pdf_parser.leer_texto_de_reserva(NOTA_26))
+    encontradas = importer.detectar_amenidades(reserva)
+    for esperada in ("Cena privada", "Decoración por cumpleaños",
+                     "Botella de vino cortesía", "Pastel / queque",
+                     "Tarjeta de bienvenida"):
+        c.cierto(esperada in encontradas, f"se detecta «{esperada}»")
+    # Y la forma larga, que ya se cazaba, sigue cazandose por su propio lado.
+    c.cierto("Cena privada" in importer.detectar_amenidades(
+        {"texto_completo": "Una cena especial privada en la playa"}),
+        "la cena escrita con todas sus letras tambien")
+
+
 PRUEBAS = [
+    un_itinerario_sin_encabezado_tambien_es_un_itinerario,
+    una_hora_suelta_no_abre_un_itinerario,
+    lo_que_viene_detras_del_itinerario_no_son_huespedes,
+    una_frase_larga_no_es_un_nombre_pero_un_nombre_largo_si,
+    la_cena_del_chef_se_reconoce_aunque_no_diga_cena,
     el_codigo_con_su_fecha_se_lee,
     varios_tours_en_una_frase_van_cada_uno_a_su_dia,
     una_fecha_manda_sobre_todos_los_codigos_pegados,
