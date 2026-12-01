@@ -1094,7 +1094,9 @@ def conteo_de_ordenes(conn):
 
 
 def pasos_de(conn, doc_id):
-    """El historial de la orden: qué se verificó, quién y cuándo."""
+    """El historial de la orden: qué se verificó, quién, cuándo y con qué prueba."""
+    import proveeduria_adjuntos as pva
+
     salida = []
     for p in conn.execute(
             """SELECT id, paso, fecha, usuario, factura, observaciones
@@ -1107,6 +1109,12 @@ def pasos_de(conn, doc_id):
                  JOIN pv_movimiento m ON m.id = pl.movimiento_id
                 WHERE pl.paso_id = ? ORDER BY pl.movimiento_id""", (fila["id"],))]
         salida.append(fila)
+    # LAS PRUEBAS, en UNA consulta para todos los pasos y no una por paso: ver
+    # `de_los_pasos`. Sin ellas el historial dice quién lo marcó, y lo que hace falta el
+    # día del reclamo es qué fue lo que vio.
+    adjuntos = pva.de_los_pasos(conn, [p["id"] for p in salida])
+    for p in salida:
+        p["adjuntos"] = adjuntos.get(p["id"], [])
     return salida
 
 
@@ -1214,7 +1222,12 @@ def avanzar_paso(conn, doc_id, paso, lineas=None, factura=None, observaciones=""
         conn.execute("UPDATE pv_documento SET factura = ? WHERE id = ?",
                      (normalizar_texto(factura), doc_id))
     conn.commit()
-    return orden(conn, doc_id), avisos
+    salida = orden(conn, doc_id)
+    # EL PASO QUE SE ACABA DE DAR, para colgarle la prueba. Va explícito y no «el último
+    # del historial»: cuando el paso no se da —porque esas líneas ya estaban más
+    # adelante— no se crea ninguno, y la foto acabaría colgada del paso anterior.
+    salida["paso_dado"] = paso_id
+    return salida, avisos
 
 
 def recibir(conn, doc_id, lineas_ids=None, factura=None, usuario=None):

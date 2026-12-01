@@ -1559,7 +1559,75 @@ def proveeduria_avanzar_paso(doc_id: int, payload: dict,
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
-    return {"status": "ok", "orden": orden, "avisos": avisos}
+    # 'paso_dado' es a qué paso hay que colgarle la prueba, y viene vacío cuando el paso
+    # no se dio. La pantalla sube la foto justo después, con ese número.
+    return {"status": "ok", "orden": orden, "avisos": avisos,
+            "paso_id": orden.get("paso_dado")}
+
+
+@app.post("/api/proveeduria/pasos/{paso_id}/adjunto")
+async def proveeduria_subir_adjunto(paso_id: int, file: UploadFile = File(...),
+                                    titulo: str = Form(None),
+                                    user: dict = Depends(exige("proveeduria",
+                                                               escribir=True))):
+    """La prueba digital de un paso: la factura, la foto de lo que llegó.
+
+    SE SUBE DESPUÉS DE DAR EL PASO y no antes, a propósito. El paso se da en el muelle y
+    a veces la señal no da; exigir la foto para poder marcarlo sería conseguir que nadie
+    marque el paso. Si la subida falla, el paso ya quedó — que es lo que de verdad pasó.
+    """
+    import proveeduria_adjuntos as pva
+
+    datos = await file.read()
+    conn = get_connection()
+    try:
+        fila = pva.guardar(conn, paso_id, datos, titulo=titulo,
+                           quien=user.get("usuario"))
+    except pva.AdjuntoInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    fila.pop("archivo", None)   # la ruta es de dentro del servidor
+    return {"status": "ok", "adjunto": fila}
+
+
+@app.get("/api/proveeduria/adjuntos/{adjunto_id}")
+def proveeduria_ver_adjunto(adjunto_id: int,
+                            user: dict = Depends(exige("proveeduria"))):
+    """Devuelve la prueba para enseñarla. Ver un paso no es poder tocarlo."""
+    import proveeduria_adjuntos as pva
+    from fastapi.responses import FileResponse
+
+    conn = get_connection()
+    try:
+        fila = pva.fila(conn, adjunto_id)
+    finally:
+        conn.close()
+    if not fila:
+        raise HTTPException(status_code=404, detail="Esa prueba no existe")
+    ruta = pva.ruta_de(fila)
+    if not ruta:
+        # LA FILA EXISTE Y EL ARCHIVO NO. Se dice en vez de devolver un 404 pelado: no
+        # es que nadie lo subiera, es que el archivo se perdió — y eso hay que saberlo.
+        raise HTTPException(
+            status_code=410,
+            detail="La prueba está anotada pero el archivo ya no está en el disco.")
+    return FileResponse(ruta, media_type=pva.tipo_de(fila))
+
+
+@app.delete("/api/proveeduria/adjuntos/{adjunto_id}")
+def proveeduria_borrar_adjunto(adjunto_id: int,
+                               user: dict = Depends(exige("proveeduria",
+                                                          escribir=True))):
+    """Quita una prueba mal subida. El paso NO se toca: sigue dado."""
+    import proveeduria_adjuntos as pva
+    conn = get_connection()
+    try:
+        if not pva.borrar(conn, adjunto_id):
+            raise HTTPException(status_code=404, detail="Esa prueba no existe")
+    finally:
+        conn.close()
+    return {"status": "ok"}
 
 
 @app.post("/api/proveeduria/compras/{doc_id}/recibir")
@@ -7919,15 +7987,26 @@ def respaldo_de_archivos(user: dict = Depends(exige("usuarios"))):
             "SELECT * FROM pasaporte_foto ORDER BY conf_no, tomada_en")]
         tiqs = [dict(f) for f in conn.execute(
             "SELECT * FROM tiquete_sinac ORDER BY fecha, id")]
+        # LAS PRUEBAS DE LA TRAZABILIDAD DE COMPRAS. Entran aquí por lo mismo que las
+        # otras dos: viven en el volumen y el respaldo de la base NO las incluye. Una
+        # prueba que se pierde con el servidor no prueba nada.
+        pruebas = [dict(f) for f in conn.execute(
+            """SELECT a.*, p.paso, p.documento_id, d.numero
+                 FROM pv_adjunto a
+                 JOIN pv_paso p ON p.id = a.paso_id
+                 JOIN pv_documento d ON d.id = p.documento_id
+                ORDER BY p.documento_id, a.id""")]
     finally:
         conn.close()
 
     def _legible(texto):
         return "".join(c if c.isalnum() or c in " -_" else "_" for c in str(texto or ""))
 
+    import proveeduria_adjuntos as _pva
+
     carpeta_tmp = tempfile.mkdtemp(prefix="archivos_")
     destino = os.path.join(carpeta_tmp, "archivos.zip")
-    faltan = faltan_t = 0
+    faltan = faltan_t = faltan_p = 0
     with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
         for f in fotos:
             ruta = _pass.ruta_de(f)
@@ -7947,6 +8026,17 @@ def respaldo_de_archivos(user: dict = Depends(exige("usuarios"))):
             ext = str(t["archivo"]).rsplit(".", 1)[-1]
             etiqueta = _legible(t["titulo"] or t["tour_codigo"] or "tiquete").strip()
             z.write(ruta, f"tiquetes_sinac/{t['fecha']}/{t['id']}_{etiqueta}.{ext}")
+        for p in pruebas:
+            ruta = _pva.ruta_de(p)
+            if not ruta:
+                faltan_p += 1
+                continue
+            ext = str(p["archivo"]).rsplit(".", 1)[-1]
+            # El nombre dice de qué orden y de qué paso es: una carpeta de fotos con
+            # nombre de marca de tiempo no le sirve a nadie el día del reclamo.
+            etiqueta = _legible(p["titulo"] or p["paso"]).strip()
+            z.write(ruta, f"proveeduria/orden_{_legible(p['numero'])}/"
+                          f"{p['id']}_{_legible(p['paso'])}_{etiqueta}.{ext}")
         z.writestr("LEEME.txt",
                    f"Archivos del Corcovado Wilderness Lodge\n"
                    f"Generado: {datetime.datetime.now():%Y-%m-%d %H:%M}\n"
@@ -7954,6 +8044,8 @@ def respaldo_de_archivos(user: dict = Depends(exige("usuarios"))):
                    f"{'FALTAN ' + str(faltan) + ' archivos de foto en el disco.' if faltan else ''}\n"
                    f"Tiquetes del SINAC: {len(tiqs) - faltan_t} de {len(tiqs)} anotados\n"
                    f"{'FALTAN ' + str(faltan_t) + ' archivos de tiquete en el disco.' if faltan_t else ''}\n"
+                   f"Pruebas de proveeduría: {len(pruebas) - faltan_p} de {len(pruebas)} anotadas\n"
+                   f"{'FALTAN ' + str(faltan_p) + ' pruebas en el disco.' if faltan_p else ''}\n"
                    f"\nEste ZIP NO incluye la base de datos. El respaldo de la base se\n"
                    f"baja aparte, desde el mismo sitio.\n")
 

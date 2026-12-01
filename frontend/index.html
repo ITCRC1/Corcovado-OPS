@@ -8170,6 +8170,15 @@ async function abrirOrdenPv(id) {
               <input id="pv-paso-obs" placeholder="qué se encontró"
                      style="font:inherit;font-size:12.5px;padding:4px 8px;width:100%;"></label>
           </p>
+          <!-- LA PRUEBA DEL PASO. Se sube DESPUÉS de darlo, no antes: el paso se da en
+               el muelle y a veces la señal no da. Exigir la foto para poder marcarlo
+               sería conseguir que nadie marque el paso. -->
+          <p style="margin:8px 0 0;font-size:12px;">
+            <label>Prueba <span style="color:var(--muted);">(la factura, o una foto de
+              lo que llegó)</span><br>
+              <input type="file" id="pv-paso-archivo" accept="image/*,.pdf" multiple
+                     style="font:inherit;font-size:12px;max-width:100%;"></label>
+          </p>
           <!-- LOS PASOS QUE QUEDAN POR DAR. Se puede saltar uno: la factura unas veces
                llega antes por correo y otras viene en la mano del transportista, y
                obligar a marcarla para poder seguir sería pedirle a alguien que mienta. -->
@@ -8195,7 +8204,7 @@ async function abrirOrdenPv(id) {
               cuándo. Es lo que no se puede reconstruir después.</span></p>
           <table>
             <tr><th>Cuándo</th><th>Paso</th><th>Quién</th><th>Líneas</th>
-              <th>Factura</th><th>Observaciones</th></tr>
+              <th>Factura</th><th>Observaciones</th><th>Prueba</th></tr>
             ${o.pasos.map(p => `<tr>
               <td style="white-space:nowrap;font-size:11.5px;">${
                 escaparHTML((p.fecha || "").slice(0, 16).replace("T", " "))}</td>
@@ -8204,12 +8213,80 @@ async function abrirOrdenPv(id) {
               <td>${(p.lineas || []).length}</td>
               <td style="font-size:11.5px;">${escaparHTML(p.factura || "—")}</td>
               <td style="font-size:11.5px;">${escaparHTML(p.observaciones || "")}</td>
+              <!-- UN PASO SIN PRUEBA SE DICE, no se deja en blanco: en blanco se lee
+                   como «no hace falta» y lo que quiere decir es que falta. -->
+              <td style="font-size:11.5px;white-space:nowrap;">${
+                (p.adjuntos || []).length
+                  ? p.adjuntos.map(a => `<button class="btn"
+                      style="padding:1px 7px;font-size:11px;margin:1px 0;"
+                      onclick="verPruebaPv(${a.id})"
+                      title="${escaparAtributo(a.titulo || "")} · subida por ${
+                        escaparAtributo(a.subido_por || "—")}">${
+                      a.tipo === "application/pdf" ? "PDF" : "foto"}</button>`).join(" ")
+                  : `<span style="color:var(--warn-text);">sin prueba</span>`}
+                ${puede ? `<button class="btn" style="padding:1px 7px;font-size:11px;"
+                   onclick="agregarPruebaPv(${o.id}, ${p.id})" title="Adjuntar ahora"
+                   >+</button>` : ""}</td>
             </tr>`).join("")}
           </table>
         </div>` : ""}
     </div></div>`;
   document.body.appendChild(fondo);
   resumirRecibirPv();
+}
+
+// LAS PRUEBAS DE UN PASO. Devuelve cuántas NO subieron, para poder decirlo.
+//
+// Las fotos se achican en el navegador con la misma función que las de pasaporte: una
+// foto de teléfono sin achicar son 5 MB, y por el internet del lodge eso no sube. Un PDF
+// —la factura electrónica— va tal cual: achicarlo no tiene sentido y lo rompería.
+async function subirPruebasPv(pasoId, archivos) {
+  let fallaron = 0;
+  for (const archivo of archivos) {
+    try {
+      const esPdf = /pdf$/i.test(archivo.type) || /\.pdf$/i.test(archivo.name);
+      const datos = esPdf ? archivo : await achicarFoto(archivo);
+      const cuerpo = new FormData();
+      cuerpo.append("file", datos, archivo.name);
+      cuerpo.append("titulo", archivo.name);
+      const res = await fetchAuth(`${API}/api/proveeduria/pasos/${pasoId}/adjunto`,
+                                  { method: "POST", body: cuerpo });
+      if (!res.ok) fallaron++;
+    } catch (e) {
+      fallaron++;
+    }
+  }
+  return fallaron;
+}
+
+// Adjuntar una prueba a un paso YA DADO: el que se dio sin señal en el muelle.
+function agregarPruebaPv(ordenId, pasoId) {
+  const campo = document.createElement("input");
+  campo.type = "file";
+  campo.accept = "image/*,.pdf";
+  campo.multiple = true;
+  campo.onchange = async () => {
+    if (!campo.files.length) return;
+    avisar("Subiendo…");
+    const fallaron = await subirPruebasPv(pasoId, [...campo.files]);
+    avisar(fallaron ? `${fallaron} archivo(s) no subieron` : "Prueba adjuntada", !!fallaron);
+    document.getElementById("modal-pv-orden")?.remove();
+    abrirOrdenPv(ordenId);
+  };
+  campo.click();
+}
+
+// Abre la prueba en una pestaña. Pasa por fetchAuth porque el archivo pide sesión: una
+// prueba de una compra no es pública.
+async function verPruebaPv(id) {
+  const res = await fetchAuth(`${API}/api/proveeduria/adjuntos/${id}`);
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo abrir", true);
+    return;
+  }
+  const url = URL.createObjectURL(await res.blob());
+  window.open(url, "_blank");
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 // DÓNDE ESTÁ LA ORDEN EN SU CAMINO, de un vistazo.
@@ -8305,6 +8382,15 @@ async function darPasoPv(id, paso) {
     return;
   }
   const d = await res.json();
+  // LA PRUEBA SE SUBE AL PASO QUE SE ACABA DE DAR, antes de cerrar la ventana. Si falla,
+  // el paso YA quedó —que es lo que de verdad pasó— y se dice qué falta, en vez de
+  // dejarlo como si todo hubiera salido bien.
+  const campo = document.getElementById("pv-paso-archivo");
+  if (d.paso_id && campo && campo.files.length) {
+    const fallaron = await subirPruebasPv(d.paso_id, [...campo.files]);
+    if (fallaron) avisar(`El paso quedó, pero ${fallaron} archivo(s) no subieron. `
+                       + "Probá adjuntarlos desde el historial.", true);
+  }
   document.getElementById("modal-pv-orden")?.remove();
   // SE DICE QUÉ PASÓ Y DÓNDE. «Recibidas 5 líneas» no deja comprobar nada; con la bodega,
   // quien recibe puede ir a verla en la lista de existencias ahí mismo.

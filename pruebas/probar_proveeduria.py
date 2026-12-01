@@ -2384,6 +2384,180 @@ def la_pantalla_enseña_el_camino_y_quien_dio_cada_paso(c):
     c.cierto("Trazabilidad" in pantalla, "y se enseña quien dio cada paso")
 
 
+# ---------------------------------------------------------------------------
+# Fase 2: la prueba digital de cada paso
+# ---------------------------------------------------------------------------
+
+# Un JPEG de verdad, de un pixel. Hace falta que lo SEA: el guardado mira los primeros
+# bytes y no la extension, que es justo lo que hay que comprobar.
+JPEG_DE_UN_PIXEL = bytes.fromhex(
+    "ffd8ffe000104a46494600010100000100010000ffdb004300ff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffc00011080001000103011100"
+    "021101031101ffc4001f0000010501010101010100000000000000"
+    "000102030405060708090a0bffc400b5100002010303020403050504"
+    "040000017d01020300041105122131410613516107227114328191a1"
+    "082342b1c11552d1f02433627282090a161718191a25262728292a34"
+    "35363738393a434445464748494a535455565758595a63646566676"
+    "8696a737475767778797a838485868788898a9293949596979899"
+    "9aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9"
+    "cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7"
+    "f8f9faffda0008010100003f00fb7e8a28a2803fffd9")
+
+
+def cada_paso_puede_llevar_su_prueba(c):
+    """UN PASO SIN PRUEBA ES LA PALABRA DE QUIEN LO DIO. El dia que una caja no aparezca,
+    la pregunta no va a ser quien lo marco --eso ya esta en el historial-- sino QUE FUE
+    LO QUE VIO, y eso o esta la foto o no esta."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    import proveeduria_adjuntos as pva
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 5}], usuario="bodega")
+    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
+    paso_id = o2["paso_dado"]
+    c.cierto(paso_id, "el paso dado se dice, para poder colgarle la prueba")
+
+    fila = pva.guardar(conn, paso_id, JPEG_DE_UN_PIXEL, titulo="albaran.jpg",
+                       quien="hacienda")
+    c.igual(fila["bytes"], len(JPEG_DE_UN_PIXEL), "queda el tamaño")
+    c.igual(fila["subido_por"], "hacienda", "y quien la subio")
+    c.cierto(pva.ruta_de(fila), "el archivo esta en el disco de verdad")
+    c.igual(pva.tipo_de(fila), "image/jpeg", "y se sabe que es")
+
+    # Y VIAJA CON EL HISTORIAL, que es donde se busca.
+    o3 = pv.orden(conn, o["id"])
+    paso = [p for p in o3["pasos"] if p["id"] == paso_id][0]
+    c.igual(len(paso["adjuntos"]), 1, "la prueba sale en el historial del paso")
+    c.igual(paso["adjuntos"][0]["tipo"], "image/jpeg", "con su tipo")
+    c.cierto("archivo" not in paso["adjuntos"][0],
+             "pero NO la ruta: es de dentro del servidor")
+    conn.close()
+
+
+def una_prueba_que_no_es_una_prueba_no_se_guarda(c):
+    """LOS BYTES MANDAN, NO LA EXTENSION. Quien sube elige el nombre del archivo; un
+    «.jpg» no garantiza nada. La comprobacion es la misma de los pasaportes y los
+    tiquetes, escrita una sola vez en archivos.py."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    import proveeduria_adjuntos as pva
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 1}], usuario="bodega")
+    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
+
+    for datos, pedazo in ((b"esto es texto, no una foto", "tipo aceptado"),
+                          (b"", "no lleg")):
+        try:
+            pva.guardar(conn, o2["paso_dado"], datos, quien="x")
+            c.cierto(False, f"tenia que rechazar: {pedazo}")
+        except pva.AdjuntoInvalido as e:
+            c.cierto(pedazo.lower() in str(e).lower(), f"y explicarlo ({pedazo})")
+
+    # Ni a un paso que no existe.
+    try:
+        pva.guardar(conn, 999999, JPEG_DE_UN_PIXEL, quien="x")
+        c.cierto(False, "tenia que rechazar un paso inexistente")
+    except pva.AdjuntoInvalido as e:
+        c.cierto("no existe" in str(e), "y decirlo")
+
+    # Y lo que pesa de mas tampoco: es el muro que evita que un telefono llene el disco.
+    try:
+        pva.guardar(conn, o2["paso_dado"],
+                    JPEG_DE_UN_PIXEL + b"\0" * (pva.LIMITE_BYTES + 1), quien="x")
+        c.cierto(False, "tenia que rechazar un archivo enorme")
+    except pva.AdjuntoInvalido as e:
+        c.cierto("MB" in str(e), "diciendo cuanto pesa y cuanto se admite")
+    conn.close()
+
+
+def borrar_una_prueba_no_deshace_el_paso(c):
+    """Una foto mal subida se quita. El paso NO: es un hecho con fecha y con nombre, y
+    borrarlo seria borrar la prueba de que alguien lo dio."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    import proveeduria_adjuntos as pva
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 2}], usuario="bodega")
+    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
+    fila = pva.guardar(conn, o2["paso_dado"], JPEG_DE_UN_PIXEL, quien="hacienda")
+    ruta = pva.ruta_de(fila)
+
+    c.cierto(pva.borrar(conn, fila["id"]), "la prueba se puede quitar")
+    c.igual(pva.fila(conn, fila["id"]), None, "y deja de estar anotada")
+    c.cierto(not os.path.exists(ruta), "el archivo tambien se va del disco")
+    o3 = pv.orden(conn, o["id"])
+    c.igual(len(o3["pasos"]), 1, "pero el paso sigue dado")
+    c.igual(o3["estado"], "En Hacienda", "y la orden donde estaba")
+    c.igual(pva.borrar(conn, fila["id"]), False, "borrar dos veces no revienta")
+    conn.close()
+
+
+def la_prueba_entra_en_el_respaldo_de_archivos(c):
+    """SI NO ENTRA EN EL RESPALDO, NO PRUEBA NADA. Vive en el volumen y el respaldo de la
+    base NO lo incluye: el dia que se pierda el servidor se irian con el. Es lo mismo que
+    ya pasa con las fotos de pasaporte y los tiquetes del SINAC, y por eso van en el
+    MISMO ZIP: un segundo boton es un segundo sitio del que acordarse."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    import proveeduria_adjuntos as pva
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 3}], usuario="bodega")
+    o2, _ = pv.avanzar_paso(conn, o["id"], "Recibido", usuario="bodega")
+    pva.guardar(conn, o2["paso_dado"], JPEG_DE_UN_PIXEL, titulo="conteo", quien="bodega")
+    numero = o["numero"]
+    conn.close()
+
+    import zipfile
+    import main
+
+    resp = main.respaldo_de_archivos(user=USUARIO)
+    with zipfile.ZipFile(resp.path) as z:
+        nombres = z.namelist()
+        leeme = z.read("LEEME.txt").decode("utf-8")
+    dentro = [n for n in nombres if n.startswith("proveeduria/")]
+    c.igual(len(dentro), 1, "la prueba va dentro del ZIP")
+    c.cierto(f"orden_{numero}" in dentro[0],
+             "en una carpeta con el numero de la orden, no con una marca de tiempo")
+    c.cierto("Recibido" in dentro[0], "y el nombre dice de que paso es")
+    c.cierto("Pruebas de proveeduría: 1 de 1" in leeme,
+             "y el LEEME las cuenta, como a las otras dos")
+
+
+def la_pantalla_sube_la_prueba_y_dice_cuando_falta(c):
+    """Se sube DESPUES de dar el paso, no antes: el paso se da en el muelle y a veces la
+    señal no da. Exigir la foto para poder marcarlo seria conseguir que nadie lo marque.
+
+    Y si la subida falla, el paso YA quedo --que es lo que de verdad paso-- asi que se
+    dice que falta la foto en vez de dejarlo como si todo hubiera salido bien."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+
+    c.cierto("function subirPruebasPv(" in pantalla, "la pantalla sabe subir la prueba")
+    subir = pantalla[pantalla.find("async function subirPruebasPv("):
+                     pantalla.find("// Adjuntar una prueba a un paso YA DADO")]
+    c.cierto("achicarFoto(" in subir,
+             "y achica la foto con la MISMA funcion que los pasaportes")
+    c.cierto("esPdf ? archivo" in subir,
+             "pero un PDF va tal cual: achicarlo lo romperia")
+
+    dar = pantalla[pantalla.find("async function darPasoPv("):
+                   pantalla.find("function abrirNuevaCompraPv(")]
+    c.cierto("d.paso_id" in dar, "sube al paso que se acaba de dar")
+    c.cierto("El paso quedó" in dar,
+             "y si falla dice que el paso quedo y la foto no")
+    c.cierto("agregarPruebaPv(" in pantalla,
+             "se puede adjuntar despues a un paso ya dado")
+    c.cierto("sin prueba" in pantalla,
+             "y un paso sin prueba lo dice, en vez de dejarlo en blanco")
+
+
 PRUEBAS = [
     el_stock_es_una_resta_y_no_una_columna,
     una_orden_pedida_no_es_mercaderia_en_bodega,
@@ -2451,6 +2625,11 @@ PRUEBAS = [
     el_estado_de_la_orden_es_el_de_su_linea_menos_avanzada,
     recibir_sigue_siendo_el_ultimo_paso_y_no_un_camino_aparte,
     la_pantalla_enseña_el_camino_y_quien_dio_cada_paso,
+    cada_paso_puede_llevar_su_prueba,
+    una_prueba_que_no_es_una_prueba_no_se_guarda,
+    borrar_una_prueba_no_deshace_el_paso,
+    la_prueba_entra_en_el_respaldo_de_archivos,
+    la_pantalla_sube_la_prueba_y_dice_cuando_falta,
 ]
 
 

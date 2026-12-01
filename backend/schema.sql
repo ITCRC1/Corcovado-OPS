@@ -1235,6 +1235,31 @@ CREATE TABLE IF NOT EXISTS pv_paso_linea (
     PRIMARY KEY (paso_id, movimiento_id)
 );
 
+-- LA PRUEBA DIGITAL DE CADA PASO: la factura, la foto de lo que llego al muelle, la del
+-- conteo en la bodega.
+--
+-- POR QUE HACE FALTA. Un paso sin prueba es la palabra de quien lo dio. El dia que una
+-- caja no aparezca, la pregunta no va a ser «quien lo marco» --eso ya esta en pv_paso--
+-- sino «que fue lo que vio»; y eso, o esta la foto, o no esta.
+--
+-- CUELGA DEL PASO Y NO DE LA LINEA, como pv_paso: la foto de lo que llego es una sola
+-- para todo lo que se verifico de una vez. Colgada de la linea habria que subir la misma
+-- foto catorce veces.
+--
+-- SE PUEDE ADJUNTAR DESPUES. Lo normal es subirla en el momento, pero el paso se da en
+-- el muelle y a veces la senal no da; obligar a tener la foto para poder marcar el paso
+-- seria hacer que alguien NO marque el paso.
+CREATE TABLE IF NOT EXISTS pv_adjunto (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    paso_id INTEGER NOT NULL REFERENCES pv_paso(id) ON DELETE CASCADE,
+    archivo TEXT NOT NULL,            -- ruta relativa dentro de data/proveeduria
+    bytes INTEGER,
+    titulo TEXT,                      -- lo que escribe quien sube, para reconocerlo
+    subido_por TEXT,
+    subido_en TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_pv_adjunto_paso ON pv_adjunto(paso_id);
+
 -- CUANTO TIENE QUE HABER DE CADA PRODUCTO EN CADA BODEGA.
 --
 -- VA POR (PRODUCTO, BODEGA) y no por producto, porque asi esta en la hoja y porque es lo
