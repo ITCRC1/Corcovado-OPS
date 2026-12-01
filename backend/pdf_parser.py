@@ -142,7 +142,18 @@ def _es_block_code(texto, candidato):
 # Documento de identidad del huésped. Aparece en muchos formatos y no siempre al
 # final de la línea, así que se busca en cualquier posición:
 #   555591746 · A13343206 · GD0011047 · PAMO75815 · C1VW6C3JF · 1-0745-0194
-DOC_RE = re.compile(r"(?P<doc>\b(?:[A-Z]{1,5}\d[\dA-Z]{3,}|\d[\d-]{6,})\b)")
+#
+# SIN DISTINGUIR MAYÚSCULAS, y esto NO es un detalle de estilo. Hay agencias que
+# escriben el pasaporte con minúsculas —«C241c8l2k», «C241vt4x7» en la reserva
+# 591915921, cuarto 13— y entonces no se reconocía como documento. La línea entera caía
+# después en la rama de «nombre suelto», que descarta todo lo que lleve dígitos, así que
+# el huésped NO se leía: la reserva se quedaba sin ningún nombre y en Pasaportes salía
+# «0/2» sin nadie a quien cargarle la foto. Se perdían los dos huéspedes del cuarto.
+#
+# El riesgo de leer de más es chico: el patrón sigue exigiendo un dígito en medio, y
+# solo se usa dentro del bloque de Rooming.
+DOC_RE = re.compile(r"(?P<doc>\b(?:[A-Z]{1,5}\d[\dA-Z]{3,}|\d[\d-]{6,})\b)",
+                    re.IGNORECASE)
 
 
 def normalizar_hora(texto):

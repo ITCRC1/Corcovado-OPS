@@ -525,6 +525,40 @@ def una_frase_larga_no_es_un_nombre_pero_un_nombre_largo_si(c):
             "ni una frase larga en minusculas")
 
 
+def un_pasaporte_en_minusculas_sigue_siendo_un_pasaporte(c):
+    """LO REPORTO EL LODGE con el cuarto 13 (reserva 591915921): Pasaportes decia «0/2» y
+    no habia a quien cargarle la foto, con los dos huespedes escritos en la nota.
+
+    La agencia escribe el documento en minusculas —«C241c8l2k»— y la expresion que lo
+    reconoce solo admitia mayusculas. Sin documento, la linea cae en la rama del «nombre
+    suelto», que descarta todo lo que lleve digitos: los dos huespedes se perdian enteros.
+
+    No es solo un nombre que falta. Sin huesped no hay a quien colgarle el pasaporte, y
+    sin pasaporte el lodge no puede registrar la entrada de esa persona."""
+    nota = ("Rooming:\n"
+            "\n"
+            "Frank Dieter Günter Riehl - C241c8l2k | 62AÑOS\n"
+            "Ute Riehl - C241vt4x7 | 57 años\n")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    c.igual([(h["nombre"], h["pasaporte"]) for h in leido["rooming"]],
+            [("Frank Dieter Günter Riehl", "C241c8l2k"),
+             ("Ute Riehl", "C241vt4x7")],
+            "los dos huespedes con su documento, en minusculas")
+
+    # Y las formas que ya funcionaban siguen funcionando. Son de reservas reales.
+    for linea, nombre, doc in (
+            ("Jaume Lopez Martinez PAL945702", "Jaume Lopez Martinez", "PAL945702"),
+            ("Mr. Peter Kane Livingstone PB3952734", "Peter Kane Livingstone",
+             "PB3952734"),
+            ("Erich Fleischmann-Vörös 2884906", "Erich Fleischmann-Vörös", "2884906"),
+            ("Alexandra Eloise Bradford A49668023 15años Buceo",
+             "Alexandra Eloise Bradford", "A49668023"),
+            ("Jordan Coutts: US passport # A91576900", "Jordan Coutts", "A91576900")):
+        salida = pdf_parser.leer_texto_de_reserva(f"Rooming:\n{linea}")["rooming"]
+        c.igual([(h["nombre"], h["pasaporte"]) for h in salida], [(nombre, doc)],
+                f"sigue leyendose «{linea[:34]}…»")
+
+
 def la_cena_del_chef_se_reconoce_aunque_no_diga_cena(c):
     """«Del chef experience» es como el lodge la vende, y a veces es lo unico que dice.
     Cocina tiene que enterarse: es la que mas trabajo da."""
@@ -547,6 +581,7 @@ PRUEBAS = [
     una_hora_suelta_no_abre_un_itinerario,
     lo_que_viene_detras_del_itinerario_no_son_huespedes,
     una_frase_larga_no_es_un_nombre_pero_un_nombre_largo_si,
+    un_pasaporte_en_minusculas_sigue_siendo_un_pasaporte,
     la_cena_del_chef_se_reconoce_aunque_no_diga_cena,
     el_codigo_con_su_fecha_se_lee,
     varios_tours_en_una_frase_van_cada_uno_a_su_dia,
