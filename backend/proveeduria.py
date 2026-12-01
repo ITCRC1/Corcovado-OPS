@@ -84,9 +84,38 @@ def guardar_config(cambios):
 TIPOS = ("ORDEN DE COMPRA", "ORDEN INTERNA", "AJUSTE INVENTARIO", "MERMA",
          "NOTA DE CREDITO")
 
-# El ciclo de una orden, también de la hoja. SOLO «Recibido» cuenta como existencias.
-ESTADOS = ("Solicitado", "Pendiente de Ingreso", "Recibido")
+# EL CAMINO DE UNA ORDEN DE COMPRA, de punta a punta.
+#
+# Los tres de los extremos son los de la hoja y se respetan tal cual: 493 órdenes
+# importadas los usan. Los dos del medio los agrega la trazabilidad de la compra externa,
+# y van donde la mercadería está de verdad: facturada, verificada en el punto de entrega
+# (Hacienda), y recién entonces en la bodega del lodge.
+#
+# SOLO EL ÚLTIMO CUENTA COMO EXISTENCIAS, y es lo que hace que agregar los del medio no
+# toque la fórmula del stock: todo lo que no es «Recibido» ya contaba como «en camino».
+# Una orden verificada en Hacienda es mercadería que existe y que todavía no está en la
+# bodega — que es exactamente lo que va en el bote.
+ESTADOS = ("Solicitado", "Pendiente de Ingreso", "Facturada", "En Hacienda", "Recibido")
 ESTADO_EN_BODEGA = "Recibido"
+
+# Los pasos que alguien da desde la pantalla, en orden. «Solicitado» no está porque no es
+# un paso —es como nace la orden— y «Pendiente de Ingreso» ya tiene su propio botón.
+PASOS = ("Facturada", "En Hacienda", ESTADO_EN_BODEGA)
+
+# Qué quiere decir cada paso, para que la pantalla no tenga que repetirlo.
+QUE_ES_CADA_PASO = {
+    "Facturada": "Llegó la factura del proveedor y coincide con lo que se pidió",
+    "En Hacienda": "Primer filtro: se verificó en el punto de entrega",
+    ESTADO_EN_BODEGA: "Visto bueno de la bodega del lodge — entra al inventario",
+}
+
+
+def _posicion(estado):
+    """Cuán avanzada está una línea. -1 si el estado no se reconoce."""
+    try:
+        return ESTADOS.index(estado)
+    except ValueError:
+        return -1
 
 ENTRA, SALE = 1, -1
 
@@ -208,8 +237,13 @@ def existencias(conn, departamento=None, buscar=None, solo_con_stock=False,
                p.valor_unitario,
                p.id AS producto_id,
                COUNT(DISTINCT m.departamento) AS bodegas,
+               -- LO QUE LA BODEGA CONTÓ, y si no contó nada, lo que la orden pedía.
+               -- Es la misma regla que el ajuste de inventario: lo contado es el dato.
+               -- Si se pidieron 10 y llegaron 9, en la bodega hay 9 — y el 1 que falta
+               -- queda escrito en la línea para sustentar la nota de crédito.
                SUM(CASE WHEN m.signo = 1 AND m.estado = '{ESTADO_EN_BODEGA}'
-                        THEN m.cantidad ELSE 0 END) AS entradas,
+                        THEN COALESCE(m.cantidad_recibida, m.cantidad) ELSE 0 END)
+                   AS entradas,
                SUM(CASE WHEN m.signo = -1 THEN m.cantidad ELSE 0 END) AS salidas,
                SUM(CASE WHEN m.signo = 1 AND m.estado != '{ESTADO_EN_BODEGA}'
                         THEN m.cantidad ELSE 0 END) AS en_camino
@@ -931,7 +965,7 @@ def orden(conn, doc_id):
     salida = dict(d)
     salida["lineas"] = [dict(x) for x in conn.execute(
         """SELECT m.id, m.codigo, m.descripcion, m.cantidad, m.estado,
-                  m.departamento, m.recibido_en, m.recibido_por,
+                  m.departamento, m.recibido_en, m.recibido_por, m.cantidad_recibida,
                   m.valor_unitario, m.cuenta_id, p.unidad, c.codigo AS cuenta
              FROM pv_movimiento m
              LEFT JOIN pv_producto p ON p.codigo = m.codigo
@@ -947,6 +981,13 @@ def orden(conn, doc_id):
         # sitio —la pantalla lo enseña y `recibir` lo aplica— porque con la cuenta hecha
         # dos veces llegaría el día en que lo que se vio y lo que entró no coincidieran.
         l["destino"] = normalizar_texto(l["departamento"]) or cabecera
+        # DÓNDE VA ESTA LÍNEA en el camino, para que la pantalla lo pinte sin repetir la
+        # lista de estados.
+        l["paso"] = _posicion(l["estado"])
+        # LO QUE FALTÓ. Positivo quiere decir que llegó menos de lo pedido, y es lo que
+        # hay que reclamarle al proveedor. Se calcula aquí, en un solo sitio.
+        l["diferencia"] = (round(l["cantidad"] - l["cantidad_recibida"], 3)
+                           if l["cantidad_recibida"] is not None else 0)
     con_precio = [l for l in salida["lineas"] if l["total"] is not None]
     salida["total"] = sum(l["total"] for l in con_precio)
     # CUÁNTAS LÍNEAS QUEDAN SIN PRECIO. El total de una orden de compra es lo que el
@@ -963,6 +1004,16 @@ def orden(conn, doc_id):
     # Va en la cabecera y no se cuenta en la pantalla: la lista de órdenes no trae las
     # líneas —serían cientos— y aun así tiene que poder decir «3 de 7 recibidas».
     salida["lineas_total"] = len(salida["lineas"])
+    # EN QUÉ PASO ESTÁ LA ORDEN: el de la línea MENOS avanzada. Una orden no está
+    # verificada en Hacienda si de catorce líneas se verificaron trece.
+    salida["paso"] = min((l["paso"] for l in salida["lineas"]), default=-1)
+    # LO QUE FALTÓ, de toda la orden. Es lo que sustenta la nota de crédito, así que la
+    # pantalla tiene que poder decirlo sin abrir línea por línea.
+    salida["lineas_con_diferencia"] = sum(1 for l in salida["lineas"]
+                                          if l["diferencia"])
+    # Y EL HISTORIAL: quién dio cada paso y cuándo. Es lo que no se puede reconstruir
+    # después de los hechos.
+    salida["pasos"] = pasos_de(conn, doc_id)
     return salida
 
 
@@ -1042,6 +1093,130 @@ def conteo_de_ordenes(conn):
     }
 
 
+def pasos_de(conn, doc_id):
+    """El historial de la orden: qué se verificó, quién y cuándo."""
+    salida = []
+    for p in conn.execute(
+            """SELECT id, paso, fecha, usuario, factura, observaciones
+                 FROM pv_paso WHERE documento_id = ? ORDER BY id""", (doc_id,)):
+        fila = dict(p)
+        fila["lineas"] = [dict(x) for x in conn.execute(
+            """SELECT pl.movimiento_id, pl.cantidad, pl.observacion,
+                      m.codigo, m.descripcion, m.cantidad AS pedida
+                 FROM pv_paso_linea pl
+                 JOIN pv_movimiento m ON m.id = pl.movimiento_id
+                WHERE pl.paso_id = ? ORDER BY pl.movimiento_id""", (fila["id"],))]
+        salida.append(fila)
+    return salida
+
+
+def avanzar_paso(conn, doc_id, paso, lineas=None, factura=None, observaciones="",
+                 usuario=None):
+    """Da un paso de la trazabilidad sobre unas líneas de una orden de compra.
+
+    ES EL ÚNICO QUE MUEVE EL ESTADO DE UNA LÍNEA, a propósito. El estado dice DÓNDE está
+    la mercadería y `pv_paso` dice CÓMO llegó hasta ahí; con dos sitios que escriban el
+    estado, el día que uno cambie los dos contarían historias distintas — que es el error
+    que este módulo lleva evitando desde la primera fase.
+
+    `lineas` es [{'id', 'cantidad'(opcional), 'observacion'(opcional)}], o una lista de
+    ids a secas. Sin nada, van todas las que todavía no hayan dado ese paso.
+
+    LA CANTIDAD ES LO QUE SE CONTÓ, no lo que la orden pedía. Si se pidieron 10 y llegaron
+    9, entran 9 al inventario y el 1 que falta queda escrito: es lo que sustenta la nota
+    de crédito al proveedor.
+
+    SE PUEDE SALTAR UN PASO. La factura unas veces llega antes por correo y otras viene en
+    la mano del transportista; obligar a marcar «Facturada» antes que «En Hacienda» sería
+    pedirle a alguien que mienta para poder seguir.
+
+    LO QUE NO SE PUEDE ES IR PARA ATRÁS. Un paso dado es un hecho con fecha y con nombre;
+    deshacerlo sería borrar la prueba de que alguien lo dio.
+    """
+    if paso not in PASOS:
+        raise ValueError(f"«{paso}» no es un paso de la orden de compra.")
+    o = orden(conn, doc_id)
+    if not o:
+        raise ValueError("Esa orden de compra no existe.")
+
+    destino = _posicion(paso)
+    pedidas = {}
+    for x in (lineas or []):
+        if isinstance(x, dict):
+            pedidas[int(x["id"])] = x
+        else:
+            pedidas[int(x)] = {}
+    candidatas = [l for l in o["lineas"] if not pedidas or l["id"] in pedidas]
+    avanzan = [l for l in candidatas if l["paso"] < destino]
+    avisos = []
+    if not avanzan:
+        return o, [f"Esas líneas ya estaban en «{paso}» o más adelante."]
+    quedan = len(candidatas) - len(avanzan)
+    if quedan:
+        avisos.append(f"{quedan} línea(s) ya estaban en ese paso o más adelante.")
+
+    # SIN BODEGA NO SE RECIBE. Un ingreso sin departamento no entra en ninguna bodega:
+    # quedaría «recibido» y no aparecería en ningún inventario, con la mercadería dada
+    # por llegada y sin forma de encontrarla. Solo aplica al último paso, que es el que
+    # mueve el stock.
+    if paso == ESTADO_EN_BODEGA:
+        huerfanas = [l for l in avanzan if not l["destino"]]
+        if huerfanas:
+            raise ValueError(
+                f"{len(huerfanas)} línea(s) no dicen a qué bodega entran, y la orden "
+                "tampoco. Ponele departamento a la orden antes de recibirla.")
+
+    cur = conn.execute(
+        """INSERT INTO pv_paso (documento_id, paso, usuario, factura, observaciones)
+           VALUES (?,?,?,?,?)""",
+        (doc_id, paso, usuario, normalizar_texto(factura) or None,
+         normalizar_texto(observaciones) or None))
+    paso_id = cur.lastrowid
+
+    for l in avanzan:
+        pedida = pedidas.get(l["id"], {})
+        contada = pedida.get("cantidad")
+        if contada is not None and str(contada).strip() != "":
+            try:
+                contada = float(str(contada).replace(",", ".").strip())
+            except (TypeError, ValueError):
+                raise ValueError(f"«{l['codigo']}»: la cantidad no se entiende.")
+            if contada < 0:
+                raise ValueError(f"«{l['codigo']}»: la cantidad no puede ser negativa.")
+        else:
+            contada = None
+        conn.execute(
+            """INSERT INTO pv_paso_linea (paso_id, movimiento_id, cantidad, observacion)
+               VALUES (?,?,?,?)""",
+            (paso_id, l["id"], contada,
+             normalizar_texto(pedida.get("observacion")) or None))
+        campos = ["estado = ?"]
+        valores = [paso]
+        # LA CANTIDAD CONTADA SE GUARDA EN CUALQUIER PASO, no solo al recibir: la
+        # diferencia que se ve en Hacienda es la que hay que reclamar, y esperar a la
+        # bodega para anotarla es perder quién la vio primero.
+        if contada is not None:
+            campos.append("cantidad_recibida = ?")
+            valores.append(contada)
+            if contada != l["cantidad"]:
+                avisos.append(
+                    f"{l['codigo']}: se pidieron {l['cantidad']:g} y se contaron "
+                    f"{contada:g}. Queda para la nota de crédito.")
+        if paso == ESTADO_EN_BODEGA:
+            campos += ["departamento = ?", "recibido_en = datetime('now')",
+                       "recibido_por = ?"]
+            valores += [l["destino"], usuario]
+        valores.append(l["id"])
+        conn.execute(f"UPDATE pv_movimiento SET {', '.join(campos)} WHERE id = ?",
+                     valores)
+
+    if factura is not None:
+        conn.execute("UPDATE pv_documento SET factura = ? WHERE id = ?",
+                     (normalizar_texto(factura), doc_id))
+    conn.commit()
+    return orden(conn, doc_id), avisos
+
+
 def recibir(conn, doc_id, lineas_ids=None, factura=None, usuario=None):
     """Da por RECIBIDAS unas líneas de una orden: a partir de ahí son stock.
 
@@ -1066,35 +1241,13 @@ def recibir(conn, doc_id, lineas_ids=None, factura=None, usuario=None):
     líneas de la hoja traen otra) y a veces no está escrita (19). Cuando falta se usa la
     de la orden, y es la misma cuenta que la pantalla enseñó antes de tocar nada: la hace
     `orden()` en `destino`.
+
+    ES EL ÚLTIMO PASO DE LA TRAZABILIDAD y no un camino aparte: hace exactamente lo que
+    `avanzar_paso` con el paso de la bodega. Se conserva con su nombre porque es lo que
+    el lodge llama recibir, y porque es el único paso que mueve el inventario.
     """
-    o = orden(conn, doc_id)
-    if not o:
-        raise ValueError("Esa orden de compra no existe.")
-    ids = {int(x) for x in (lineas_ids or [])} or {l["id"] for l in o["lineas"]}
-    pendientes = [l for l in o["lineas"]
-                  if l["id"] in ids and l["estado"] != ESTADO_EN_BODEGA]
-    if not pendientes:
-        return o, ["Esas líneas ya estaban recibidas."]
-    # SIN BODEGA NO SE RECIBE. Un ingreso sin departamento no entra en ninguna bodega:
-    # queda en una columna vacía que ninguna pantalla enseña, así que la mercadería
-    # estaría «recibida» y no aparecería en ningún inventario.
-    huerfanas = [l for l in pendientes if not l["destino"]]
-    if huerfanas:
-        raise ValueError(
-            f"{len(huerfanas)} línea(s) no dicen a qué bodega entran, y la orden tampoco. "
-            "Ponele departamento a la orden antes de recibirla.")
-    for l in pendientes:
-        conn.execute(
-            """UPDATE pv_movimiento
-                  SET estado = ?, departamento = ?,
-                      recibido_en = datetime('now'), recibido_por = ?
-                WHERE id = ?""",
-            (ESTADO_EN_BODEGA, l["destino"], usuario, l["id"]))
-    if factura is not None:
-        conn.execute("UPDATE pv_documento SET factura = ? WHERE id = ?",
-                     (normalizar_texto(factura), doc_id))
-    conn.commit()
-    return orden(conn, doc_id), []
+    return avanzar_paso(conn, doc_id, ESTADO_EN_BODEGA, lineas=lineas_ids,
+                        factura=factura, usuario=usuario)
 
 
 def marcar_pedida(conn, doc_id):

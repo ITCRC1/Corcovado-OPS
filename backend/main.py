@@ -1465,6 +1465,11 @@ def proveeduria_compras(estado: str = None, desde: str = None, hasta: str = None
             "filtro": {"desde": desde, "hasta": hasta, "pendientes": pendientes},
             "conteo": pv.conteo_de_ordenes(conn),
             "hay_mas": (len(ordenes) >= limite if estado else cuantas > len(ordenes)),
+            # EL CAMINO, desde el servidor. La pantalla lo pinta pero no lo decide: con
+            # la lista escrita también en el navegador, el día que se agregue un paso
+            # habría que acordarse de cambiarla en dos sitios.
+            "camino": list(pv.ESTADOS),
+            "pasos": [{"paso": p, "que_es": pv.QUE_ES_CADA_PASO[p]} for p in pv.PASOS],
             "proveedores": [dict(r) for r in conn.execute(
                 "SELECT id, nombre, condicion, dias_credito, dias_pedido, dias_entrega "
                 "FROM pv_proveedor WHERE activo = 1 ORDER BY nombre")],
@@ -1528,6 +1533,33 @@ def proveeduria_marcar_pedida(doc_id: int,
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
+
+
+@app.post("/api/proveeduria/compras/{doc_id}/paso")
+def proveeduria_avanzar_paso(doc_id: int, payload: dict,
+                             user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Da un paso de la trazabilidad: facturada, verificada en Hacienda, o recibida.
+
+    UNA COMPRA EXTERNA PASA POR TRES MANOS antes de ser inventario —la factura, el filtro
+    de Hacienda y la bodega del lodge— y hasta ahora el sistema solo guardaba la última.
+    Cada paso deja escrito quién, cuándo y cuánto se contó, que es lo que después
+    sustenta la nota de crédito si faltó algo.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        orden, avisos = pv.avanzar_paso(
+            conn, doc_id,
+            paso=payload.get("paso"),
+            lineas=payload.get("lineas"),
+            factura=payload.get("factura"),
+            observaciones=payload.get("observaciones") or "",
+            usuario=user.get("usuario"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok", "orden": orden, "avisos": avisos}
 
 
 @app.post("/api/proveeduria/compras/{doc_id}/recibir")

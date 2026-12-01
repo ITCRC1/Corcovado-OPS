@@ -1178,10 +1178,62 @@ CREATE TABLE IF NOT EXISTS pv_movimiento (
     -- guarda la de la orden y nada mas, asi que cuanto tarda un proveedor en entregar hoy
     -- no se puede saber. Desde aqui si.
     recibido_en TEXT,
-    recibido_por TEXT
+    recibido_por TEXT,
+    -- LO QUE LA BODEGA CONTO DE VERDAD, si no fue lo que la orden pedia. Vacio quiere
+    -- decir «llego lo que decia la orden», que es el caso normal.
+    --
+    -- Va APARTE de 'cantidad' y no encima: lo pedido y lo llegado son dos datos
+    -- distintos y los dos hacen falta. Pisando 'cantidad' se perderia contra que
+    -- reclamarle al proveedor, que es justo lo que sustenta la nota de credito.
+    cantidad_recibida REAL
 );
 CREATE INDEX IF NOT EXISTS idx_pv_movimiento_codigo ON pv_movimiento(codigo);
 CREATE INDEX IF NOT EXISTS idx_pv_movimiento_doc ON pv_movimiento(documento_id);
+
+-- LA TRAZABILIDAD DE UNA ORDEN DE COMPRA EXTERNA.
+--
+-- Una compra al proveedor pasa por tres manos antes de ser inventario, y hasta ahora el
+-- sistema solo guardaba la ultima:
+--
+--   1. llega la FACTURA real y se compara con lo que se pidio
+--   2. primer filtro en HACIENDA, que es donde el proveedor entrega
+--   3. segundo filtro en la BODEGA del lodge, al llegar en bote -- y solo ahi entra
+--      al inventario
+--
+-- CADA PASO ES UNA FILA AQUI, con quien lo hizo y cuando. El estado de la linea dice
+-- DONDE esta; esta tabla dice COMO llego hasta ahi, y es lo que no se puede reconstruir
+-- despues: quien verifico, que dia, y que encontro.
+--
+-- POR QUE EL PASO ES DEL DOCUMENTO Y NO DE LA LINEA. La prueba digital --la foto de lo
+-- que llego, la factura-- es una sola para todo lo que se verifico de una vez. Guardada
+-- por linea habria que subir la misma foto catorce veces. Que lineas entraron en cada
+-- paso lo dice pv_paso_linea.
+CREATE TABLE IF NOT EXISTS pv_paso (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    documento_id INTEGER NOT NULL REFERENCES pv_documento(id) ON DELETE CASCADE,
+    paso TEXT NOT NULL,               -- Facturada / En Hacienda / Recibido
+    fecha TEXT DEFAULT (datetime('now')),
+    usuario TEXT,
+    -- El numero de factura que se vio en ESE paso. Va aqui y no solo en la cabecera
+    -- porque una entrega puede traer su propia factura.
+    factura TEXT,
+    observaciones TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pv_paso_doc ON pv_paso(documento_id);
+
+-- QUE LINEAS PASARON, Y CUANTO LLEGO DE CADA UNA.
+--
+-- 'cantidad' es lo que quien verifica CONTO, no lo que la orden pedia. Es la misma regla
+-- que el ajuste de inventario: lo contado es el dato y la diferencia es una resta. Si la
+-- orden pedia 10 y llegaron 9, al inventario entran 9 y la diferencia queda escrita --
+-- que es lo que despues sustenta la nota de credito al proveedor.
+CREATE TABLE IF NOT EXISTS pv_paso_linea (
+    paso_id INTEGER NOT NULL REFERENCES pv_paso(id) ON DELETE CASCADE,
+    movimiento_id INTEGER NOT NULL REFERENCES pv_movimiento(id) ON DELETE CASCADE,
+    cantidad REAL,                    -- lo CONTADO en ese paso; NULL = lo que pedia
+    observacion TEXT,
+    PRIMARY KEY (paso_id, movimiento_id)
+);
 
 -- CUANTO TIENE QUE HABER DE CADA PRODUCTO EN CADA BODEGA.
 --

@@ -1034,7 +1034,7 @@ def la_pantalla_tiene_el_ciclo_entero_de_la_compra(c):
     with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()
     for pieza in ("function verComprasPv(", "function abrirNuevaCompraPv(",
-                  "function recibirOrdenPv(", "function descargarOrdenPv(",
+                  "function darPasoPv(", "function descargarOrdenPv(",
                   "function marcarPedidaPv("):
         c.cierto(pieza in pantalla, f"la pantalla tiene {pieza}")
     c.cierto("no suma al inventario" in pantalla.lower().replace("í", "i")
@@ -2177,6 +2177,213 @@ def la_pantalla_abre_en_el_dia_y_deja_llegar_a_lo_pendiente(c):
                  f"{crear} deja la lista en el dia de la orden nueva")
 
 
+# ---------------------------------------------------------------------------
+# Fase 7: la trazabilidad de la compra externa
+# ---------------------------------------------------------------------------
+
+def una_compra_externa_pasa_por_tres_manos_antes_de_ser_inventario(c):
+    """LA FACTURA, EL FILTRO DE HACIENDA Y LA BODEGA DEL LODGE. Hasta ahora el sistema
+    solo guardaba la ultima: una orden pasaba de «pedida» a «recibida» de un clic y no
+    quedaba ni rastro de quien la habia verificado en el punto de entrega.
+
+    Lo que importa de cada paso es que NO mueve el inventario hasta el ultimo: mercaderia
+    verificada en Hacienda es mercaderia que existe y que todavia va en el bote."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    antes = _stock(pv.existencias(conn, departamento="F&B"))["ARSU"]
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 10}], usuario="bodega")
+    pv.marcar_pedida(conn, o["id"])
+
+    o1, _ = pv.avanzar_paso(conn, o["id"], "Facturada", factura="F-500",
+                            usuario="contabilidad")
+    c.igual(o1["estado"], "Facturada", "la factura llego y se compara con la orden")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], antes,
+            "y el inventario NO se mueve")
+
+    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
+    c.igual(o2["estado"], "En Hacienda", "primer filtro en el punto de entrega")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], antes,
+            "tampoco: lo verificado en Hacienda va en el bote, no en la bodega")
+    fila = [f for f in pv.existencias(conn, departamento="F&B")
+            if f["codigo"] == "ARSU"][0]
+    c.igual(fila["en_camino"], 10 + 50, "y sigue contando como en camino")
+
+    o3, _ = pv.avanzar_paso(conn, o["id"], "Recibido", usuario="bodega")
+    c.igual(o3["estado"], "Recibido", "visto bueno de la bodega")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], antes + 10,
+            "y AHI entra al inventario")
+
+    # EL HISTORIAL, que es lo que no se puede reconstruir despues.
+    pasos = [(p["paso"], p["usuario"]) for p in o3["pasos"]]
+    c.igual(pasos, [("Facturada", "contabilidad"), ("En Hacienda", "hacienda"),
+                    ("Recibido", "bodega")],
+            "queda escrito quien dio cada paso")
+    c.cierto(all(p["fecha"] for p in o3["pasos"]), "y cuando")
+    c.igual(o3["pasos"][0]["factura"], "F-500", "con la factura del paso que la trajo")
+    conn.close()
+
+
+def lo_que_entra_al_inventario_es_lo_que_la_bodega_conto(c):
+    """Si se pidieron 10 y llegaron 9, en la bodega hay 9. Es la misma regla que el
+    ajuste por conteo: lo contado es el dato y la diferencia es una resta.
+
+    Y LA DIFERENCIA NO SE PIERDE: es exactamente lo que hay que reclamarle al proveedor,
+    y lo que sustenta la nota de credito. Metiendo los 10 que decia la orden, el
+    inventario diria que hay una unidad que nadie va a encontrar."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    antes = _stock(pv.existencias(conn, departamento="F&B"))["ARSU"]
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 10}], usuario="bodega")
+    linea = o["lineas"][0]["id"]
+    o2, avisos = pv.avanzar_paso(conn, o["id"], "Recibido",
+                                 lineas=[{"id": linea, "cantidad": 9}],
+                                 usuario="bodega")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], antes + 9,
+            "entran los 9 que se contaron, no los 10 que se pidieron")
+    c.igual(o2["lineas"][0]["cantidad"], 10, "la orden sigue diciendo lo que se pidio")
+    c.igual(o2["lineas"][0]["cantidad_recibida"], 9, "y la linea, lo que llego")
+    c.igual(o2["lineas"][0]["diferencia"], 1, "la diferencia queda calculada")
+    c.igual(o2["lineas_con_diferencia"], 1, "y contada en la cabecera")
+    c.cierto(any("nota de crédito" in a for a in avisos),
+             "se avisa de que eso va a una nota de credito, en vez de callarselo")
+
+    # La cantidad contada queda tambien en el paso: quien la conto y cuando.
+    c.igual(o2["pasos"][0]["lineas"][0]["cantidad"], 9,
+            "el paso guarda lo que se conto en ESE momento")
+    conn.close()
+
+
+def un_paso_se_puede_saltar_pero_no_se_puede_desandar(c):
+    """SE PUEDE SALTAR: la factura unas veces llega antes por correo y otras viene en la
+    mano del transportista. Obligar a marcar «Facturada» antes que «En Hacienda» seria
+    pedirle a alguien que mienta para poder seguir.
+
+    NO SE PUEDE IR PARA ATRAS: un paso dado es un hecho con fecha y con nombre, y
+    deshacerlo seria borrar la prueba de que alguien lo dio."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 4}], usuario="bodega")
+    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
+    c.igual(o2["estado"], "En Hacienda", "se salto el paso de la factura")
+
+    o3, avisos = pv.avanzar_paso(conn, o["id"], "Facturada", usuario="contabilidad")
+    c.igual(o3["estado"], "En Hacienda", "y pedir un paso anterior NO la devuelve")
+    c.cierto(avisos and "ya estaban" in avisos[0], "se dice, en vez de hacerlo callado")
+    c.igual(len(o3["pasos"]), 1, "y no se apunta un paso que no se dio")
+
+    # Un paso que no existe tampoco se inventa.
+    try:
+        pv.avanzar_paso(conn, o["id"], "Entregado al chef", usuario="x")
+        c.cierto(False, "tenia que rechazar un paso inventado")
+    except ValueError as e:
+        c.cierto("no es un paso" in str(e), "y explicar por que")
+    conn.close()
+
+
+def el_estado_de_la_orden_es_el_de_su_linea_menos_avanzada(c):
+    """Una orden no esta verificada en Hacienda si de catorce lineas se verificaron
+    trece. El bote trae lo que cabe, asi que una orden a medias es lo normal."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B", [
+        {"codigo": "ARSU", "cantidad": 3},
+        {"codigo": "108194", "cantidad": 2},
+    ], usuario="bodega")
+    primera = o["lineas"][0]["id"]
+    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", lineas=[primera],
+                            usuario="hacienda")
+    c.igual(o2["estado"], "Recibida a medias", "la orden va a medias")
+    c.igual(o2["paso"], pv.ESTADOS.index("Solicitado"),
+            "y el paso de la orden es el de la linea mas atrasada")
+
+    o3, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
+    c.igual(o3["paso"], pv.ESTADOS.index("En Hacienda"),
+            "cuando pasan todas, la orden pasa")
+    conn.close()
+
+
+def recibir_sigue_siendo_el_ultimo_paso_y_no_un_camino_aparte(c):
+    """`recibir` es lo que el lodge llama recibir y lo que mueve el inventario, pero por
+    dentro es el ultimo paso de la cadena. Con dos caminos que escriban el estado, el dia
+    que uno cambie los dos contarian historias distintas."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 2}], usuario="bodega")
+    o2, _ = pv.recibir(conn, o["id"], factura="F-77", usuario="bodega")
+    c.igual(o2["estado"], "Recibido", "recibir deja la orden recibida")
+    c.igual([p["paso"] for p in o2["pasos"]], ["Recibido"],
+            "y deja su paso en el historial, como cualquier otro")
+    c.igual(o2["factura"], "F-77", "con su factura")
+    conn.close()
+
+
+def la_pantalla_enseña_el_camino_y_quien_dio_cada_paso(c):
+    """El camino lo manda el servidor: escrito tambien en el navegador, el dia que se
+    agregue un paso habria que acordarse de cambiarlo en dos sitios."""
+    conn, _, _ = _importar()
+    prov = _proveedor(conn)
+    conn.close()
+    import main
+
+    d = main.proveeduria_compras(user=USUARIO)
+    c.igual(d["camino"][-1], "Recibido", "el camino llega hasta la bodega")
+    c.igual([p["paso"] for p in d["pasos"]],
+            ["Facturada", "En Hacienda", "Recibido"], "con los tres pasos que se dan")
+    c.cierto(all(p["que_es"] for p in d["pasos"]), "y lo que significa cada uno")
+
+    # Y EL CAMINO ENTERO POR DONDE ENTRA DESDE LA PANTALLA, que es lo que de verdad usa
+    # el lodge: la funcion puede estar bien y el endpoint no llamarla.
+    r = main.proveeduria_crear_compra(
+        {"proveedor_id": prov, "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 6, "precio": "3200"}]}, user=USUARIO)
+    doc_id = r["orden"]["id"]
+    linea = r["orden"]["lineas"][0]["id"]
+    paso1 = main.proveeduria_avanzar_paso(
+        doc_id, {"paso": "En Hacienda", "factura": "F-900",
+                 "observaciones": "llego en el camion de las 10"}, user=USUARIO)
+    c.igual(paso1["orden"]["estado"], "En Hacienda", "el endpoint da el paso")
+    c.igual(paso1["orden"]["pasos"][0]["observaciones"], "llego en el camion de las 10",
+            "con su observacion")
+
+    paso2 = main.proveeduria_avanzar_paso(
+        doc_id, {"paso": "Recibido", "lineas": [{"id": linea, "cantidad": 5}]},
+        user=USUARIO)
+    c.igual(paso2["orden"]["estado"], "Recibido", "y el ultimo")
+    c.igual(paso2["orden"]["lineas"][0]["diferencia"], 1,
+            "con la diferencia de lo que no llego")
+    c.cierto(any("nota de crédito" in a for a in paso2["avisos"]),
+             "y el aviso llega a la pantalla")
+
+    try:
+        main.proveeduria_avanzar_paso(doc_id, {"paso": "Inventado"}, user=USUARIO)
+        c.cierto(False, "un paso inventado tenia que dar error")
+    except Exception as e:
+        c.igual(getattr(e, "status_code", None), 400, "y es un error de peticion, no un 500")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function caminoPv(" in pantalla, "la pantalla pinta el camino")
+    camino = pantalla[pantalla.find("function caminoPv("):
+                      pantalla.find("// A QUÉ BODEGA VA A ENTRAR")]
+    c.cierto("window._pvCompras || {}).camino" in camino,
+             "y lo toma del servidor, no de una lista escrita aqui")
+    c.cierto("i <= o.paso" in camino, "pintando hasta donde llego la orden")
+    c.cierto("lineas_con_diferencia" in camino,
+             "y avisando de lo que llego incompleto")
+    c.cierto("class=\"pv-contada\"" in pantalla,
+             "cada linea deja escribir lo que llego de verdad")
+    c.cierto("Trazabilidad" in pantalla, "y se enseña quien dio cada paso")
+
+
 PRUEBAS = [
     el_stock_es_una_resta_y_no_una_columna,
     una_orden_pedida_no_es_mercaderia_en_bodega,
@@ -2238,6 +2445,12 @@ PRUEBAS = [
     las_ordenes_se_piden_por_fecha_y_por_lo_que_falta,
     la_lista_de_ordenes_dice_lo_que_deja_fuera,
     la_pantalla_abre_en_el_dia_y_deja_llegar_a_lo_pendiente,
+    una_compra_externa_pasa_por_tres_manos_antes_de_ser_inventario,
+    lo_que_entra_al_inventario_es_lo_que_la_bodega_conto,
+    un_paso_se_puede_saltar_pero_no_se_puede_desandar,
+    el_estado_de_la_orden_es_el_de_su_linea_menos_avanzada,
+    recibir_sigue_siendo_el_ultimo_paso_y_no_un_camino_aparte,
+    la_pantalla_enseña_el_camino_y_quien_dio_cada_paso,
 ]
 
 

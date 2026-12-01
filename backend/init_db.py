@@ -243,6 +243,9 @@ COLUMNAS_NUEVAS = [
     # reimportar no borre un recibo hecho aquí; ver la columna en schema.sql.
     ("pv_movimiento", "recibido_en", "TEXT"),
     ("pv_movimiento", "recibido_por", "TEXT"),
+    # Lo que la bodega contó, si no fue lo que la orden pedía. Vacío en todo lo que ya
+    # existe, y es lo correcto: de esas líneas nadie dijo nunca que faltara nada.
+    ("pv_movimiento", "cantidad_recibida", "REAL"),
     # Si la nota escrita a mano SUSTITUYE a la que la hoja ya decía, en vez de ir
     # delante. Lo pidió el lodge; ver el comentario de la columna en schema.sql.
     ("nota_hoja", "reemplaza", "INTEGER NOT NULL DEFAULT 0"),

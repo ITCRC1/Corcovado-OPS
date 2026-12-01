@@ -8097,9 +8097,10 @@ async function abrirOrdenPv(id) {
       <button class="btn" onclick="document.getElementById('modal-pv-orden').remove()">Cerrar</button>
     </div>
     <div class="modal-cuerpo">
+      ${caminoPv(o)}
       <table>
         <tr>${puede && pendientes.length ? "<th></th>" : ""}<th>Código</th>
-          <th>Producto</th><th>Cant.</th><th>P. unit.</th><th>Total</th>
+          <th>Producto</th><th>Pedida</th><th>Llegó</th><th>P. unit.</th><th>Total</th>
           <th>Entra a</th><th>Estado</th></tr>
         ${o.lineas.map(l => `<tr>
           ${puede && pendientes.length ? `<td style="text-align:center;">${
@@ -8110,6 +8111,20 @@ async function abrirOrdenPv(id) {
           <td style="font-family:monospace;font-size:11.5px;">${escaparHTML(l.codigo)}</td>
           <td>${escaparHTML(l.descripcion || "")}</td>
           <td>${l.cantidad}${l.unidad ? " " + escaparHTML(l.unidad) : ""}</td>
+          <!-- CUÁNTO LLEGÓ DE VERDAD. Vacío quiere decir «lo que pedía la orden», que es
+               el caso normal; escribir otra cosa deja la diferencia anotada para la nota
+               de crédito. Es la misma regla que el ajuste por conteo: lo contado es el
+               dato y la diferencia es una resta. -->
+          ${puede && pendientes.length ? `<td><input class="pv-contada"
+              data-linea="${l.id}" inputmode="decimal"
+              value="${l.cantidad_recibida === null || l.cantidad_recibida === undefined
+                        ? "" : l.cantidad_recibida}"
+              placeholder="${l.cantidad}"
+              style="width:68px;text-align:right;font-size:12.5px;padding:3px 5px;">
+            ${l.diferencia ? `<br><span style="font-size:10.5px;color:var(--warn-text);"
+              >faltan ${l.diferencia}</span>` : ""}</td>` : `<td>${
+            l.cantidad_recibida === null || l.cantidad_recibida === undefined
+              ? "—" : l.cantidad_recibida}</td>`}
           <td>${pvColones(l.valor_unitario)}</td>
           <td>${pvColones(l.total)}</td>
           <!-- LA BODEGA DONDE VA A QUEDAR LA MERCADERÍA. Se enseña línea por línea
@@ -8143,25 +8158,84 @@ async function abrirOrdenPv(id) {
 
       ${puede && pendientes.length ? `
         <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
-          <p style="font-size:12px;font-weight:600;margin:0 0 6px;">Recibir
-            <span style="font-weight:400;color:var(--muted);">— destildá lo que no llegó.
-              Recibir es lo que suma al inventario.</span></p>
+          <p style="font-size:12px;font-weight:600;margin:0 0 6px;">Dar el siguiente paso
+            <span style="font-weight:400;color:var(--muted);">— destildá lo que no llegó
+              y corregí la cantidad si no vino completa.</span></p>
           <p id="pv-recibir-resumen" style="font-size:12px;margin:0 0 8px;"></p>
-          <label style="font-size:12px;">Nº de factura
-            <input id="pv-factura" value="${escaparAtributo(o.factura || "")}"
-                   style="font:inherit;font-size:12.5px;padding:4px 8px;width:160px;"></label>
+          <p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0;">
+            <label style="font-size:12px;">Nº de factura
+              <input id="pv-factura" value="${escaparAtributo(o.factura || "")}"
+                     style="font:inherit;font-size:12.5px;padding:4px 8px;width:150px;"></label>
+            <label style="font-size:12px;flex:1;min-width:180px;">Observaciones
+              <input id="pv-paso-obs" placeholder="qué se encontró"
+                     style="font:inherit;font-size:12.5px;padding:4px 8px;width:100%;"></label>
+          </p>
+          <!-- LOS PASOS QUE QUEDAN POR DAR. Se puede saltar uno: la factura unas veces
+               llega antes por correo y otras viene en la mano del transportista, y
+               obligar a marcarla para poder seguir sería pedirle a alguien que mienta. -->
           <p style="margin:10px 0 0;display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-primary" onclick="recibirOrdenPv(${o.id})">
-              Recibir lo marcado</button>
+            ${(window._pvCompras?.pasos || []).map(p => `<button
+               class="btn${p.paso === "Recibido" ? " btn-primary" : ""}"
+               title="${escaparAtributo(p.que_es)}"
+               onclick="darPasoPv(${o.id}, '${escaparAtributo(p.paso)}')">${
+               p.paso === "Recibido" ? "Recibir en bodega"
+                 : p.paso === "En Hacienda" ? "Verificar en Hacienda"
+                 : "Marcar facturada"}</button>`).join("")}
             ${o.estado === "Solicitado" ? `<button class="btn"
               onclick="marcarPedidaPv(${o.id})">Ya se le mandó al proveedor</button>` : ""}
             <button class="btn" onclick="descargarOrdenPv(${o.id}, '${escaparAtributo(o.numero)}')">
               PDF para el proveedor</button>
           </p>
         </div>` : ""}
+
+      ${(o.pasos || []).length ? `
+        <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
+          <p style="font-size:12px;font-weight:600;margin:0 0 6px;">Trazabilidad
+            <span style="font-weight:400;color:var(--muted);">— quién verificó qué, y
+              cuándo. Es lo que no se puede reconstruir después.</span></p>
+          <table>
+            <tr><th>Cuándo</th><th>Paso</th><th>Quién</th><th>Líneas</th>
+              <th>Factura</th><th>Observaciones</th></tr>
+            ${o.pasos.map(p => `<tr>
+              <td style="white-space:nowrap;font-size:11.5px;">${
+                escaparHTML((p.fecha || "").slice(0, 16).replace("T", " "))}</td>
+              <td><span class="badge badge-tour">${escaparHTML(p.paso)}</span></td>
+              <td style="font-size:11.5px;">${escaparHTML(p.usuario || "—")}</td>
+              <td>${(p.lineas || []).length}</td>
+              <td style="font-size:11.5px;">${escaparHTML(p.factura || "—")}</td>
+              <td style="font-size:11.5px;">${escaparHTML(p.observaciones || "")}</td>
+            </tr>`).join("")}
+          </table>
+        </div>` : ""}
     </div></div>`;
   document.body.appendChild(fondo);
   resumirRecibirPv();
+}
+
+// DÓNDE ESTÁ LA ORDEN EN SU CAMINO, de un vistazo.
+//
+// Una compra externa pasa por tres manos antes de ser inventario —la factura, el filtro
+// de Hacienda y la bodega del lodge— y antes solo se veía la última. El camino lo manda
+// el servidor: escrito también aquí, el día que se agregue un paso habría que acordarse
+// de cambiarlo en dos sitios.
+//
+// Se pinta la línea MENOS avanzada, no la más: una orden no está verificada en Hacienda
+// si de catorce líneas se verificaron trece.
+function caminoPv(o) {
+  const camino = (window._pvCompras || {}).camino || [];
+  if (!camino.length) return "";
+  return `<p style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;
+            margin:0 0 12px;font-size:11.5px;">
+    ${camino.map((paso, i) => `<span style="padding:3px 9px;border-radius:999px;
+        ${i <= o.paso ? "background:var(--forest-dark);color:#fff;font-weight:600;"
+                      : "background:var(--border);color:var(--muted);"}"
+        >${escaparHTML(paso)}</span>${
+        i < camino.length - 1 ? '<span style="color:var(--muted);">›</span>' : ""}`).join("")}
+    ${o.lineas_con_diferencia ? `<span class="badge"
+       style="background:#E5A93B;color:#3A2B08;margin-left:4px;"
+       >${o.lineas_con_diferencia} línea(s) llegaron incompletas · nota de crédito</span>`
+      : ""}
+  </p>`;
 }
 
 // A QUÉ BODEGA VA A ENTRAR LO QUE ESTÁ TILDADO, antes de tocar el botón.
@@ -8207,24 +8281,38 @@ async function marcarPedidaPv(id) {
   verComprasPv();
 }
 
-async function recibirOrdenPv(id) {
+async function darPasoPv(id, paso) {
   const marcadas = destinosRecibirPv();
   if (!marcadas.lineas) { avisar("Marcá al menos una línea", true); return; }
-  const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}/recibir`, {
+  // La cantidad CONTADA de cada línea marcada. Vacío quiere decir «llegó lo que pedía
+  // la orden», que es el caso normal: no se manda nada y el servidor no toca nada.
+  const contadas = {};
+  document.querySelectorAll(".pv-contada").forEach(campo => {
+    const v = (campo.value || "").trim();
+    if (v !== "") contadas[parseInt(campo.dataset.linea, 10)] = v;
+  });
+  const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}/paso`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ lineas: marcadas.ids,
-                           factura: (document.getElementById("pv-factura") || {}).value }),
+    body: JSON.stringify({
+      paso,
+      lineas: marcadas.ids.map(x => ({ id: x, cantidad: contadas[x] })),
+      factura: (document.getElementById("pv-factura") || {}).value,
+      observaciones: (document.getElementById("pv-paso-obs") || {}).value,
+    }),
   });
   if (!res.ok) {
-    avisar((await res.json().catch(() => ({}))).detail || "No se pudo recibir", true);
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo dar el paso", true);
     return;
   }
   const d = await res.json();
   document.getElementById("modal-pv-orden")?.remove();
-  // SE DICE A QUÉ BODEGA ENTRÓ. «Recibidas 5 líneas» no deja comprobar nada; con la
-  // bodega, quien recibe puede ir a verla en la lista de existencias ahí mismo.
-  avisar(`Recibidas ${marcadas.lineas} línea(s) · entraron a `
-         + marcadas.bodegas.join(" y "));
+  // SE DICE QUÉ PASÓ Y DÓNDE. «Recibidas 5 líneas» no deja comprobar nada; con la bodega,
+  // quien recibe puede ir a verla en la lista de existencias ahí mismo.
+  avisar(paso === "Recibido"
+    ? `Recibidas ${marcadas.lineas} línea(s) · entraron a ${marcadas.bodegas.join(" y ")}`
+    : `${marcadas.lineas} línea(s) · ${paso}`);
+  // LAS DIFERENCIAS SE DICEN, no se esconden: son lo que hay que reclamarle al proveedor.
+  if ((d.avisos || []).length) avisarDeLaBodegaPv(d.avisos);
   await loadProveeduria();
   const caja = document.getElementById("pv-movimientos");
   if (caja) caja.dataset.vista = "";
