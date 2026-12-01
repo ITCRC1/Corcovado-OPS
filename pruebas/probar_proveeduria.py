@@ -1879,6 +1879,34 @@ def la_pantalla_pide_las_dos_vistas_y_enseña_lo_que_hay_que_revisar(c):
     c.cierto("sin precio" in pantalla,
              "la inversion dice cuando un producto no tiene precio")
 
+    # LOS BOTONES, ORDENADOS. El lodge lo reporto: «es muy confuso». Eran nueve botones
+    # iguales en una fila haciendo DOS cosas distintas -- tres abrian un formulario para
+    # escribir en la bodega y cinco cambiaban la vista del panel de abajo, sin marcar
+    # cual estaba abierta, mientras la fila de bodegas de tres centimetros mas abajo SI
+    # la marcaba. La misma pantalla con dos criterios.
+    pintar = pantalla[pantalla.find("function pintarProveeduria("):
+                      pantalla.find("function verVistaPv(")]
+    c.cierto("function verVistaPv(" in pantalla, "hay UNA vista a la vez, y se sabe cual")
+    c.cierto('window._pvVista === clave ? " btn-primary"' in pintar,
+             "la pestaña abierta se marca, igual que la bodega elegida")
+    c.cierto('window._pvVista !== "existencias" ? ""' in pintar,
+             "y las existencias son una pestaña mas: se esconden si hay otra abierta")
+    # Las tres que ESCRIBEN siguen juntas arriba; las que MIRAN, abajo y aparte.
+    i_acciones = pintar.find("abrirMovimientoPv('MERMA')")
+    i_pestanas = pintar.find("verVistaPv('${clave}')")
+    c.cierto(0 < i_acciones < i_pestanas,
+             "lo que escribe va arriba y lo que se mira, despues")
+    # Y el numero en la pestaña: un boton con cifra se mira, uno sin cifra se ignora.
+    c.cierto('(d.compras || {}).esperando' in pintar,
+             "«Ordenes de compra» dice cuantas esperan mercaderia")
+    c.cierto('(d.compras || {}).reclamos' in pintar,
+             "y «Que reclamar», cuantas hay")
+    # Importar REEMPLAZA el inventario entero: no puede pesar lo mismo que el boton que
+    # se usa veinte veces al dia.
+    i_importar = pintar.find("abrirImportarProveeduria()")
+    c.cierto(i_importar > i_pestanas,
+             "«Importar la hoja» sale de la fila de arriba y queda al pie")
+
 
 # ---------------------------------------------------------------------------
 # Fase 6: recibir la orden del proveedor, y la lista por fecha
@@ -2957,7 +2985,7 @@ def el_camino_entero_del_reclamo_por_la_pantalla(c):
     with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()
     c.cierto("function verReclamosPv(" in pantalla, "la pantalla tiene la lista")
-    c.cierto('onclick="verReclamosPv()"' in pantalla, "con su boton")
+    c.cierto('["reclamos", "Qué reclamar"' in pantalla, "con su pestaña")
     c.cierto("function registrarCreditoPv(" in pantalla, "y el registro de la nota")
     bloque = pantalla[pantalla.find("async function registrarCreditoPv("):
                       pantalla.find("// LA LISTA DE LO QUE HAY QUE RECLAMARLE")]
@@ -3074,8 +3102,14 @@ def la_pantalla_genera_en_lote_pero_no_manda_nada(c):
                       pantalla.find("async function generarOrdenesPv(")]
     c.cierto("f.proveedor_id || 0}|${f.departamento" in pintar,
              "y se agrupa por proveedor Y bodega, que es lo que hace una orden")
-    c.cierto("no tienen proveedor en la ficha" in pintar,
-             "lo que no se puede pedir se dice con su peso")
+    # LA CUENTA, no la frase. «no tienen proveedor en la ficha» tambien esta escrito en
+    # el comentario que explica el bloque, asi que buscarla a secas pasaba igual con el
+    # aviso borrado. Lo destapo deshacerlo. Se busca lo que SOLO existe si el aviso se
+    # dibuja: la suma de los productos y la de su plata.
+    c.cierto("huerfanos.reduce((n, g) => n + g.filas.length, 0)" in pintar,
+             "el aviso cuenta cuantos productos no se pueden pedir")
+    c.cierto("huerfanos.reduce((n, g) => n + g.costo, 0)" in pintar,
+             "y cuanto valen: sin la cifra, nadie sabe que es la tarea mas rentable")
 
 
 PRUEBAS = [

@@ -7182,25 +7182,23 @@ function pintarProveeduria() {
                  value="${escaparAtributo(window._pvBusca)}"
                  onchange="loadProveeduria(undefined, this.value)"
                  style="min-width:210px;">
+          <!-- AQUÍ SOLO LO QUE ESCRIBE EN LA BODEGA. Antes esta fila llevaba nueve
+               botones iguales haciendo dos cosas distintas: tres abrían un formulario
+               para anotar algo y cinco cambiaban la vista del panel de abajo —pestañas
+               disfrazadas de botones, y encima sin marcar cuál estaba abierta, mientras
+               la fila de bodegas de tres centímetros más abajo sí la marcaba—. -->
           ${puede ? `
             <button class="btn btn-primary" onclick="abrirMovimientoPv('ORDEN INTERNA')">
               Registrar salida</button>
             <button class="btn" onclick="abrirMovimientoPv('AJUSTE INVENTARIO')">
               Ajustar por conteo</button>
-            <button class="btn" onclick="abrirMovimientoPv('MERMA')">Merma</button>
-            <button class="btn" onclick="verSugeridoPv()">Qué pedir</button>
-            <button class="btn" onclick="verConsumoPv()">Consumo</button>
-            <button class="btn" onclick="verComprasPv()">Órdenes de compra</button>
-            <button class="btn" onclick="verReclamosPv()">Qué reclamar</button>
-            <button class="btn" onclick="verMovimientosPv()">Últimos movimientos</button>
-            <button class="btn" onclick="abrirImportarProveeduria()">
-              Importar la hoja</button>` : ""}
+            <button class="btn" onclick="abrirMovimientoPv('MERMA')">Merma</button>` : ""}
         </div>
       </div>
-      <div id="pv-movimientos"></div>
 
-      <!-- LAS BODEGAS. Cada departamento lleva la suya; el general las suma. -->
-      <div class="filterbar" style="margin-bottom:12px;flex-wrap:wrap;">
+      <!-- LAS BODEGAS, antes de las pestañas: qué bodega es una pregunta ANTERIOR a qué
+           se mira de ella. Filtra las existencias y también «Qué pedir». -->
+      <div class="filterbar" style="margin-bottom:8px;flex-wrap:wrap;">
         <button class="btn${esGeneral ? " btn-primary" : ""}"
                 onclick="loadProveeduria('')">General</button>
         ${(d.departamentos || []).map(x => `
@@ -7208,6 +7206,30 @@ function pintarProveeduria() {
                   onclick="loadProveeduria('${escaparAtributo(x)}')">${escaparHTML(x)}</button>`).join("")}
       </div>
 
+      <!-- QUÉ SE MIRA. Son pestañas y se ven como tales: siempre hay una marcada, así
+           que nunca se está mirando algo sin saber qué. «Existencias» es una más —antes
+           la tabla estaba siempre y el panel aparecía encima, y no había forma de saber
+           qué vista estaba abierta—. Y llevan su número: un botón con cifra se mira,
+           uno sin cifra se ignora. -->
+      <div class="filterbar" style="margin-bottom:12px;flex-wrap:wrap;
+                  border-bottom:1px solid var(--border);padding-bottom:8px;">
+        ${[["existencias", "Existencias", null],
+           ["sugerido", "Qué pedir", null],
+           ["compras", "Órdenes de compra", (d.compras || {}).esperando],
+           ["reclamos", "Qué reclamar", (d.compras || {}).reclamos],
+           ["consumo", "Consumo", null],
+           ["movimientos", "Últimos movimientos", null]].map(([clave, texto, n]) => `
+          <button class="btn${window._pvVista === clave ? " btn-primary" : ""}"
+                  onclick="verVistaPv('${clave}')">${texto}${n
+            ? ` <span style="opacity:.75;">· ${n}</span>` : ""}</button>`).join("")}
+      </div>
+
+      <div id="pv-movimientos"></div>
+
+      <!-- LAS EXISTENCIAS SON UNA PESTAÑA MÁS, y por eso se esconden cuando hay otra
+           abierta: una pestaña que no tapa lo de al lado no es una pestaña, es un panel
+           más encima de la tabla — que es justo lo que confundía. -->
+      ${window._pvVista !== "existencias" ? "" : `
       <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(145px,1fr));">
         <div class="stat"><p class="stat-label">Productos</p>
           <p class="stat-value">${r.productos || 0}</p>
@@ -7282,8 +7304,42 @@ function pintarProveeduria() {
                 ? '<span style="font-size:11px;color:var(--muted);" title="El producto no tiene precio en la hoja">sin precio</span>'
                 : pvColones(f.inversion)}</td>
         </tr>`).join("")}
-      </table>`}
+      </table>`}`}
+
+      <!-- AL PIE, Y EN LETRA CHICA. «Importar la hoja» REEMPLAZA el inventario entero y
+           se toca una vez al mes; arriba pesaba lo mismo que el botón que se usa veinte
+           veces al día. -->
+      ${puede ? `
+        <p style="margin:18px 0 0;padding-top:10px;border-top:1px solid var(--border);
+                  display:flex;gap:8px;flex-wrap:wrap;align-items:center;
+                  font-size:11.5px;color:var(--muted);">
+          Administrar:
+          <button class="btn" style="padding:2px 9px;font-size:11.5px;"
+                  onclick="abrirImportarProveeduria()">Importar la hoja</button>
+          <button class="btn" style="padding:2px 9px;font-size:11.5px;"
+                  onclick="descargarRevisionesPv()">Bajar la lista por revisar</button>
+        </p>` : ""}
     </div>`;
+}
+
+// QUÉ SE ESTÁ MIRANDO. Una sola variable, y la pestaña marcada sale de ella: antes cada
+// vista se abría y se cerraba sola y la pantalla no sabía cuál estaba puesta, así que no
+// podía marcarla. Es el mismo patrón que la fila de bodegas, que siempre lo tuvo.
+window._pvVista = "existencias";
+
+function verVistaPv(clave) {
+  window._pvVista = clave;
+  const caja = document.getElementById("pv-movimientos");
+  if (caja) { caja.innerHTML = ""; caja.dataset.vista = ""; }
+  // Se redibuja ANTES de pedir los datos: así la pestaña se marca de inmediato y la
+  // tabla de existencias desaparece sin esperar a la red, que con el internet del lodge
+  // puede tardar.
+  pintarProveeduria();
+  if (clave === "sugerido") verSugeridoPv();
+  else if (clave === "compras") verComprasPv();
+  else if (clave === "reclamos") verReclamosPv();
+  else if (clave === "consumo") verConsumoPv();
+  else if (clave === "movimientos") verMovimientosPv();
 }
 
 // EL MÍNIMO Y EL MÁXIMO DE UNA BODEGA, puestos desde la propia lista de existencias.
@@ -7601,6 +7657,7 @@ async function verMovimientosPv() {
   // cuál está puesta. Sin eso, abrir uno con el otro abierto lo dejaba a medias.
   const caja = document.getElementById("pv-movimientos");
   if (!caja) return;
+  window._pvVista = "movimientos";
   if (caja.dataset.vista === "movimientos") {
     caja.innerHTML = ""; caja.dataset.vista = ""; return;
   }
@@ -7672,6 +7729,7 @@ window._pvCons = null;
 async function verConsumoPv(dias) {
   const caja = document.getElementById("pv-movimientos");
   if (!caja) return;
+  window._pvVista = "consumo";
   if (caja.dataset.vista === "consumo" && dias === undefined) {
     caja.innerHTML = ""; caja.dataset.vista = ""; return;
   }
@@ -7785,6 +7843,7 @@ window._pvSug = null;
 async function verSugeridoPv(dias) {
   const caja = document.getElementById("pv-movimientos");
   if (!caja) return;
+  window._pvVista = "sugerido";
   if (caja.dataset.vista === "sugerido" && dias === undefined) {
     caja.innerHTML = ""; caja.dataset.vista = ""; return;
   }
@@ -7977,10 +8036,12 @@ async function generarOrdenesPv() {
   }
   avisar(`${(d.creadas || []).length} orden(es) generadas · quedan SOLICITADAS`
          + ", nadie las mandó todavía");
-  const caja = document.getElementById("pv-movimientos");
-  if (caja) caja.dataset.vista = "";
-  // Se abre EN EL DÍA DE LAS ÓRDENES NUEVAS, que es donde hay que ir a revisarlas: el
-  // paso siguiente es abrir cada una y decidir si se manda.
+  // Se cambia de pestaña EN SERIO: la de órdenes queda marcada. Dejando solo el panel,
+  // la pantalla enseñaría las órdenes con «Qué pedir» marcado arriba.
+  window._pvVista = "compras";
+  pintarProveeduria();
+  // Y EN EL DÍA DE LAS ÓRDENES NUEVAS, que es donde hay que ir a revisarlas: el paso
+  // siguiente es abrir cada una y decidir si se manda.
   verComprasPv({ vista: "dia", fecha: hoyISO() });
 }
 
@@ -8010,6 +8071,7 @@ async function verComprasPv(cambio) {
   const caja = document.getElementById("pv-movimientos");
   if (!caja) return;
   // Sin cambio de filtro el botón alterna; con cambio se recarga aunque ya esté abierta.
+  window._pvVista = "compras";
   if (!cambio && caja.dataset.vista === "compras") {
     caja.innerHTML = ""; caja.dataset.vista = ""; return;
   }
@@ -8415,6 +8477,7 @@ async function registrarCreditoPv(id, tipo) {
 async function verReclamosPv() {
   const caja = document.getElementById("pv-movimientos");
   if (!caja) return;
+  window._pvVista = "reclamos";
   if (caja.dataset.vista === "reclamos") {
     caja.innerHTML = ""; caja.dataset.vista = ""; return;
   }
@@ -8822,8 +8885,8 @@ async function guardarNuevaCompraPv() {
   const d = await res.json();
   document.getElementById("modal-pv-nueva")?.remove();
   avisar(`Orden nº ${d.orden.numero} creada · todavía no suma al inventario`);
-  const caja = document.getElementById("pv-movimientos");
-  if (caja) caja.dataset.vista = "";
+  window._pvVista = "compras";
+  pintarProveeduria();
   // En el día de la orden nueva: la lista está filtrada y si no, podía no salir.
   verComprasPv({ vista: "dia", fecha: d.orden.fecha || hoyISO() });
 }

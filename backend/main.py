@@ -1237,6 +1237,13 @@ def proveeduria_existencias(departamento: str = None, q: str = None,
             # llamada: son cifras que están mal y la pantalla que las enseña tiene que
             # poder decirlo en el mismo sitio donde las enseña.
             "revisiones": pv.revisiones(conn),
+            # LAS CIFRAS QUE VAN EN LAS PESTAÑAS. Un botón con número se mira; uno sin
+            # número se ignora. «Órdenes de compra» no dice si hay que entrar; «Órdenes
+            # de compra · 73 esperando» sí.
+            "compras": {
+                "esperando": pv.cuantas_ordenes(conn, pendientes=True),
+                "reclamos": len(pv.reclamos(conn)["ordenes"]),
+            },
         }
     finally:
         conn.close()
