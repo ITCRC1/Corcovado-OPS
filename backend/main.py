@@ -1584,6 +1584,48 @@ def proveeduria_avanzar_paso(doc_id: int, payload: dict,
             "paso_id": orden.get("paso_dado")}
 
 
+@app.get("/api/proveeduria/reclamos")
+def proveeduria_reclamos(user: dict = Depends(exige("proveeduria"))):
+    """Las órdenes a las que les faltó mercadería y nadie ha cerrado todavía.
+
+    Es la lista que no existía: lo que no llegaba se descubría abriendo órdenes de una en
+    una, o sea que no se descubría y se pagaba completo.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        return pv.reclamos(conn)
+    finally:
+        conn.close()
+
+
+@app.post("/api/proveeduria/compras/{doc_id}/credito")
+def proveeduria_registrar_credito(doc_id: int, payload: dict,
+                                  user: dict = Depends(exige("proveeduria",
+                                                             escribir=True))):
+    """Cierra el faltante de una orden: con la nota de crédito, o asumiéndolo.
+
+    La nota la emite el proveedor fuera de este sistema —es un documento fiscal suyo—;
+    aquí se anota cuál fue y se aplica el rebajo a lo que el lodge debe por esa orden.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        orden = pv.registrar_credito(
+            conn, doc_id,
+            tipo=payload.get("tipo") or "NOTA",
+            numero=payload.get("numero"),
+            fecha=(payload.get("fecha") or "").strip() or None,
+            monto=payload.get("monto"),
+            motivo=payload.get("motivo") or "",
+            usuario=user.get("usuario"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok", "orden": orden, "paso_id": orden.get("paso_dado")}
+
+
 @app.post("/api/proveeduria/pasos/{paso_id}/adjunto")
 async def proveeduria_subir_adjunto(paso_id: int, file: UploadFile = File(...),
                                     titulo: str = Form(None),

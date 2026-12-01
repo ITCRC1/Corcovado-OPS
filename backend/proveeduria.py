@@ -1039,6 +1039,30 @@ def orden(conn, doc_id):
     salida["mismo_verifico_y_recibio"] = bool(
         quien.get("En Hacienda")
         and quien.get("En Hacienda") == quien.get(ESTADO_EN_BODEGA))
+
+    # LO QUE FALTÓ, EN DINERO. Es lo que hay que reclamarle al proveedor, y sin ponerle
+    # cifra nadie sabe si vale la pena el teléfono. Se suma SOLO lo que tiene precio y se
+    # dice cuántas líneas quedan fuera: 373 productos de la hoja no lo traen, y un total
+    # que las contara como cero saldría más bajo de lo que es sin advertirlo.
+    con_falta = [l for l in salida["lineas"] if l["diferencia"] > 0]
+    con_precio_falta = [l for l in con_falta if l["valor_unitario"] is not None]
+    salida["faltante_valor"] = sum(
+        int(round(l["valor_unitario"] * l["diferencia"])) for l in con_precio_falta)
+    salida["faltante_sin_precio"] = len(con_falta) - len(con_precio_falta)
+    salida["creditos"] = [dict(x) for x in conn.execute(
+        """SELECT id, tipo, numero, fecha, monto, motivo, paso_id, registrada_por,
+                  registrada_en
+             FROM pv_credito WHERE documento_id = ? ORDER BY id""", (doc_id,))]
+    # EL REBAJO: lo que el lodge deja de deber por esa orden. Solo cuenta lo acreditado
+    # DE VERDAD — lo asumido no es un rebajo, es una pérdida, y sumarlo haría que la
+    # orden pareciera cobrada de menos cuando lo que pasó es que se pagó de más.
+    salida["acreditado"] = sum(cr["monto"] or 0 for cr in salida["creditos"]
+                               if cr["tipo"] == "NOTA")
+    salida["total"] = salida["total"] - salida["acreditado"]
+    salida["total_a_pagar"] = salida["total"]
+    # PENDIENTE DE RECLAMAR mientras falte algo y nadie lo haya cerrado, ni con nota ni
+    # asumiéndolo. Es lo que arma la lista de reclamos.
+    salida["pendiente_de_credito"] = bool(con_falta) and not salida["creditos"]
     return salida
 
 
@@ -1286,6 +1310,113 @@ def recibir(conn, doc_id, lineas_ids=None, factura=None, usuario=None):
     """
     return avanzar_paso(conn, doc_id, ESTADO_EN_BODEGA, lineas=lineas_ids,
                         factura=factura, usuario=usuario)
+
+
+# ---------------------------------------------------------------------------
+# Lo que no llegó: la nota de crédito
+# ---------------------------------------------------------------------------
+#
+# El inventario ya quedó bien —entró lo que la bodega contó—. Lo que queda abierto es el
+# DINERO: la factura cobra diez y llegaron nueve. Eso lo arregla una nota de crédito que
+# emite el proveedor, a mano y fuera de este sistema, porque es un documento fiscal suyo.
+# Aquí se anota cuál fue y se aplica el rebajo.
+
+TIPOS_DE_CREDITO = ("NOTA", "ASUMIDO")
+
+
+def registrar_credito(conn, doc_id, tipo="NOTA", numero=None, fecha=None, monto=None,
+                      motivo="", usuario=None):
+    """Cierra el faltante de una orden: con nota de crédito, o asumiéndolo.
+
+    `monto` va en la misma moneda que la orden y se guarda en céntimos, como todo el
+    dinero de este módulo.
+
+    ASUMIR PIDE UN MOTIVO. Es la única forma de que la lista de reclamos se pueda cerrar
+    sin que cerrarla sea gratis: dentro de tres meses, «¿por qué no se reclamaron estos
+    ₡12.400?» tiene que tener respuesta escrita. Sin el motivo, asumir sería una tecla
+    para hacer desaparecer un pendiente.
+
+    DEJA SU ENTRADA EN LA TRAZABILIDAD, en la misma lista que los otros pasos, para que
+    se le pueda colgar el PDF de la nota con el mismo mecanismo — y porque es donde
+    alguien va a ir a buscarla.
+    """
+    o = orden(conn, doc_id)
+    if not o:
+        raise ValueError("Esa orden de compra no existe.")
+    tipo = (tipo or "NOTA").strip().upper()
+    if tipo not in TIPOS_DE_CREDITO:
+        raise ValueError("El crédito es una nota del proveedor o un faltante asumido.")
+    motivo = normalizar_texto(motivo)
+    if tipo == "ASUMIDO" and not motivo:
+        raise ValueError(
+            "Para cerrar un faltante sin nota de crédito hay que escribir por qué.")
+    if tipo == "NOTA":
+        monto = centimos(monto)
+        if monto is None:
+            raise ValueError("Falta por cuánto es la nota de crédito.")
+        if monto <= 0:
+            raise ValueError("La nota de crédito tiene que ser mayor que cero.")
+    else:
+        monto = None
+    if not o["lineas_con_diferencia"]:
+        raise ValueError(
+            "Esa orden llegó completa: no hay nada que acreditar. Si falta algo, "
+            "anotá primero cuánto llegó de cada línea.")
+
+    # La entrada del historial, con su quién y su cuándo, para poder adjuntarle el papel.
+    cur = conn.execute(
+        """INSERT INTO pv_paso (documento_id, paso, usuario, factura, observaciones)
+           VALUES (?,?,?,?,?)""",
+        (doc_id, "Nota de crédito" if tipo == "NOTA" else "Faltante asumido",
+         usuario, normalizar_texto(numero) or None,
+         motivo or (f"Acreditado {monto / 100:.2f}" if monto else None)))
+    paso_id = cur.lastrowid
+    conn.execute(
+        """INSERT INTO pv_credito (documento_id, tipo, numero, fecha, monto, motivo,
+               paso_id, registrada_por)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (doc_id, tipo, normalizar_texto(numero) or None,
+         (fecha or datetime.date.today().isoformat()), monto, motivo or None,
+         paso_id, usuario))
+    conn.commit()
+    salida = orden(conn, doc_id)
+    salida["paso_dado"] = paso_id
+    return salida
+
+
+def reclamos(conn, limite=200):
+    """Las órdenes a las que les falta mercadería y nadie ha cerrado todavía.
+
+    ES LA LISTA QUE NO EXISTÍA. Hasta ahora, lo que no llegaba se descubría línea por
+    línea abriendo órdenes de una en una — o sea, no se descubría: se pagaba completo.
+
+    Va ordenada por lo que vale el faltante, de mayor a menor. Reclamar cuesta una
+    llamada y un correo, y con la lista por fecha lo primero que se mira es lo último que
+    pasó, que no siempre es lo que más duele.
+    """
+    pendientes = []
+    for fila in conn.execute(
+            """SELECT DISTINCT d.id FROM pv_documento d
+                 JOIN pv_movimiento m ON m.documento_id = d.id
+                WHERE d.tipo = ? AND m.cantidad_recibida IS NOT NULL
+                  AND m.cantidad_recibida < m.cantidad
+                ORDER BY d.fecha DESC LIMIT ?""",
+            (TIPO_COMPRA, max(1, min(int(limite or 200), 500)))):
+        o = orden(conn, fila["id"])
+        if not o or not o["pendiente_de_credito"]:
+            continue
+        o.pop("lineas", None)
+        o.pop("pasos", None)
+        pendientes.append(o)
+    pendientes.sort(key=lambda o: -o["faltante_valor"])
+    con_precio = [o for o in pendientes if not o["faltante_sin_precio"]]
+    return {
+        "ordenes": pendientes,
+        "total": sum(o["faltante_valor"] for o in pendientes),
+        # Cuántas órdenes tienen alguna línea sin precio: su faltante vale más de lo que
+        # dice el total, y decirlo es la diferencia entre una cifra y una cifra creíble.
+        "incompletas": len(pendientes) - len(con_precio),
+    }
 
 
 def marcar_pedida(conn, doc_id):

@@ -2761,6 +2761,207 @@ def el_dia_del_cambio_quien_ya_recibia_sigue_recibiendo(c):
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# Fase 4: la nota de credito por lo que no llego
+# ---------------------------------------------------------------------------
+
+def _orden_con_faltante(conn, pedido=10, llego=9, precio="1000"):
+    """Una orden recibida de menos: se pidieron `pedido` y llegaron `llego`."""
+    import proveeduria as pv
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": pedido,
+                                "precio": precio}], usuario="bodega")
+    pv.avanzar_paso(conn, o["id"], "Recibido",
+                    lineas=[{"id": o["lineas"][0]["id"], "cantidad": llego}],
+                    usuario="bodega")
+    return o["id"]
+
+
+def lo_que_falto_se_pone_en_dinero(c):
+    """SIN CIFRA NADIE SABE SI VALE LA PENA EL TELEFONO. La diferencia en unidades ya
+    estaba desde la fase 1; lo que faltaba es cuanto vale."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    doc = _orden_con_faltante(conn, pedido=10, llego=9, precio="1000")
+    o = pv.orden(conn, doc)
+    c.igual(o["lineas"][0]["diferencia"], 1, "falta una unidad")
+    c.igual(o["faltante_valor"], 100000, "que vale 1.000, en centimos")
+    c.igual(o["faltante_sin_precio"], 0, "y se sabe el precio de todo lo que falta")
+    c.igual(o["pendiente_de_credito"], True, "asi que queda pendiente de reclamar")
+
+    # SIN PRECIO NO SE INVENTA UN CERO. 373 productos de la hoja no lo traen, y un total
+    # que los contara como cero saldria mas bajo de lo que es sin advertirlo.
+    sin = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                                [{"codigo": "SINPRE", "cantidad": 4}], usuario="bodega")
+    pv.avanzar_paso(conn, sin["id"], "Recibido",
+                    lineas=[{"id": sin["lineas"][0]["id"], "cantidad": 1}],
+                    usuario="bodega")
+    o2 = pv.orden(conn, sin["id"])
+    c.igual(o2["faltante_valor"], 0, "lo que no tiene precio no suma")
+    c.igual(o2["faltante_sin_precio"], 1, "pero se dice que queda fuera del total")
+    conn.close()
+
+
+def la_nota_de_credito_aplica_el_rebajo(c):
+    """El inventario ya quedo bien: entro lo que la bodega conto. Lo que queda abierto es
+    el DINERO -- la factura cobra diez y llegaron nueve -- y eso lo cierra la nota."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    doc = _orden_con_faltante(conn, pedido=10, llego=9, precio="1000")
+    antes = _stock(pv.existencias(conn, departamento="F&B"))["ARSU"]
+    o = pv.registrar_credito(conn, doc, tipo="NOTA", numero="NC-77", monto="1000",
+                             usuario="contabilidad")
+    c.igual(o["acreditado"], 100000, "queda acreditado lo de la nota")
+    c.igual(o["total"], 1000000, "el total de la orden NO se toca: es lo que se pidio")
+    c.igual(o["total_a_pagar"], 900000, "y el rebajo se ve en lo que hay que pagar")
+    c.igual(o["pendiente_de_credito"], False, "deja de estar pendiente de reclamar")
+
+    # LA NOTA NO TOCA EL INVENTARIO. El stock ya entro con lo contado; bajarlo otra vez
+    # restaria dos veces lo mismo y dejaria la bodega en numeros que nadie puede cuadrar.
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], antes,
+            "el stock se queda como estaba")
+
+    # Y DEJA SU ENTRADA EN LA TRAZABILIDAD, que es donde alguien va a buscarla.
+    paso = [p for p in o["pasos"] if p["paso"] == "Nota de crédito"]
+    c.igual(len(paso), 1, "la nota sale en el historial")
+    c.igual(paso[0]["usuario"], "contabilidad", "con quien la registro")
+    c.igual(paso[0]["factura"], "NC-77", "y el numero del papel")
+    c.igual(o["creditos"][0]["paso_id"], paso[0]["id"],
+            "enganchada a esa entrada, para poder colgarle el PDF")
+    conn.close()
+
+
+def asumir_un_faltante_pide_un_motivo(c):
+    """ES LA UNICA FORMA DE QUE LA LISTA SE PUEDA CERRAR SIN QUE CERRARLA SEA GRATIS.
+    Dentro de tres meses, «¿por que no se reclamaron estos 1.000?» tiene que tener
+    respuesta escrita; sin el motivo, asumir seria una tecla para hacer desaparecer un
+    pendiente.
+
+    Y ASUMIR NO ES UN REBAJO: es una perdida. Sumarlo a lo acreditado haria que la orden
+    pareciera cobrada de menos cuando lo que paso es que se pago de mas."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    doc = _orden_con_faltante(conn, pedido=10, llego=9, precio="1000")
+    try:
+        pv.registrar_credito(conn, doc, tipo="ASUMIDO", usuario="gerencia")
+        c.cierto(False, "asumir sin motivo tenia que rechazarse")
+    except ValueError as e:
+        c.cierto("por qué" in str(e), "y pedir que se escriba por que")
+
+    o = pv.registrar_credito(conn, doc, tipo="ASUMIDO",
+                             motivo="El proveedor no acredita menos de 5.000",
+                             usuario="gerencia")
+    c.igual(o["pendiente_de_credito"], False, "cerrado, deja de salir en la lista")
+    c.igual(o["acreditado"], 0, "pero NO cuenta como rebajo")
+    c.igual(o["total_a_pagar"], o["total"], "se paga la orden entera")
+    c.igual(o["creditos"][0]["motivo"], "El proveedor no acredita menos de 5.000",
+            "y queda escrito por que")
+    conn.close()
+
+
+def no_se_acredita_una_orden_que_llego_completa(c):
+    """Una nota de credito sobre una orden sin faltante es dinero que nadie debe. Y una
+    nota sin monto, o de cero, no cierra nada."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    completa = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                                     [{"codigo": "ARSU", "cantidad": 5,
+                                       "precio": "1000"}], usuario="bodega")
+    pv.avanzar_paso(conn, completa["id"], "Recibido", usuario="bodega")
+    try:
+        pv.registrar_credito(conn, completa["id"], monto="500", usuario="x")
+        c.cierto(False, "no tenia que dejar acreditar una orden completa")
+    except ValueError as e:
+        c.cierto("completa" in str(e), "y decir que llego completa")
+
+    doc = _orden_con_faltante(conn, pedido=10, llego=9, precio="1000")
+    for monto, pedazo in ((None, "por cuánto"), ("0", "mayor que cero")):
+        try:
+            pv.registrar_credito(conn, doc, monto=monto, usuario="x")
+            c.cierto(False, f"tenia que rechazar: {pedazo}")
+        except ValueError as e:
+            c.cierto(pedazo in str(e), f"y explicarlo ({pedazo})")
+
+    try:
+        pv.registrar_credito(conn, doc, tipo="REGALO", monto="100", usuario="x")
+        c.cierto(False, "un tipo inventado tenia que rechazarse")
+    except ValueError as e:
+        c.cierto("nota" in str(e).lower(), "y decir cuales hay")
+    conn.close()
+
+
+def la_lista_de_reclamos_ordena_por_lo_que_duele(c):
+    """RECLAMAR CUESTA UNA LLAMADA Y UN CORREO. Con la lista por fecha, lo primero que se
+    mira es lo ultimo que paso, que no siempre es lo que mas duele."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    chico = _orden_con_faltante(conn, pedido=10, llego=9, precio="1000")     # falta 1.000
+    grande = _orden_con_faltante(conn, pedido=10, llego=2, precio="5000")    # falta 40.000
+    cerrado = _orden_con_faltante(conn, pedido=4, llego=3, precio="2000")
+    pv.registrar_credito(conn, cerrado, numero="NC-1", monto="2000", usuario="x")
+
+    d = pv.reclamos(conn)
+    ids = [o["id"] for o in d["ordenes"]]
+    c.igual(ids, [grande, chico], "el de mas plata primero, y el cerrado ya no sale")
+    c.igual(d["total"], 4000000 + 100000, "con el total de lo que hay que reclamar")
+    c.igual(d["incompletas"], 0, "y ninguna con lineas sin precio")
+
+    # Una con linea sin precio: el total vale mas de lo que dice, y se avisa.
+    sin = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                                [{"codigo": "SINPRE", "cantidad": 3}], usuario="bodega")
+    pv.avanzar_paso(conn, sin["id"], "Recibido",
+                    lineas=[{"id": sin["lineas"][0]["id"], "cantidad": 1}],
+                    usuario="bodega")
+    c.igual(pv.reclamos(conn)["incompletas"], 1,
+            "se dice cuantas ordenes tienen faltantes sin precio")
+    conn.close()
+
+
+def el_camino_entero_del_reclamo_por_la_pantalla(c):
+    """De punta a punta por los endpoints, que es por donde entra desde la pantalla."""
+    conn, _, _ = _importar()
+    prov = _proveedor(conn)
+    conn.close()
+    import main
+
+    admin = _usuario_con(usuario="gerencia", proveeduria="escribir",
+                         pv_hacienda="escribir", pv_bodega="escribir")
+    r = main.proveeduria_crear_compra(
+        {"proveedor_id": prov, "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 10, "precio": "1000"}]}, user=admin)
+    doc_id = r["orden"]["id"]
+    linea = r["orden"]["lineas"][0]["id"]
+    main.proveeduria_avanzar_paso(
+        doc_id, {"paso": "Recibido", "lineas": [{"id": linea, "cantidad": 7}]},
+        user=admin)
+
+    lista = main.proveeduria_reclamos(user=admin)
+    c.igual([o["id"] for o in lista["ordenes"]], [doc_id], "sale en los reclamos")
+    c.igual(lista["total"], 300000, "por lo que valen las tres que faltan")
+
+    hecho = main.proveeduria_registrar_credito(
+        doc_id, {"tipo": "NOTA", "numero": "NC-9", "monto": "3000"}, user=admin)
+    c.igual(hecho["orden"]["total_a_pagar"], 700000, "el rebajo se aplica")
+    c.cierto(hecho["paso_id"], "y se dice a que entrada colgarle el PDF de la nota")
+    c.igual(main.proveeduria_reclamos(user=admin)["ordenes"], [],
+            "y deja de salir en la lista")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function verReclamosPv(" in pantalla, "la pantalla tiene la lista")
+    c.cierto('onclick="verReclamosPv()"' in pantalla, "con su boton")
+    c.cierto("function registrarCreditoPv(" in pantalla, "y el registro de la nota")
+    bloque = pantalla[pantalla.find("async function registrarCreditoPv("):
+                      pantalla.find("// LA LISTA DE LO QUE HAY QUE RECLAMARLE")]
+    c.cierto("subirPruebasPv(" in bloque,
+             "el papel de la nota se adjunta como cualquier otra prueba")
+
+
 PRUEBAS = [
     el_stock_es_una_resta_y_no_una_columna,
     una_orden_pedida_no_es_mercaderia_en_bodega,
@@ -2838,6 +3039,12 @@ PRUEBAS = [
     se_señala_cuando_el_doble_filtro_lo_dio_una_sola_persona,
     los_dos_permisos_no_le_salen_a_nadie_por_su_cuenta,
     el_dia_del_cambio_quien_ya_recibia_sigue_recibiendo,
+    lo_que_falto_se_pone_en_dinero,
+    la_nota_de_credito_aplica_el_rebajo,
+    asumir_un_faltante_pide_un_motivo,
+    no_se_acredita_una_orden_que_llego_completa,
+    la_lista_de_reclamos_ordena_por_lo_que_duele,
+    el_camino_entero_del_reclamo_por_la_pantalla,
 ]
 
 

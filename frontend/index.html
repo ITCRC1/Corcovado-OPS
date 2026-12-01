@@ -7191,6 +7191,7 @@ function pintarProveeduria() {
             <button class="btn" onclick="verSugeridoPv()">Qué pedir</button>
             <button class="btn" onclick="verConsumoPv()">Consumo</button>
             <button class="btn" onclick="verComprasPv()">Órdenes de compra</button>
+            <button class="btn" onclick="verReclamosPv()">Qué reclamar</button>
             <button class="btn" onclick="verMovimientosPv()">Últimos movimientos</button>
             <button class="btn" onclick="abrirImportarProveeduria()">
               Importar la hoja</button>` : ""}
@@ -8209,6 +8210,59 @@ async function abrirOrdenPv(id) {
               desde la pantalla de Usuarios.</p>` : ""}
         </div>` : ""}
 
+      <!-- LO QUE NO LLEGÓ, Y CÓMO TERMINA. El inventario ya quedó bien —entró lo que la
+           bodega contó—; lo que queda abierto es el dinero: la factura cobra diez y
+           llegaron nueve. -->
+      ${o.lineas_con_diferencia ? `
+        <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
+          <p style="font-size:12px;font-weight:600;margin:0 0 4px;">Lo que no llegó
+            <span style="font-weight:400;color:var(--muted);">— ${o.lineas_con_diferencia}
+              línea(s), ${pvColones(o.faltante_valor)}${o.faltante_sin_precio
+                ? ` y ${o.faltante_sin_precio} sin precio, así que vale más que eso` : ""}
+            </span></p>
+          ${(o.creditos || []).length ? `
+            <table>
+              <tr><th>Tipo</th><th>Nº</th><th>Fecha</th><th>Monto</th>
+                <th>Motivo</th><th>Quién</th></tr>
+              ${o.creditos.map(cr => `<tr>
+                <td>${cr.tipo === "NOTA"
+                      ? '<span class="badge badge-ok">nota de crédito</span>'
+                      : '<span class="badge" style="background:#E5A93B;color:#3A2B08;">asumido</span>'}</td>
+                <td style="font-family:monospace;font-size:11.5px;">${escaparHTML(cr.numero || "—")}</td>
+                <td style="white-space:nowrap;">${escaparHTML(cr.fecha || "")}</td>
+                <td>${cr.monto === null ? "—" : pvColones(cr.monto)}</td>
+                <td style="font-size:11.5px;">${escaparHTML(cr.motivo || "")}</td>
+                <td style="font-size:11.5px;">${escaparHTML(cr.registrada_por || "—")}</td>
+              </tr>`).join("")}
+            </table>
+            <p style="text-align:right;font-weight:600;margin:8px 0 0;">
+              A pagar ${pvColones(o.total_a_pagar)}
+              <span style="font-weight:400;color:var(--muted);font-size:11.5px;">
+                (${pvColones(o.total)} menos ${pvColones(o.acreditado)} acreditados)</span></p>`
+          : puede ? `
+            <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px;">
+              La nota la emite el proveedor; acá se anota cuál fue y se aplica el rebajo.
+              Si no va a haber nota, se puede cerrar asumiéndolo — pero hay que decir
+              por qué.</p>
+            <p style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin:0;">
+              <label style="font-size:12px;">Nº de nota
+                <input id="pv-nc-num" style="font:inherit;font-size:12.5px;padding:4px 8px;width:120px;"></label>
+              <label style="font-size:12px;">Monto
+                <input id="pv-nc-monto" inputmode="decimal"
+                       placeholder="${(o.faltante_valor / 100).toFixed(2)}"
+                       style="font:inherit;font-size:12.5px;padding:4px 8px;width:110px;text-align:right;"></label>
+              <label style="font-size:12px;flex:1;min-width:160px;">Motivo
+                <input id="pv-nc-motivo" placeholder="solo si se asume sin nota"
+                       style="font:inherit;font-size:12.5px;padding:4px 8px;width:100%;"></label>
+            </p>
+            <p style="margin:8px 0 0;display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-primary" onclick="registrarCreditoPv(${o.id}, 'NOTA')">
+                Registrar nota de crédito</button>
+              <button class="btn" onclick="registrarCreditoPv(${o.id}, 'ASUMIDO')">
+                Cerrar sin nota</button>
+            </p>` : ""}
+        </div>` : ""}
+
       ${(o.pasos || []).length ? `
         <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
           <p style="font-size:12px;font-weight:600;margin:0 0 6px;">Trazabilidad
@@ -8245,6 +8299,77 @@ async function abrirOrdenPv(id) {
     </div></div>`;
   document.body.appendChild(fondo);
   resumirRecibirPv();
+}
+
+// CERRAR EL FALTANTE DE UNA ORDEN: con la nota del proveedor, o asumiéndolo.
+async function registrarCreditoPv(id, tipo) {
+  const val = (x) => (document.getElementById(x) || {}).value || "";
+  const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}/credito`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tipo, numero: val("pv-nc-num"),
+                           monto: val("pv-nc-monto"), motivo: val("pv-nc-motivo") }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo registrar", true);
+    return;
+  }
+  const d = await res.json();
+  // El papel de la nota se adjunta igual que cualquier otra prueba, si se eligió uno.
+  const campo = document.getElementById("pv-paso-archivo");
+  if (d.paso_id && campo && campo.files.length) {
+    await subirPruebasPv(d.paso_id, [...campo.files]);
+  }
+  avisar(tipo === "NOTA"
+    ? `Nota de crédito registrada · a pagar ${pvColones(d.orden.total_a_pagar)}`
+    : "Faltante cerrado sin nota, con su motivo");
+  document.getElementById("modal-pv-orden")?.remove();
+  abrirOrdenPv(id);
+}
+
+// LA LISTA DE LO QUE HAY QUE RECLAMARLE A LOS PROVEEDORES.
+//
+// Es la lista que no existía: lo que no llegaba se descubría abriendo órdenes de una en
+// una, o sea que no se descubría y se pagaba completo. Va ordenada por lo que VALE el
+// faltante y no por fecha: reclamar cuesta una llamada, y lo último que pasó no siempre
+// es lo que más duele.
+async function verReclamosPv() {
+  const caja = document.getElementById("pv-movimientos");
+  if (!caja) return;
+  if (caja.dataset.vista === "reclamos") {
+    caja.innerHTML = ""; caja.dataset.vista = ""; return;
+  }
+  const res = await fetchAuth(`${API}/api/proveeduria/reclamos`);
+  if (!res.ok) { avisar("No se pudieron cargar los reclamos", true); return; }
+  const d = await res.json();
+  caja.dataset.vista = "reclamos";
+  caja.innerHTML = `<div class="detail-panel" style="margin-top:12px;">
+    <p style="font-weight:600;margin:0 0 2px;">Qué reclamar</p>
+    <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px;">
+      Órdenes donde la bodega contó menos de lo pedido y todavía nadie cerró la
+      diferencia. El inventario ya está bien; lo que falta es el dinero.</p>
+    ${!(d.ordenes || []).length ? `<p class="empty" style="padding:14px 0;">
+      No hay nada que reclamar.
+      <small>Todo lo que se recibió coincide con lo que se pidió.</small></p>` : `
+    <p style="font-size:13px;margin:0 0 8px;">
+      <strong>${d.ordenes.length} orden(es)</strong> por un total de
+      <strong>${pvColones(d.total)}</strong>${d.incompletas
+        ? ` — y ${d.incompletas} tienen líneas sin precio, así que vale más que eso` : ""}.</p>
+    <table>
+      <tr><th>Nº</th><th>Fecha</th><th>Proveedor</th><th>Depto.</th>
+        <th>Líneas</th><th>Falta</th><th></th></tr>
+      ${d.ordenes.map(o => `<tr>
+        <td style="font-family:monospace;font-size:11.5px;">${escaparHTML(o.numero)}</td>
+        <td style="white-space:nowrap;">${escaparHTML(o.fecha || "")}</td>
+        <td>${escaparHTML(o.proveedor || "—")}</td>
+        <td style="font-size:11.5px;">${escaparHTML(o.departamento || "—")}</td>
+        <td>${o.lineas_con_diferencia}</td>
+        <td><strong>${pvColones(o.faltante_valor)}</strong>${o.faltante_sin_precio
+          ? `<br><span style="font-size:10.5px;color:var(--muted);">y ${o.faltante_sin_precio} sin precio</span>` : ""}</td>
+        <td><button class="btn" style="padding:2px 8px;font-size:11px;"
+              onclick="abrirOrdenPv(${o.id})">Ver</button></td>
+      </tr>`).join("")}
+    </table>`}
+  </div>`;
 }
 
 // LAS PRUEBAS DE UN PASO. Devuelve cuántas NO subieron, para poder decirlo.

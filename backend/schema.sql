@@ -1260,6 +1260,41 @@ CREATE TABLE IF NOT EXISTS pv_adjunto (
 );
 CREATE INDEX IF NOT EXISTS idx_pv_adjunto_paso ON pv_adjunto(paso_id);
 
+-- COMO TERMINA LO QUE NO LLEGO.
+--
+-- Cuando la bodega cuenta menos de lo que la orden pedia, la diferencia queda escrita en
+-- la linea (pv_movimiento.cantidad_recibida) y el inventario entra con lo contado. Lo
+-- que falta por cerrar es el DINERO: la factura cobra diez y llegaron nueve.
+--
+-- Eso se arregla con una nota de credito que emite el proveedor, a mano y fuera de este
+-- sistema -- es un documento fiscal suyo --. Aqui se anota cual fue, por cuanto, y se
+-- aplica el rebajo a lo que el lodge debe por esa orden.
+--
+-- 'ASUMIDO' existe porque si no, la lista de reclamos crece para siempre. A veces el
+-- proveedor no acredita, o la diferencia era un error del lodge: hay que poder cerrarlo
+-- DICIENDO POR QUE. Una lista de pendientes que no se puede cerrar se deja de mirar, y
+-- entonces no sirve ni para lo que si hay que reclamar.
+--
+-- NO TOCA EL INVENTARIO, y es importante: el stock ya entro con lo que la bodega conto.
+-- Bajarlo otra vez aqui restaria dos veces lo mismo y dejaria la bodega en numeros que
+-- nadie puede cuadrar contra lo que hay en el estante.
+CREATE TABLE IF NOT EXISTS pv_credito (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    documento_id INTEGER NOT NULL REFERENCES pv_documento(id) ON DELETE CASCADE,
+    tipo TEXT NOT NULL DEFAULT 'NOTA',   -- NOTA (la emitio el proveedor) / ASUMIDO
+    numero TEXT,                         -- el que trae el papel del proveedor
+    fecha TEXT,
+    monto INTEGER,                       -- centimos acreditados; NULL si no se sabe
+    motivo TEXT,                         -- obligatorio cuando se asume sin nota
+    -- La entrada que deja en la trazabilidad, para colgarle el PDF de la nota: la prueba
+    -- se guarda con el mismo mecanismo que las de los demas pasos, en vez de inventar
+    -- un segundo sitio donde buscar archivos.
+    paso_id INTEGER REFERENCES pv_paso(id) ON DELETE SET NULL,
+    registrada_por TEXT,
+    registrada_en TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_pv_credito_doc ON pv_credito(documento_id);
+
 -- CUANTO TIENE QUE HABER DE CADA PRODUCTO EN CADA BODEGA.
 --
 -- VA POR (PRODUCTO, BODEGA) y no por producto, porque asi esta en la hoja y porque es lo
