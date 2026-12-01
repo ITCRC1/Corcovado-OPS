@@ -109,6 +109,22 @@ QUE_ES_CADA_PASO = {
     ESTADO_EN_BODEGA: "Visto bueno de la bodega del lodge — entra al inventario",
 }
 
+# QUÉ PERMISO PIDE CADA PASO. Lo pidió el lodge: «quien verifica en Hacienda no puede
+# darse el visto bueno en bodega». Con un solo permiso para todo, el doble filtro es
+# decorativo — la misma persona marca los dos pasos y nadie revisó nada.
+#
+# La factura se queda con el permiso general de Proveeduría: compararla con la orden es
+# trabajo de oficina y no uno de los dos filtros físicos.
+#
+# VIVE AQUÍ y no en main.py porque es una regla de cómo funciona una orden de compra, no
+# de cómo se sirve una petición. Y porque la pantalla también necesita saberla: un botón
+# que al tocarlo contesta que no es un botón muerto, y en esta misma pantalla ya hubo uno.
+PERMISO_DE_CADA_PASO = {
+    "Facturada": "proveeduria",
+    "En Hacienda": "pv_hacienda",
+    ESTADO_EN_BODEGA: "pv_bodega",
+}
+
 
 def _posicion(estado):
     """Cuán avanzada está una línea. -1 si el estado no se reconoce."""
@@ -1014,6 +1030,15 @@ def orden(conn, doc_id):
     # Y EL HISTORIAL: quién dio cada paso y cuándo. Es lo que no se puede reconstruir
     # después de los hechos.
     salida["pasos"] = pasos_de(conn, doc_id)
+    # LOS DOS FILTROS DADOS POR LA MISMA PERSONA. No se impide: si el lodge le dio los dos
+    # permisos a alguien, es una decisión suya, y una noche con una sola persona no puede
+    # dejar la mercadería sin entrar a la bodega. Pero SÍ se señala — el doble filtro
+    # existe para que miren dos pares de ojos, y cuando fue uno solo hay que poder verlo
+    # sin ponerse a reconstruir el historial a mano.
+    quien = {p["paso"]: p["usuario"] for p in salida["pasos"]}
+    salida["mismo_verifico_y_recibio"] = bool(
+        quien.get("En Hacienda")
+        and quien.get("En Hacienda") == quien.get(ESTADO_EN_BODEGA))
     return salida
 
 

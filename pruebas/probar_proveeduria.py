@@ -2347,16 +2347,20 @@ def la_pantalla_enseña_el_camino_y_quien_dio_cada_paso(c):
          "lineas": [{"codigo": "ARSU", "cantidad": 6, "precio": "3200"}]}, user=USUARIO)
     doc_id = r["orden"]["id"]
     linea = r["orden"]["lineas"][0]["id"]
+    # CON LOS DOS FILTROS: es lo que tiene el administrador del lodge despues de la
+    # migracion. Que cada filtro pida su permiso se comprueba aparte.
+    admin = _usuario_con(usuario="pruebas", proveeduria="escribir",
+                         pv_hacienda="escribir", pv_bodega="escribir")
     paso1 = main.proveeduria_avanzar_paso(
         doc_id, {"paso": "En Hacienda", "factura": "F-900",
-                 "observaciones": "llego en el camion de las 10"}, user=USUARIO)
+                 "observaciones": "llego en el camion de las 10"}, user=admin)
     c.igual(paso1["orden"]["estado"], "En Hacienda", "el endpoint da el paso")
     c.igual(paso1["orden"]["pasos"][0]["observaciones"], "llego en el camion de las 10",
             "con su observacion")
 
     paso2 = main.proveeduria_avanzar_paso(
         doc_id, {"paso": "Recibido", "lineas": [{"id": linea, "cantidad": 5}]},
-        user=USUARIO)
+        user=admin)
     c.igual(paso2["orden"]["estado"], "Recibido", "y el ultimo")
     c.igual(paso2["orden"]["lineas"][0]["diferencia"], 1,
             "con la diferencia de lo que no llego")
@@ -2364,7 +2368,7 @@ def la_pantalla_enseña_el_camino_y_quien_dio_cada_paso(c):
              "y el aviso llega a la pantalla")
 
     try:
-        main.proveeduria_avanzar_paso(doc_id, {"paso": "Inventado"}, user=USUARIO)
+        main.proveeduria_avanzar_paso(doc_id, {"paso": "Inventado"}, user=admin)
         c.cierto(False, "un paso inventado tenia que dar error")
     except Exception as e:
         c.igual(getattr(e, "status_code", None), 400, "y es un error de peticion, no un 500")
@@ -2558,6 +2562,205 @@ def la_pantalla_sube_la_prueba_y_dice_cuando_falta(c):
              "y un paso sin prueba lo dice, en vez de dejarlo en blanco")
 
 
+# ---------------------------------------------------------------------------
+# Fase 3: los dos filtros, con permisos separados
+# ---------------------------------------------------------------------------
+
+def _usuario_con(**permisos):
+    """Un usuario de prueba con esa rejilla y nada mas."""
+    import json
+    return {"id": 9, "usuario": permisos.pop("usuario", "prueba"),
+            "username": "prueba", "rol": "staff",
+            "permisos_json": json.dumps(permisos)}
+
+
+def cada_filtro_pide_su_propio_permiso(c):
+    """LO PIDIO EL LODGE: «quien verifica en Hacienda no puede darse el visto bueno en
+    bodega». Con un solo permiso para todo, el doble filtro es decorativo: la misma
+    persona marca los dos pasos y nadie reviso nada.
+
+    La factura se queda con el permiso general: compararla con la orden es trabajo de
+    oficina y no uno de los dos filtros fisicos."""
+    conn, _, _ = _importar()
+    prov = _proveedor(conn)
+    conn.close()
+    import main
+    import proveeduria as pv
+
+    c.igual(pv.PERMISO_DE_CADA_PASO,
+            {"Facturada": "proveeduria", "En Hacienda": "pv_hacienda",
+             "Recibido": "pv_bodega"},
+            "cada paso pide lo suyo")
+
+    hacienda = _usuario_con(usuario="juan", proveeduria="escribir",
+                            pv_hacienda="escribir")
+    bodega = _usuario_con(usuario="ana", proveeduria="escribir", pv_bodega="escribir")
+
+    r = main.proveeduria_crear_compra(
+        {"proveedor_id": prov, "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 4}]}, user=hacienda)
+    doc_id = r["orden"]["id"]
+
+    # El de Hacienda verifica en Hacienda...
+    paso = main.proveeduria_avanzar_paso(doc_id, {"paso": "En Hacienda"}, user=hacienda)
+    c.igual(paso["orden"]["estado"], "En Hacienda", "el de Hacienda puede su paso")
+
+    # ...y NO puede darse el visto bueno en la bodega.
+    try:
+        main.proveeduria_avanzar_paso(doc_id, {"paso": "Recibido"}, user=hacienda)
+        c.cierto(False, "el de Hacienda NO tenia que poder recibir")
+    except Exception as e:
+        c.igual(getattr(e, "status_code", None), 403, "se rechaza con un 403")
+        c.cierto("Usuarios" in str(getattr(e, "detail", "")),
+                 "y se dice donde se da ese permiso, en vez de solo negarlo")
+
+    # El de bodega sí, y ahí entra al inventario.
+    final = main.proveeduria_avanzar_paso(doc_id, {"paso": "Recibido"}, user=bodega)
+    c.igual(final["orden"]["estado"], "Recibido", "el de bodega sí puede")
+
+    # Y al reves: el de bodega no verifica en Hacienda.
+    r2 = main.proveeduria_crear_compra(
+        {"proveedor_id": prov, "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 2}]}, user=bodega)
+    try:
+        main.proveeduria_avanzar_paso(r2["orden"]["id"], {"paso": "En Hacienda"},
+                                      user=bodega)
+        c.cierto(False, "el de bodega NO tenia que poder verificar en Hacienda")
+    except Exception as e:
+        c.igual(getattr(e, "status_code", None), 403, "tambien se rechaza")
+
+
+def la_pantalla_no_enseña_un_paso_que_no_se_puede_dar(c):
+    """UN BOTON QUE AL TOCARLO CONTESTA QUE NO ES UN BOTON MUERTO, y en esta misma
+    pantalla ya hubo uno: el de recibir, que fallaba en el 100% de los casos porque todas
+    las ordenes venian de la hoja. Lo que enseña un boton asi es a desconfiar de los
+    demas."""
+    conn, _, _ = _importar()
+    conn.close()
+    import main
+
+    hacienda = _usuario_con(proveeduria="escribir", pv_hacienda="escribir")
+    d = main.proveeduria_compras(user=hacienda)
+    puede = {p["paso"]: p["puedo"] for p in d["pasos"]}
+    c.igual(puede, {"Facturada": True, "En Hacienda": True, "Recibido": False},
+            "el servidor dice que puede dar ESTE usuario")
+
+    sin_nada = _usuario_con(proveeduria="escribir")
+    d2 = main.proveeduria_compras(user=sin_nada)
+    c.igual({p["paso"]: p["puedo"] for p in d2["pasos"]},
+            {"Facturada": True, "En Hacienda": False, "Recibido": False},
+            "y quien no tiene los filtros, solo la factura")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    modal = pantalla[pantalla.find("async function abrirOrdenPv("):
+                     pantalla.find("// LAS PRUEBAS DE UN PASO")]
+    c.cierto(".filter(p => p.puedo)" in modal,
+             "la pantalla solo pinta los pasos que este usuario puede dar")
+    c.cierto("Los pasos de verificación los dan quienes tengan" in modal,
+             "y si no puede ninguno, dice por que en vez de dejar la ventana vacia")
+
+
+def se_señala_cuando_el_doble_filtro_lo_dio_una_sola_persona(c):
+    """NO SE IMPIDE: si el lodge le dio los dos permisos a alguien, es una decision suya,
+    y una noche con una sola persona no puede dejar la mercaderia sin entrar a la bodega.
+
+    PERO SE SEÑALA. El doble filtro existe para que miren dos pares de ojos, y cuando fue
+    uno solo hay que poder verlo sin reconstruir el historial a mano."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 3}], usuario="x")
+    pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="juan")
+    dos, _ = pv.avanzar_paso(conn, o["id"], "Recibido", usuario="ana")
+    c.igual(dos["mismo_verifico_y_recibio"], False,
+            "dos personas distintas: no se señala nada")
+
+    o2 = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                               [{"codigo": "ARSU", "cantidad": 3}], usuario="x")
+    pv.avanzar_paso(conn, o2["id"], "En Hacienda", usuario="juan")
+    una, _ = pv.avanzar_paso(conn, o2["id"], "Recibido", usuario="juan")
+    c.igual(una["mismo_verifico_y_recibio"], True,
+            "la misma persona en los dos filtros: se señala")
+    c.igual(una["estado"], "Recibido", "pero la mercaderia entra igual")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("mismo_verifico_y_recibio" in pantalla, "y la pantalla lo enseña")
+    conn.close()
+
+
+def los_dos_permisos_no_le_salen_a_nadie_por_su_cuenta(c):
+    """Un permiso nuevo metido en PANTALLAS le aparece de golpe a todo el que no tenga
+    rejilla propia, porque los roles dan «todo». Estos dos NO: deciden quien puede meter
+    mercaderia al inventario, y eso lo reparte alguien a mano.
+
+    Y NO ENTRAN EN LAS LISTAS POR POSICION del menu, como 'pasaportes': no son pantallas,
+    son permisos, y van al final para no mover el indice de ninguna otra."""
+    import auth
+
+    claves = [k for k, _ in auth.PANTALLAS]
+    c.igual(claves[-2:], ["pv_hacienda", "pv_bodega"],
+            "van al final, despues de pasaportes")
+    for p in ("pv_hacienda", "pv_bodega"):
+        c.cierto(p in auth.NO_AUTOMATICAS, f"{p} no se reparte sola")
+        for rol, rejilla in auth.POR_ROL.items():
+            c.cierto(p not in rejilla, f"ni por el rol {rol}")
+
+
+def el_dia_del_cambio_quien_ya_recibia_sigue_recibiendo(c):
+    """Al separar los filtros, quien venia recibiendo se quedaria sin poder hacerlo de un
+    dia para otro, y la mercaderia se quedaria en el muelle hasta que alguien cayera en
+    que hay que ir a Usuarios. Primero que funcione, despues que se restrinja."""
+    import contextlib
+    import io
+    import json
+
+    import auth
+    import init_db
+
+    conn = comun.base_limpia()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            auth.seed_default_users(conn)
+        conn.execute("UPDATE usuario SET permisos_json = ?",
+                     (json.dumps({"dashboard": "ver"}),))
+        conn.execute(
+            "UPDATE usuario SET permisos_json = ? WHERE username = 'recepcion'",
+            (json.dumps({"proveeduria": "escribir"}),))
+        conn.execute("DELETE FROM sistema_meta WHERE clave = 'filtros_de_compra_repartidos'")
+        conn.commit()
+
+        c.igual(init_db._los_dos_filtros_a_quien_ya_recibia(conn), 1,
+                "se le dan solo a quien ya podia recibir")
+
+        def rejilla(nombre):
+            fila = conn.execute("SELECT permisos_json FROM usuario WHERE username = ?",
+                                (nombre,)).fetchone()
+            return json.loads(fila[0])
+
+        r = rejilla("recepcion")
+        c.igual(r.get("pv_hacienda"), "escribir", "con el filtro de Hacienda")
+        c.igual(r.get("pv_bodega"), "escribir", "y el de bodega")
+        c.igual(rejilla("staff").get("pv_bodega"), None,
+                "y a quien no tenia Proveeduria, nada")
+
+        # CORRE UNA SOLA VEZ. Sin la marca, el dia que alguien QUITE un filtro el
+        # siguiente arranque se lo devolveria.
+        quitada = rejilla("recepcion")
+        del quitada["pv_bodega"]
+        conn.execute("UPDATE usuario SET permisos_json = ? WHERE username = 'recepcion'",
+                     (json.dumps(quitada),))
+        conn.commit()
+        c.igual(init_db._los_dos_filtros_a_quien_ya_recibia(conn), 0,
+                "la segunda vez no toca a nadie")
+        c.igual(rejilla("recepcion").get("pv_bodega"), None,
+                "lo que un administrador quita NO vuelve en el siguiente arranque")
+    finally:
+        conn.close()
+
+
 PRUEBAS = [
     el_stock_es_una_resta_y_no_una_columna,
     una_orden_pedida_no_es_mercaderia_en_bodega,
@@ -2630,6 +2833,11 @@ PRUEBAS = [
     borrar_una_prueba_no_deshace_el_paso,
     la_prueba_entra_en_el_respaldo_de_archivos,
     la_pantalla_sube_la_prueba_y_dice_cuando_falta,
+    cada_filtro_pide_su_propio_permiso,
+    la_pantalla_no_enseña_un_paso_que_no_se_puede_dar,
+    se_señala_cuando_el_doble_filtro_lo_dio_una_sola_persona,
+    los_dos_permisos_no_le_salen_a_nadie_por_su_cuenta,
+    el_dia_del_cambio_quien_ya_recibia_sigue_recibiendo,
 ]
 
 

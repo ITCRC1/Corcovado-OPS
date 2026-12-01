@@ -242,6 +242,21 @@ PANTALLAS = [
     # interfaz (CLAVE_PANTALLA y compañía). Va al final para que, si algún día se le
     # quiere dar pantalla, no haya que mover el índice de ninguna otra.
     ("pasaportes", "Pasaportes (permiso para ver y tomar las fotos)"),
+    # LOS DOS FILTROS DE UNA COMPRA EXTERNA. Tampoco son pantallas: son permisos, y van
+    # al final por lo mismo que 'pasaportes' —no tienen botón de menú, así que no entran
+    # en las listas por posición de la interfaz—.
+    #
+    # POR QUÉ SEPARADOS DE 'proveeduria'. Lo pidió el lodge: «quien verifica en Hacienda
+    # no puede darse el visto bueno en bodega». Con un solo permiso, el doble filtro es
+    # decorativo — la misma persona marca los dos pasos y nadie revisó nada.
+    #
+    # Quién puede hacer qué lo decide el lodge repartiendo estos dos. Si le da los dos a
+    # la misma persona, esa persona puede dar los dos pasos: es una decisión suya y queda
+    # escrita en el historial, que además lo señala. Lo que el sistema NO hace es
+    # impedirlo por su cuenta, porque un lodge donde una noche hay una sola persona se
+    # quedaría sin poder meter la mercadería a la bodega.
+    ("pv_hacienda", "Proveeduría · verificar en Hacienda (el punto de entrega)"),
+    ("pv_bodega", "Proveeduría · recibir en bodega (esto entra al inventario)"),
 ]
 
 # PANTALLAS QUE NO SE REPARTEN A NADIE. Un permiso nuevo metido en PANTALLAS le aparece
@@ -256,7 +271,7 @@ PANTALLAS = [
 # QUIEN NO LE TOCA —el staff de campo y el perfil de solo lectura— pero recepción y
 # gerencia sí lo tienen, porque son quienes toman la foto. Meter 'pasaportes' aquí se la
 # quitaba a recepción, y lo cazó probar_pasaportes.
-NO_AUTOMATICAS = ("proveeduria",)
+NO_AUTOMATICAS = ("proveeduria", "pv_hacienda", "pv_bodega")
 
 # Permisos que se aplican cuando el usuario no tiene una configuración propia.
 # Así los usuarios creados antes de esta función siguen funcionando igual.

@@ -8183,7 +8183,11 @@ async function abrirOrdenPv(id) {
                llega antes por correo y otras viene en la mano del transportista, y
                obligar a marcarla para poder seguir sería pedirle a alguien que mienta. -->
           <p style="margin:10px 0 0;display:flex;gap:8px;flex-wrap:wrap;">
-            ${(window._pvCompras?.pasos || []).map(p => `<button
+            <!-- SOLO LOS PASOS QUE ESTE USUARIO PUEDE DAR. Un botón que al tocarlo
+                 contesta «no tenés permiso» es un botón muerto, y en esta misma pantalla
+                 ya hubo uno: el de recibir, que durante semanas falló en el 100% de los
+                 casos. Lo que enseña un botón así es a desconfiar de todos los demás. -->
+            ${(window._pvCompras?.pasos || []).filter(p => p.puedo).map(p => `<button
                class="btn${p.paso === "Recibido" ? " btn-primary" : ""}"
                title="${escaparAtributo(p.que_es)}"
                onclick="darPasoPv(${o.id}, '${escaparAtributo(p.paso)}')">${
@@ -8195,6 +8199,14 @@ async function abrirOrdenPv(id) {
             <button class="btn" onclick="descargarOrdenPv(${o.id}, '${escaparAtributo(o.numero)}')">
               PDF para el proveedor</button>
           </p>
+          <!-- Y SI NO PUEDE DAR NINGUNO, se dice por qué. Sin esto, quien lleva
+               Proveeduría sin los permisos de los filtros ve una ventana sin botones y
+               no tiene forma de saber si falta un permiso o está rota. -->
+          ${!(window._pvCompras?.pasos || []).some(p => p.puedo) ? `
+            <p style="font-size:11.5px;color:var(--muted);margin:8px 0 0;">
+              Los pasos de verificación los dan quienes tengan el permiso de
+              <strong>Hacienda</strong> o el de <strong>bodega</strong>. Se reparten
+              desde la pantalla de Usuarios.</p>` : ""}
         </div>` : ""}
 
       ${(o.pasos || []).length ? `
@@ -8312,6 +8324,13 @@ function caminoPv(o) {
        style="background:#E5A93B;color:#3A2B08;margin-left:4px;"
        >${o.lineas_con_diferencia} línea(s) llegaron incompletas · nota de crédito</span>`
       : ""}
+    <!-- EL DOBLE FILTRO EXISTE PARA QUE MIREN DOS PARES DE OJOS. No se impide que sea
+         uno solo —el lodge reparte los permisos y una noche puede haber una sola
+         persona— pero se señala, que es lo que permite mirarlo después. -->
+    ${o.mismo_verifico_y_recibio ? `<span class="badge"
+       style="background:#E5A93B;color:#3A2B08;margin-left:4px;"
+       title="El doble filtro lo dio una sola persona"
+       >verificó y recibió la misma persona</span>` : ""}
   </p>`;
 }
 

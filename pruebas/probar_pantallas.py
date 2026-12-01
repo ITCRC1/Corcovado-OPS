@@ -1277,13 +1277,19 @@ def cada_pantalla_tiene_su_filtro_por_defecto(c):
             "toda pantalla nombrada en FILTRO_DE_PANTALLA necesita su DEFECTOS_FILTRO")
 
 
-# Permisos que el servidor conoce y que NO son una pantalla del menu. Hoy solo
+# Permisos que el servidor conoce y que NO son una pantalla del menu.
+#
 # 'pasaportes': las fotos se toman desde la columna de Reservas y se ensenan desde el
 # boton de cada tour en la Agenda, asi que tiene permiso propio pero no boton.
 #
+# 'pv_hacienda' y 'pv_bodega': son los dos filtros de una compra externa, y se dan desde
+# los botones de la orden dentro de Proveeduria. No son sitios a los que se navegue: son
+# dos permisos que parten en dos lo que antes hacia uno, para que quien verifica en el
+# punto de entrega no pueda darse el visto bueno en la bodega.
+#
 # Esta lista tiene que quedarse CORTA. Cada entrada es un permiso que no se encuentra
 # navegando, y si crece, el menu deja de ser el mapa de lo que hace el sistema.
-SIN_PANTALLA = ["pasaportes"]
+SIN_PANTALLA = ["pasaportes", "pv_hacienda", "pv_bodega"]
 
 
 def el_menu_y_los_permisos_del_servidor_dicen_lo_mismo(c):

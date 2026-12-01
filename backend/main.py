@@ -1469,7 +1469,14 @@ def proveeduria_compras(estado: str = None, desde: str = None, hasta: str = None
             # la lista escrita también en el navegador, el día que se agregue un paso
             # habría que acordarse de cambiarla en dos sitios.
             "camino": list(pv.ESTADOS),
-            "pasos": [{"paso": p, "que_es": pv.QUE_ES_CADA_PASO[p]} for p in pv.PASOS],
+            # 'puedo' dice si ESTE usuario puede dar ese paso. Va desde aquí para que la
+            # pantalla no enseñe un botón que al tocarlo contesta que no: en esta misma
+            # pantalla ya hubo un botón de recibir que estaba puesto y muerto, y lo que
+            # enseña un botón así es a desconfiar de todos los demás.
+            "pasos": [{"paso": p, "que_es": pv.QUE_ES_CADA_PASO[p],
+                       "puedo": auth.puede(user, pv.PERMISO_DE_CADA_PASO[p],
+                                           escribir=True)}
+                      for p in pv.PASOS],
             "proveedores": [dict(r) for r in conn.execute(
                 "SELECT id, nombre, condicion, dias_credito, dias_pedido, dias_entrega "
                 "FROM pv_proveedor WHERE activo = 1 ORDER BY nombre")],
@@ -1546,6 +1553,18 @@ def proveeduria_avanzar_paso(doc_id: int, payload: dict,
     sustenta la nota de crédito si faltó algo.
     """
     import proveeduria as pv
+
+    # EL PERMISO DEL PASO, antes de tocar nada. No puede ir en el Depends de arriba
+    # porque cuál es el paso viene en el cuerpo de la petición, y el Depends se resuelve
+    # antes de leerlo.
+    paso = payload.get("paso")
+    permiso = pv.PERMISO_DE_CADA_PASO.get(paso)
+    if permiso and not auth.puede(user, permiso, escribir=True):
+        raise HTTPException(
+            status_code=403,
+            detail=(f"No tenés permiso para el paso «{paso}». Lo da el administrador "
+                    "desde la pantalla de Usuarios."))
+
     conn = get_connection()
     try:
         orden, avisos = pv.avanzar_paso(

@@ -478,6 +478,10 @@ def _migrar(conn):
     # Después de las pantallas nuevas: esta reparte UNA que aquella deja fuera a
     # propósito, y solo a quien administra. Ver la función.
     _sin_tumbar_el_arranque(conn, _proveeduria_para_quien_administra)
+    # Y después de ésa: reparte los dos filtros de la compra externa a quien acaba de
+    # quedarse con Proveeduría, para que el día del cambio nadie se quede sin poder
+    # recibir. Ver la función.
+    _sin_tumbar_el_arranque(conn, _los_dos_filtros_a_quien_ya_recibia)
     _sembrar_perfiles(conn)
     # Después de sembrar los perfiles: estos dos CORRIGEN el de «Guías», que ya existe
     # en la base y que la siembra no toca. En este orden: primero se completa lo que le
@@ -1179,6 +1183,57 @@ def _proveeduria_para_quien_administra(conn):
     if tocados:
         conn.commit()
         print("Proveeduría encendida para quien administra: " + ", ".join(tocados))
+    return len(tocados)
+
+
+def _los_dos_filtros_a_quien_ya_recibia(conn):
+    """Le da los dos permisos de la trazabilidad a quien hoy ya puede recibir.
+
+    POR QUÉ HACE FALTA. Hasta ahora, recibir una orden pedía 'proveeduria: escribir' y
+    nada más. Al separar los dos filtros —Hacienda y bodega—, quien venía recibiendo se
+    quedaría sin poder hacerlo de un día para otro, y la mercadería se quedaría en el
+    muelle hasta que alguien se diera cuenta de que hay que ir a Usuarios.
+
+    ASÍ QUE EL DÍA DEL CAMBIO NO CAMBIA NADA: quien podía recibir sigue pudiendo, y el
+    lodge reparte desde la pantalla de Usuarios quitándole a quien no le toque. Es más
+    seguro en ese orden —primero que funcione, después que se restrinja— que al revés:
+    un permiso que falta se nota cuando hay un camión esperando.
+
+    CORRE UNA SOLA VEZ, con su marca en sistema_meta: sin ella, el día que alguien le
+    quite 'pv_bodega' a una persona, el siguiente arranque se lo devolvería.
+    """
+    import json as _json
+    if not {r[1] for r in conn.execute("PRAGMA table_info(sistema_meta)")}:
+        return 0
+    if _meta(conn, "filtros_de_compra_repartidos"):
+        return 0
+
+    tocados = []
+    for u in conn.execute(
+            "SELECT id, username, permisos_json FROM usuario "
+            "WHERE permisos_json IS NOT NULL AND permisos_json != ''").fetchall():
+        try:
+            rejilla = _json.loads(dict(u)["permisos_json"])
+        except ValueError:
+            continue
+        if not isinstance(rejilla, dict):
+            continue
+        # Solo a quien YA podía recibir, y solo si no está ya decidido de alguna forma.
+        if rejilla.get("proveeduria") != "escribir":
+            continue
+        nuevos = [p for p in ("pv_hacienda", "pv_bodega") if p not in rejilla]
+        if not nuevos:
+            continue
+        for p in nuevos:
+            rejilla[p] = "escribir"
+        conn.execute("UPDATE usuario SET permisos_json = ? WHERE id = ?",
+                     (_json.dumps(rejilla, ensure_ascii=False), u["id"]))
+        tocados.append(dict(u)["username"])
+
+    _meta(conn, "filtros_de_compra_repartidos", "1")
+    if tocados:
+        conn.commit()
+        print("Filtros de compra (Hacienda y bodega) para: " + ", ".join(tocados))
     return len(tocados)
 
 
