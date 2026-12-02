@@ -3132,6 +3132,66 @@ def la_pantalla_genera_en_lote_pero_no_manda_nada(c):
              "y cuanto valen: sin la cifra, nadie sabe que es la tarea mas rentable")
 
 
+# ---------------------------------------------------------------------------
+# El correo de salida: la orden se manda sola al generarla
+# ---------------------------------------------------------------------------
+
+def la_orden_se_manda_por_correo_sin_configurar_nada(c):
+    """LO QUE PIDIO EL LODGE: «que ya aparezca el correo al que se le va a enviar y la
+    orden cargada y lista para darle enviar nada mas».
+
+    LA ORDEN VA EN EL TEXTO Y NO ADJUNTA, y es lo que hace que esto funcione hoy: un
+    navegador no puede meterle un archivo a un correo. Adjuntar el PDF obligaria a que el
+    servidor mandara el correo el mismo, y eso pide una contraseña de la cuenta que el
+    lodge NO TIENE. Con la orden escrita en el cuerpo no hay nada que adjuntar.
+
+    Se intento el camino del servidor y se quito entero: codigo que espera una credencial
+    que no va a llegar es codigo muerto, y ademas una puerta de credenciales que nadie
+    mantiene."""
+    conn, _, _ = _importar()
+    conn.close()
+    import main
+    import proveeduria as pv
+
+    # LAS DOS DIRECCIONES, Y SEPARADAS: una se imprime para que el proveedor responda y
+    # la otra es a donde se manda la orden generada. Hoy son la misma cuenta.
+    cfg = pv.cargar_config()
+    c.igual(cfg["correo"], "proveduria.cwl@gmail.com",
+            "el correo que ve el proveedor en la orden")
+    c.igual(cfg["correo_ordenes"], "proveduria.cwl@gmail.com",
+            "y a donde se manda la orden generada")
+    c.cierto("correo_ordenes" in pv.CONFIG_POR_DEFECTO,
+             "son dos campos y no uno: el dia que cambie uno, el otro se queda")
+
+    # Y LA PANTALLA LAS RECIBE, que es de donde las toma el boton.
+    d = main.proveeduria_compras(user=USUARIO)
+    c.igual(d["config"]["correo_ordenes"], "proveduria.cwl@gmail.com",
+            "la pantalla sabe a donde mandar")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function mandarOrdenPorCorreoPv(" in pantalla, "el boton existe")
+    fn = pantalla[pantalla.find("function mandarOrdenPorCorreoPv("):
+                  pantalla.find("// CERRAR EL FALTANTE DE UNA ORDEN")]
+    c.cierto("mail.google.com/mail/?view=cm" in fn,
+             "abre el correo ya escrito, no una pantalla propia")
+    c.cierto("correo_ordenes" in fn, "con el destinatario puesto")
+    c.cierto("ORDEN DE COMPRA N" in fn, "y la orden entera en el cuerpo")
+    c.cierto("TOTAL" in fn and "Entregar en" in fn,
+             "con su total y la direccion de entrega, que es la que el proveedor necesita")
+    # Una orden de cuarenta renglones no entra en la direccion de la ventana: cortada se
+    # manda igual y se dice cuantas faltan, en vez de llegar partida sin avisar.
+    c.cierto("slice(0, 25)" in fn, "y se corta si es enorme")
+    c.cierto("línea(s) más" in fn, "diciendo cuantas quedaron fuera")
+
+    # Y NO QUEDA NADA DEL ENVIO AUTOMATICO que se intento y se quito.
+    c.cierto(not os.path.exists(
+        os.path.join(RAIZ, "backend", "correo.py")), "el modulo de SMTP ya no existe")
+    for resto in ("estadoCorreoSalida", "probarCorreoSalida", "Correo de salida"):
+        c.cierto(resto not in pantalla, f"ni «{resto}» en la pantalla")
+
+
+
 PRUEBAS = [
     el_stock_es_una_resta_y_no_una_columna,
     una_orden_pedida_no_es_mercaderia_en_bodega,
@@ -3218,6 +3278,7 @@ PRUEBAS = [
     el_sugerido_genera_una_orden_por_proveedor_y_bodega,
     una_orden_que_falla_no_tumba_a_las_demas,
     la_pantalla_genera_en_lote_pero_no_manda_nada,
+    la_orden_se_manda_por_correo_sin_configurar_nada,
 ]
 
 

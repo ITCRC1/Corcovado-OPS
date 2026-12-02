@@ -8334,6 +8334,8 @@ async function abrirOrdenPv(id) {
                  : "Marcar facturada"}</button>`).join("")}
             ${o.estado === "Solicitado" ? `<button class="btn"
               onclick="marcarPedidaPv(${o.id})">Ya se le mandó al proveedor</button>` : ""}
+            <button class="btn" onclick="mandarOrdenPorCorreoPv(${o.id})">
+              Mandar por correo</button>
             <button class="btn" onclick="descargarOrdenPv(${o.id}, '${escaparAtributo(o.numero)}')">
               PDF para el proveedor</button>
           </p>
@@ -8444,6 +8446,62 @@ async function abrirOrdenPv(id) {
     </div></div>`;
   document.body.appendChild(fondo);
   resumirRecibirPv();
+}
+
+// MANDAR LA ORDEN POR CORREO, sin configurar nada.
+//
+// Abre el correo ya escrito: el destinatario puesto, el asunto puesto y LA ORDEN ENTERA
+// en el cuerpo. Solo queda darle enviar.
+//
+// LA ORDEN VA EN EL TEXTO Y NO ADJUNTA, y es la decisión que hace que esto funcione hoy:
+// un navegador no puede meterle un archivo a un correo. Adjuntar el PDF obligaría a que
+// el servidor mandara el correo él mismo, y eso pide una contraseña de la cuenta que el
+// lodge no tiene. Con la orden escrita en el cuerpo no hay nada que adjuntar — y lo que
+// se reenvía al proveedor se lee igual en el teléfono.
+//
+// El PDF sigue a un botón de distancia para quien lo quiera.
+function mandarOrdenPorCorreoPv(id) {
+  const d = window._pvCompras || {};
+  const o = window._pvOrdenAbierta;
+  if (!o || o.id !== id) return;
+  const destino = (d.config || {}).correo_ordenes || (d.config || {}).correo || "";
+  const cfg = d.config || {};
+
+  const linea = (l) => `  ${l.cantidad}${l.unidad ? " " + l.unidad : ""}  ·  `
+    + `${l.descripcion || l.codigo} (${l.codigo})`
+    + (l.valor_unitario != null ? `  ·  ${pvColones(l.valor_unitario)}` : "");
+  // EL CUERPO SE CORTA SI ES ENORME. El correo viaja en la dirección de la ventana que
+  // se abre, y una orden de cuarenta renglones no entra: cortado se manda igual, y se
+  // dice cuántos faltan en vez de llegar partido por la mitad sin avisar.
+  const todas = (o.lineas || []).map(linea);
+  const caben = todas.slice(0, 25);
+  const cuerpo = [
+    `ORDEN DE COMPRA Nº ${o.numero}`,
+    `Proveedor: ${o.proveedor || "—"}`,
+    `Bodega: ${o.departamento || "—"}`,
+    `Fecha: ${o.fecha || "—"}`,
+    "",
+    "PRODUCTOS",
+    ...caben,
+    ...(todas.length > caben.length
+        ? [`  … y ${todas.length - caben.length} línea(s) más, en el PDF de la orden.`]
+        : []),
+    "",
+    o.lineas_sin_precio >= o.lineas_total
+      ? "TOTAL: sin precios en el sistema"
+      : `TOTAL: ${pvColones(o.total)}`
+       + (o.lineas_sin_precio ? `  (no incluye ${o.lineas_sin_precio} sin precio)` : ""),
+    "",
+    `Entregar en: ${cfg.direccion_entrega || ""}`,
+    `${cfg.razon_social || ""} · cédula ${cfg.cedula_juridica || ""}`,
+    `${cfg.telefono1 || ""}${cfg.telefono2 ? " · " + cfg.telefono2 : ""}`,
+  ].join("\n");
+
+  const url = "https://mail.google.com/mail/?view=cm&fs=1"
+    + `&to=${encodeURIComponent(destino)}`
+    + `&su=${encodeURIComponent(`Orden de compra ${o.numero} · ${o.proveedor || ""}`.trim())}`
+    + `&body=${encodeURIComponent(cuerpo)}`;
+  window.open(url, "_blank");
 }
 
 // CERRAR EL FALTANTE DE UNA ORDEN: con la nota del proveedor, o asumiéndolo.
@@ -10557,6 +10615,7 @@ async function pintarEstadoOpera() {
     <div id="opera-resultado"></div>`;
 }
 
+
 // Los últimos días de sincronización. A diferencia de "Último intento" —que vive en la
 // memoria del servidor y se borra en cada redespliegue—, esto sale de la base y
 // sobrevive a los reinicios: es lo único que puede responder "¿sincronizó ayer?".
@@ -10965,6 +11024,7 @@ async function loadUsuarios() {
           aquí.</span>` : ""}
       </p>
     </div>
+
 
     <div class="card">
       <div class="header">

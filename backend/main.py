@@ -1522,6 +1522,7 @@ def proveeduria_crear_compra(payload: dict,
     return {"status": "ok", "orden": orden}
 
 
+
 @app.post("/api/proveeduria/compras/lote")
 def proveeduria_crear_compras_en_lote(payload: dict,
                                       user: dict = Depends(exige("proveeduria",
@@ -1535,11 +1536,11 @@ def proveeduria_crear_compras_en_lote(payload: dict,
     import proveeduria as pv
     conn = get_connection()
     try:
-        return {"status": "ok",
-                **pv.crear_ordenes_en_lote(conn, payload.get("grupos") or [],
-                                           usuario=user.get("usuario"))}
+        hecho = pv.crear_ordenes_en_lote(conn, payload.get("grupos") or [],
+                                         usuario=user.get("usuario"))
     finally:
         conn.close()
+    return {"status": "ok", **hecho}
 
 
 @app.get("/api/proveeduria/compras/{doc_id}")

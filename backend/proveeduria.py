@@ -41,7 +41,23 @@ CONFIG_POR_DEFECTO = {
     "cedula_juridica": "3-102-865727",
     "direccion": ("Puntarenas, Osa, Sierpe, 400 metros Este de Estación Playa "
                   "San Pedrillo."),
+    # EL CORREO QUE VA IMPRESO EN LA ORDEN: a donde el proveedor responde. Es la cuenta
+    # de proveeduría, que es la que lleva las órdenes y la que las recibe.
     "correo": "proveduria.cwl@gmail.com",
+    # Y A DÓNDE LLEGA LA ORDEN cuando el sistema la manda sola. NO es la misma: la de
+    # arriba se imprime para el proveedor, ésta es la bandeja del lodge donde se reciben
+    # las órdenes generadas. Separadas a propósito — juntarlas en un solo campo fue un
+    # error y acabó apuntando las órdenes a una cuenta que nadie abre.
+    #
+    # Hoy es la misma que la de arriba, y aun así va en su propio campo: una es lo que
+    # el proveedor ve impreso y la otra es a dónde manda el sistema. El día que quieran
+    # que las órdenes lleguen a otra bandeja —contabilidad, un archivo— se cambia una
+    # sola y la otra se queda donde está.
+    #
+    # SE PUEDE EDITAR DESDE LA PANTALLA, y eso importa más que el valor: en una sola
+    # conversación esta dirección se corrigió tres veces. Teniéndola solo aquí, cada
+    # corrección es un cambio de código y un despliegue.
+    "correo_ordenes": "proveduria.cwl@gmail.com",
     "telefono1": "+506 86756555",
     "telefono2": "+506 84257901",
     # A dónde se le dice al proveedor que entregue. No es la misma que la de arriba: la
@@ -1434,6 +1450,33 @@ def registrar_credito(conn, doc_id, tipo="NOTA", numero=None, fecha=None, monto=
     salida = orden(conn, doc_id)
     salida["paso_dado"] = paso_id
     return salida
+
+
+def anotar_envio(conn, doc_id, ok, detalle="", usuario=None):
+    """Deja constancia de si la orden salió por correo, y de qué pasó si no salió.
+
+    VA EN EL HISTORIAL y no en una columna: es un hecho con fecha, igual que los demás
+    pasos, y es donde alguien va a mirar el día que el proveedor diga que nunca le llegó.
+
+    NO ES UN PASO DE LA CADENA —no mueve la línea de sitio— así que se escribe aquí
+    directamente y no por `avanzar_paso`: mandar el papel no es recibir la mercadería.
+
+    Y EL FALLO SE ANOTA IGUAL QUE EL ACIERTO. Un correo que no salió y no deja rastro es
+    una orden que todos dan por mandada: el proveedor no despacha, nadie entiende por qué,
+    y se descubre el día que falta la mercadería.
+    """
+    conn.execute(
+        """INSERT INTO pv_paso (documento_id, paso, usuario, observaciones)
+           VALUES (?,?,?,?)""",
+        (doc_id, "Enviada por correo" if ok else "El correo NO salió",
+         usuario, normalizar_texto(detalle) or None))
+    conn.commit()
+
+
+def se_envio_por_correo(orden_dict):
+    """Si esa orden ya salió por correo alguna vez. Para no mandarla dos veces sola."""
+    return any(p["paso"] == "Enviada por correo"
+               for p in (orden_dict.get("pasos") or []))
 
 
 def reclamos(conn, limite=200):
