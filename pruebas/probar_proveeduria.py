@@ -3136,14 +3136,15 @@ def la_pantalla_genera_en_lote_pero_no_manda_nada(c):
 # El correo de salida: la orden se manda sola al generarla
 # ---------------------------------------------------------------------------
 
-def el_boton_de_correo_a_mano_sigue_estando(c):
-    """EL RESPALDO DE CUANDO EL SCRIPT NO ESTA INSTALADO. Abre el correo ya escrito y baja
-    el PDF para arrastrarlo.
+def el_correo_lo_manda_el_script_y_nadie_mas(c):
+    """UNA SOLA FORMA DE MANDAR UNA ORDEN, y es el script de Google.
 
-    LA ORDEN VA EN EL TEXTO Y NO ADJUNTA porque un navegador no puede meterle un archivo a
-    un correo. Esa es la razon por la que el envio de verdad —con el PDF adjunto— lo hace
-    un script de Google y no esta pantalla: ver
-    el_script_de_google_manda_la_orden_con_el_pdf_adjunto.
+    HUBO UN BOTON DE MANDAR A MANO mientras el script no existia: abria Gmail con la orden
+    escrita en el cuerpo y bajaba el PDF aparte para arrastrarlo. Con el envio automatico
+    andando, ese boton es un segundo camino que manda OTRA COSA —texto sin adjunto, y sin
+    dejar el paso «Enviada por correo»—, asi que lo que lograria es que una orden saliera
+    dos veces sin que el sistema se entere de ninguna. Lo pidio el lodge: «eliminar el
+    boton de mandar por correo, ya no es funcional».
 
     Se intento ademas mandarlo desde el servidor por SMTP y se quito entero: pedia una
     contraseña de correo que el lodge no tiene, y codigo que espera una credencial que no
@@ -3163,32 +3164,159 @@ def el_boton_de_correo_a_mano_sigue_estando(c):
     c.cierto("correo_ordenes" in pv.CONFIG_POR_DEFECTO,
              "son dos campos y no uno: el dia que cambie uno, el otro se queda")
 
-    # Y LA PANTALLA LAS RECIBE, que es de donde las toma el boton.
     d = main.proveeduria_compras(user=USUARIO)
     c.igual(d["config"]["correo_ordenes"], "proveduria.cwl@gmail.com",
-            "la pantalla sabe a donde mandar")
+            "la pantalla sigue sabiendo a donde se manda")
 
     with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()
-    c.cierto("function mandarOrdenPorCorreoPv(" in pantalla, "el boton existe")
-    fn = pantalla[pantalla.find("function mandarOrdenPorCorreoPv("):
-                  pantalla.find("// CERRAR EL FALTANTE DE UNA ORDEN")]
-    c.cierto("mail.google.com/mail/?view=cm" in fn,
-             "abre el correo ya escrito, no una pantalla propia")
-    c.cierto("correo_ordenes" in fn, "con el destinatario puesto")
-    c.cierto("ORDEN DE COMPRA N" in fn, "y la orden entera en el cuerpo")
-    c.cierto("TOTAL" in fn and "Entregar en" in fn,
-             "con su total y la direccion de entrega, que es la que el proveedor necesita")
-    # Una orden de cuarenta renglones no entra en la direccion de la ventana: cortada se
-    # manda igual y se dice cuantas faltan, en vez de llegar partida sin avisar.
-    c.cierto("slice(0, 25)" in fn, "y se corta si es enorme")
-    c.cierto("línea(s) más" in fn, "diciendo cuantas quedaron fuera")
+    # EL BOTON DE MANDAR A MANO YA NO ESTA, ni el suyo ni nada de lo que usaba.
+    for resto in ("mandarOrdenPorCorreoPv", "mail.google.com/mail/?view=cm",
+                  "Mandar por correo"):
+        c.cierto(resto not in pantalla, f"no queda «{resto}» en la pantalla")
+    # PERO EL PDF SE QUEDA: hace falta para imprimirla, archivarla o mandarla aparte.
+    c.cierto("PDF para el proveedor" in pantalla, "el PDF se puede seguir bajando")
 
     # Y NO QUEDA NADA DEL ENVIO AUTOMATICO que se intento y se quito.
     c.cierto(not os.path.exists(
         os.path.join(RAIZ, "backend", "correo.py")), "el modulo de SMTP ya no existe")
     for resto in ("estadoCorreoSalida", "probarCorreoSalida", "Correo de salida"):
         c.cierto(resto not in pantalla, f"ni «{resto}» en la pantalla")
+
+
+def la_orden_generada_por_error_se_puede_borrar(c):
+    """LO PIDIO EL LODGE despues de que una tanda saliera sola: «la opcion de eliminar una
+    orden de compra que se genero por error».
+
+    HACE FALTA PORQUE EL SUGERIDO GENERA EN LOTE: se aprieta un boton y nacen varias
+    ordenes de una vez. Sin forma de deshacerlo, una tanda equivocada se queda para
+    siempre ensuciando los pendientes y el «en camino» de cada bodega — que es justo lo
+    que despues hace que no se pida lo que si hace falta."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    prov = _proveedor(conn)
+    antes = pv.cuantas_ordenes(conn)
+    o = pv.crear_orden_compra(conn, prov, "F&B",
+                              [{"codigo": "ARSU", "cantidad": 9, "precio": "3200"}],
+                              solicitado_por="Alejandro", usuario="bodega")
+    # EL «EN CAMINO» SUBE AL CREARLA, que es la razon de ser de esto: una orden fantasma
+    # le dice a la bodega que vienen 9 kilos de arroz que no viene nadie a traer.
+    en_camino = {f["codigo"]: f["en_camino"]
+                 for f in pv.existencias(conn, departamento="F&B")}["ARSU"]
+    borrada = pv.borrar_orden(conn, o["id"])
+    c.igual(borrada["numero"], o["numero"], "dice cual borro")
+    c.igual(pv.orden(conn, o["id"]), None, "y la orden ya no esta")
+    c.igual(pv.cuantas_ordenes(conn), antes, "la lista queda como estaba")
+    c.igual({f["codigo"]: f["en_camino"]
+             for f in pv.existencias(conn, departamento="F&B")}["ARSU"],
+            en_camino - 9, "y el «en camino» de la bodega baja: eso es lo que se arregla")
+
+    # LO QUE YA ENTRO AL INVENTARIO NO SE BORRA. Esa mercaderia esta en un estante:
+    # borrar la orden no la saca de ahi, solo borra de donde salio.
+    o2 = pv.crear_orden_compra(conn, prov, "F&B",
+                               [{"codigo": "ARSU", "cantidad": 3, "precio": "3200"}],
+                               usuario="bodega")
+    stock_antes = _stock(pv.existencias(conn, departamento="F&B"))["ARSU"]
+    pv.recibir(conn, o2["id"], usuario="bodega")
+    try:
+        pv.borrar_orden(conn, o2["id"])
+        c.cierto(False, "una orden recibida no se deberia poder borrar")
+    except ValueError as e:
+        c.cierto("ajuste de inventario" in str(e),
+                 "se explica que para eso esta el ajuste, en vez de decir que no")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], stock_antes + 3,
+            "y el stock sigue estando, que es lo que no se podia perder")
+
+    # LAS DE LA HOJA TAMPOCO: ahi la verdad la lleva la hoja, y la proxima importacion la
+    # traeria de vuelta.
+    de_la_hoja = conn.execute(
+        "SELECT id FROM pv_documento WHERE tipo = ? AND origen = ? LIMIT 1",
+        (pv.TIPO_COMPRA, pv.ORIGEN_HOJA)).fetchone()
+    c.cierto(de_la_hoja is not None, "hay ordenes de la hoja con las que probarlo")
+    try:
+        pv.borrar_orden(conn, de_la_hoja[0])
+        c.cierto(False, "una orden de la hoja no se deberia poder borrar")
+    except ValueError as e:
+        c.cierto("hoja" in str(e).lower(), "se dice que se corrige en la hoja")
+
+    # SE LLEVA LAS PRUEBAS Y SUS ARCHIVOS: una foto colgada de una orden que ya no existe
+    # no la encuentra nadie y ocupa el volumen para siempre.
+    import proveeduria_adjuntos as pva
+    o3 = pv.crear_orden_compra(conn, prov, "F&B",
+                               [{"codigo": "ARSU", "cantidad": 2, "precio": "3200"}],
+                               usuario="bodega")
+    o3, _ = pv.avanzar_paso(conn, o3["id"], paso="Facturada", usuario="bodega")
+    paso_id = o3["paso_dado"]
+    adj = pva.guardar(conn, paso_id, JPEG_DE_UN_PIXEL, "factura", "bodega")
+    ruta = pva.ruta_de(pva.fila(conn, adj["id"]))
+    c.cierto(ruta and os.path.exists(ruta), "la prueba esta en el disco")
+    pv.borrar_orden(conn, o3["id"])
+    c.igual(pva.fila(conn, adj["id"]), None, "al borrar la orden, la fila de la prueba se va")
+    c.cierto(not os.path.exists(ruta), "y el archivo tambien, no se queda ocupando sitio")
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_paso WHERE documento_id = ?",
+                         (o3["id"],)).fetchone()[0], 0, "ni queda el paso huerfano")
+
+    # Y LA PANTALLA: el boton, y que pregunte diciendo lo que hace falta saber.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("Borrar orden" in pantalla, "el boton existe")
+    fn = pantalla[pantalla.find("async function borrarOrdenPv("):]
+    fn = fn[:fn.find("\n// CERRAR EL FALTANTE")]
+    c.cierto("confirm(" in fn, "pregunta antes")
+    # QUE YA SE LE HAYA MANDADO AL PROVEEDOR CAMBIA LO QUE HAY QUE HACER DESPUES —borrarla
+    # aqui no le avisa a nadie— y es justo lo que no se ve mirando la lista.
+    c.cierto("Enviada por correo" in fn, "y mira si ya se le mando al proveedor")
+    c.cierto("hay que llamarlo" in fn, "para decir que eso hay que resolverlo por telefono")
+
+
+def la_factura_se_fotografia_con_la_camara(c):
+    """LO PIDIO EL LODGE: «en vez de la opcion de adjuntar archivo seria poder tomarle una
+    foto a la factura y que se almacene ahi, como la funcion de los pasaportes».
+
+    LA CAMARA ES LA DEL TELEFONO, no una dibujada dentro de la pagina: 'capture' abre la
+    que la persona ya sabe usar, funciona igual en iPhone y Android, y no se rompe si el
+    navegador le niega el permiso de camara a la pagina. Es el mismo mecanismo que ya
+    usan los pasaportes, y por eso no hay codigo nuevo de camara en ningun lado.
+
+    SUBIR ARCHIVO SE QUEDA porque la factura electronica llega en PDF, y a un PDF no se le
+    toma una foto."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+
+    # EN EL PASO QUE SE ESTA DANDO.
+    caja = pantalla[pantalla.find("Prueba <span"):]
+    caja = caja[:caja.find("</p>")]
+    c.cierto('capture="environment"' in caja, "la camara se abre directo")
+    c.cierto("Tomar foto" in caja, "y el boton lo dice")
+    c.cierto('accept="image/*,.pdf"' in caja, "subir archivo se queda, por los PDF")
+
+    # Y EN UN PASO YA DADO, el que se marco sin señal en el muelle.
+    fn = pantalla[pantalla.find("function agregarPruebaPv("):]
+    fn = fn[:fn.find("\n}")]
+    c.cierto("campo.capture" in fn, "tambien se puede fotografiar despues")
+    c.cierto("agregarPruebaPv(${o.id}, ${p.id}, true)" in pantalla,
+             "con su boton en el historial")
+
+    # VARIAS FOTOS, NO UNA. La camara reemplaza el contenido del campo en cada disparo,
+    # asi que leerlo al final perdia la primera pagina de una factura de dos.
+    c.cierto("function sumarPruebaPv(" in pantalla, "las fotos se van juntando")
+    suma = pantalla[pantalla.find("function sumarPruebaPv("):]
+    suma = suma[:suma.find("\n}")]
+    c.cierto("campo.value = \"\"" in suma,
+             "y el campo se vacia, si no la camara no deja repetir")
+    dar = pantalla[pantalla.find("async function darPasoPv("):]
+    dar = dar[:dar.find("\n}")]
+    c.cierto("_pvPruebas" in dar, "y el paso sube lo que se junto, no lo que quedo en el campo")
+    c.cierto('document.getElementById("pv-paso-archivo")' not in dar,
+             "ya no se lee un solo campo: ahi se perdian las fotos anteriores")
+
+    # SE GUARDA DONDE SE GUARDABA, con el mismo modulo que valida que sea una imagen de
+    # verdad y la mete en el volumen. No hay un segundo sitio donde buscar archivos.
+    import proveeduria_adjuntos as pva
+    c.cierto("image/jpeg" in pva.TIPOS.values() or
+             any("jpeg" in str(v) for v in pva.TIPOS.values()),
+             "y una foto es un tipo que se acepta")
 
 
 def el_script_de_google_manda_la_orden_con_el_pdf_adjunto(c):
@@ -3494,8 +3622,10 @@ PRUEBAS = [
     el_sugerido_genera_una_orden_por_proveedor_y_bodega,
     una_orden_que_falla_no_tumba_a_las_demas,
     la_pantalla_genera_en_lote_pero_no_manda_nada,
-    el_boton_de_correo_a_mano_sigue_estando,
+    el_correo_lo_manda_el_script_y_nadie_mas,
     el_script_de_google_manda_la_orden_con_el_pdf_adjunto,
+    la_orden_generada_por_error_se_puede_borrar,
+    la_factura_se_fotografia_con_la_camara,
 ]
 
 

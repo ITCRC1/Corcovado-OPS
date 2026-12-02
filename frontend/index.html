@@ -8224,6 +8224,10 @@ async function abrirOrdenPv(id) {
   // Se guarda la orden abierta para poder decir, mientras se tildan líneas, a qué bodega
   // van a entrar. Ver `resumirRecibirPv`.
   window._pvOrdenAbierta = o;
+  // Las pruebas se juntan en una lista y no se leen del campo al final, para poder tomar
+  // VARIAS fotos: la cámara reemplaza el contenido del campo en cada disparo, así que una
+  // factura de dos páginas perdía la primera. Se vacía al abrir cada orden.
+  window._pvPruebas = [];
   const fondo = document.createElement("div");
   fondo.className = "modal-fondo"; fondo.id = "modal-pv-orden";
   fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
@@ -8312,10 +8316,26 @@ async function abrirOrdenPv(id) {
                el muelle y a veces la señal no da. Exigir la foto para poder marcarlo
                sería conseguir que nadie marque el paso. -->
           <p style="margin:8px 0 0;font-size:12px;">
-            <label>Prueba <span style="color:var(--muted);">(la factura, o una foto de
-              lo que llegó)</span><br>
-              <input type="file" id="pv-paso-archivo" accept="image/*,.pdf" multiple
-                     style="font:inherit;font-size:12px;max-width:100%;"></label>
+            Prueba <span style="color:var(--muted);">(la factura, o una foto de lo que
+              llegó)</span>
+            <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px;">
+              <!-- LA CÁMARA PRIMERO, porque es lo que pasa en la realidad: la factura
+                   llega en papel, en la mano del transportista. 'capture' abre la cámara
+                   del teléfono directamente, en vez del explorador de archivos. -->
+              <label class="btn" style="cursor:pointer;margin:0;font-size:12px;">
+                📷 Tomar foto
+                <input type="file" accept="image/*" capture="environment"
+                       style="display:none;" onchange="sumarPruebaPv(this)">
+              </label>
+              <!-- Y SUBIR ARCHIVO SE QUEDA, porque la factura electrónica llega en PDF y
+                   a un PDF no se le toma una foto. -->
+              <label class="btn" style="cursor:pointer;margin:0;font-size:12px;">
+                Subir archivo
+                <input type="file" id="pv-paso-archivo" accept="image/*,.pdf" multiple
+                       style="display:none;" onchange="sumarPruebaPv(this)">
+              </label>
+              <span id="pv-paso-cuenta" style="color:var(--muted);"></span>
+            </span>
           </p>
           <!-- LOS PASOS QUE QUEDAN POR DAR. Se puede saltar uno: la factura unas veces
                llega antes por correo y otras viene en la mano del transportista, y
@@ -8335,10 +8355,16 @@ async function abrirOrdenPv(id) {
             ${o.estado === "Solicitado" ? `<button class="btn btn-primary"
               title="Aprueba la orden y la manda al proveedor por correo, con el PDF adjunto"
               onclick="marcarPedidaPv(${o.id})">Aprobar y mandar al proveedor</button>` : ""}
-            <button class="btn" onclick="mandarOrdenPorCorreoPv(${o.id})">
-              Mandar por correo</button>
             <button class="btn" onclick="descargarOrdenPv(${o.id}, '${escaparAtributo(o.numero)}')">
               PDF para el proveedor</button>
+            <!-- BORRAR LA QUE SE GENERÓ POR ERROR. El sugerido genera en lote, así que
+                 una tanda equivocada sin forma de deshacerla se queda ensuciando los
+                 pendientes y el «en camino» de cada bodega. Va al final y sin color: es
+                 lo único de esta ventana que destruye algo. -->
+            ${puede && !o.recibidas ? `<button class="btn"
+              style="margin-left:auto;color:var(--warn-text);"
+              title="Para la orden generada por error"
+              onclick="borrarOrdenPv(${o.id})">Borrar orden</button>` : ""}
           </p>
           <!-- Y SI NO PUEDE DAR NINGUNO, se dice por qué. Sin esto, quien lleva
                Proveeduría sin los permisos de los filtros ve una ventana sin botones y
@@ -8439,7 +8465,10 @@ async function abrirOrdenPv(id) {
                       a.tipo === "application/pdf" ? "PDF" : "foto"}</button>`).join(" ")
                   : `<span style="color:var(--warn-text);">sin prueba</span>`}
                 ${puede ? `<button class="btn" style="padding:1px 7px;font-size:11px;"
-                   onclick="agregarPruebaPv(${o.id}, ${p.id})" title="Adjuntar ahora"
+                   onclick="agregarPruebaPv(${o.id}, ${p.id}, true)"
+                   title="Tomarle una foto a la factura ahora">📷</button>
+                 <button class="btn" style="padding:1px 7px;font-size:11px;"
+                   onclick="agregarPruebaPv(${o.id}, ${p.id})" title="Subir un archivo"
                    >+</button>` : ""}</td>
             </tr>`).join("")}
           </table>
@@ -8449,69 +8478,35 @@ async function abrirOrdenPv(id) {
   resumirRecibirPv();
 }
 
-// MANDAR LA ORDEN POR CORREO, sin configurar nada.
+// BORRAR UNA ORDEN GENERADA POR ERROR.
 //
-// Abre el correo ya escrito: el destinatario puesto, el asunto puesto y LA ORDEN ENTERA
-// en el cuerpo. Solo queda darle enviar.
-//
-// HACE LAS DOS COSAS DE UN SOLO BOTÓN: abre el correo escrito y baja el PDF. Queda un
-// arrastre, y ese arrastre no se puede quitar desde aquí.
-//
-// POR QUÉ NO SE PUEDE ADJUNTAR SOLO. Una página web no puede meterle un archivo a un
-// correo: lo impide el navegador, y vale igual para Gmail que para cualquier otro. Para
-// que el PDF viaje adjunto sin tocarlo, el correo lo tendría que mandar el SERVIDOR — y
-// eso pide la contraseña de una cuenta que pueda enviar, que es lo que el lodge no
-// tiene. Se intentó por cuatro caminos y los cuatro dan contra lo mismo.
-//
-// La orden va ADEMÁS escrita en el cuerpo: si alguien manda sin adjuntar nada, el correo
-// sigue diciendo qué se pidió. Es el estado en el que el correo sirve igual.
-function mandarOrdenPorCorreoPv(id) {
-  const d = window._pvCompras || {};
-  const o = window._pvOrdenAbierta;
-  if (!o || o.id !== id) return;
-  const destino = (d.config || {}).correo_ordenes || (d.config || {}).correo || "";
-  const cfg = d.config || {};
-
-  const linea = (l) => `  ${l.cantidad}${l.unidad ? " " + l.unidad : ""}  ·  `
-    + `${l.descripcion || l.codigo} (${l.codigo})`
-    + (l.valor_unitario != null ? `  ·  ${pvColones(l.valor_unitario)}` : "");
-  // EL CUERPO SE CORTA SI ES ENORME. El correo viaja en la dirección de la ventana que
-  // se abre, y una orden de cuarenta renglones no entra: cortado se manda igual, y se
-  // dice cuántos faltan en vez de llegar partido por la mitad sin avisar.
-  const todas = (o.lineas || []).map(linea);
-  const caben = todas.slice(0, 25);
-  const cuerpo = [
-    `ORDEN DE COMPRA Nº ${o.numero}`,
-    `Proveedor: ${o.proveedor || "—"}`,
-    `Bodega: ${o.departamento || "—"}`,
-    `Fecha: ${o.fecha || "—"}`,
-    "",
-    "PRODUCTOS",
-    ...caben,
-    ...(todas.length > caben.length
-        ? [`  … y ${todas.length - caben.length} línea(s) más, en el PDF de la orden.`]
-        : []),
-    "",
-    o.lineas_sin_precio >= o.lineas_total
-      ? "TOTAL: sin precios en el sistema"
-      : `TOTAL: ${pvColones(o.total)}`
-       + (o.lineas_sin_precio ? `  (no incluye ${o.lineas_sin_precio} sin precio)` : ""),
-    "",
-    `Entregar en: ${cfg.direccion_entrega || ""}`,
-    `${cfg.razon_social || ""} · cédula ${cfg.cedula_juridica || ""}`,
-    `${cfg.telefono1 || ""}${cfg.telefono2 ? " · " + cfg.telefono2 : ""}`,
-  ].join("\n");
-
-  const url = "https://mail.google.com/mail/?view=cm&fs=1"
-    + `&to=${encodeURIComponent(destino)}`
-    + `&su=${encodeURIComponent(`Orden de compra ${o.numero} · ${o.proveedor || ""}`.trim())}`
-    + `&body=${encodeURIComponent(cuerpo)}`;
-  window.open(url, "_blank");
-  // Y EL PDF, EN EL MISMO BOTÓN. Dejarlo en otro botón significaba acordarse de los dos:
-  // el que lo olvide manda la orden sin el papel con la cédula y la dirección de
-  // entrega, que es justo lo que el proveedor necesita.
-  descargarOrdenPv(id, o.numero);
-  avisar("Correo abierto · el PDF se bajó, arrastralo al correo y enviá");
+// Pregunta con lo que hay que saber antes de decidir, no con un «¿está seguro?»: cuántas
+// líneas se van, y sobre todo SI YA SE LE MANDÓ AL PROVEEDOR. Eso último cambia lo que
+// hay que hacer después —borrarla aquí no le avisa a nadie—, y es justo lo que no se ve
+// mirando la lista de órdenes.
+async function borrarOrdenPv(id) {
+  const o = window._pvOrdenAbierta || {};
+  const yaSalio = (o.pasos || []).some(p => p.paso === "Enviada por correo");
+  const aviso = yaSalio
+    ? `\n\nATENCIÓN: esta orden YA SE LE MANDÓ por correo a `
+      + `${o.proveedor || "el proveedor"}. Borrarla acá no le avisa: si no la quieren, `
+      + "hay que llamarlo."
+    : "";
+  if (!confirm(`Se va a borrar la orden ${o.numero || ""} entera `
+               + `(${(o.lineas || []).length} línea(s)) y sus pruebas.`
+               + `${aviso}\n\nEsto no se puede deshacer. ¿Borrarla?`)) return;
+  const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}`, { method: "DELETE" });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo borrar", true);
+    return;
+  }
+  const d = await res.json();
+  document.getElementById("modal-pv-orden")?.remove();
+  avisar(`Orden ${d.borrada.numero} borrada`);
+  await loadProveeduria();
+  const caja = document.getElementById("pv-movimientos");
+  if (caja) caja.innerHTML = "";
+  verComprasPv();
 }
 
 // CERRAR EL FALTANTE DE UNA ORDEN: con la nota del proveedor, o asumiéndolo.
@@ -8591,6 +8586,18 @@ async function verReclamosPv() {
 // Las fotos se achican en el navegador con la misma función que las de pasaporte: una
 // foto de teléfono sin achicar son 5 MB, y por el internet del lodge eso no sube. Un PDF
 // —la factura electrónica— va tal cual: achicarlo no tiene sentido y lo rompería.
+// Suma lo que se acaba de tomar o elegir, y vacía el campo para poder volver a usarlo.
+// Sin vaciarlo, la cámara del teléfono no deja repetir: el campo ya «tiene» un archivo y
+// el segundo disparo reemplaza al primero sin avisar.
+function sumarPruebaPv(campo) {
+  window._pvPruebas = window._pvPruebas || [];
+  for (const archivo of campo.files) window._pvPruebas.push(archivo);
+  campo.value = "";
+  const donde = document.getElementById("pv-paso-cuenta");
+  const n = window._pvPruebas.length;
+  if (donde) donde.textContent = n ? `${n} prueba(s) lista(s)` : "";
+}
+
 async function subirPruebasPv(pasoId, archivos) {
   let fallaron = 0;
   for (const archivo of archivos) {
@@ -8611,11 +8618,14 @@ async function subirPruebasPv(pasoId, archivos) {
 }
 
 // Adjuntar una prueba a un paso YA DADO: el que se dio sin señal en el muelle.
-function agregarPruebaPv(ordenId, pasoId) {
+// Con `camara`, abre la cámara del teléfono en vez del explorador de archivos — que es lo
+// que hace falta cuando la factura está en papel, que es casi siempre.
+function agregarPruebaPv(ordenId, pasoId, camara) {
   const campo = document.createElement("input");
   campo.type = "file";
-  campo.accept = "image/*,.pdf";
-  campo.multiple = true;
+  campo.accept = camara ? "image/*" : "image/*,.pdf";
+  if (camara) campo.capture = "environment";
+  campo.multiple = !camara;
   campo.onchange = async () => {
     if (!campo.files.length) return;
     avisar("Subiendo…");
@@ -8753,12 +8763,13 @@ async function darPasoPv(id, paso) {
   // LA PRUEBA SE SUBE AL PASO QUE SE ACABA DE DAR, antes de cerrar la ventana. Si falla,
   // el paso YA quedó —que es lo que de verdad pasó— y se dice qué falta, en vez de
   // dejarlo como si todo hubiera salido bien.
-  const campo = document.getElementById("pv-paso-archivo");
-  if (d.paso_id && campo && campo.files.length) {
-    const fallaron = await subirPruebasPv(d.paso_id, [...campo.files]);
+  const pruebas = window._pvPruebas || [];
+  if (d.paso_id && pruebas.length) {
+    const fallaron = await subirPruebasPv(d.paso_id, pruebas);
     if (fallaron) avisar(`El paso quedó, pero ${fallaron} archivo(s) no subieron. `
                        + "Probá adjuntarlos desde el historial.", true);
   }
+  window._pvPruebas = [];
   document.getElementById("modal-pv-orden")?.remove();
   // SE DICE QUÉ PASÓ Y DÓNDE. «Recibidas 5 líneas» no deja comprobar nada; con la bodega,
   // quien recibe puede ir a verla en la lista de existencias ahí mismo.

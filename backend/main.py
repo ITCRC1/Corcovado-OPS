@@ -1571,6 +1571,28 @@ def proveeduria_marcar_pedida(doc_id: int,
         conn.close()
 
 
+@app.delete("/api/proveeduria/compras/{doc_id}")
+def proveeduria_borrar_orden(doc_id: int,
+                             user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Borra una orden de compra generada por error.
+
+    El sugerido genera EN LOTE —un botón y nacen varias—, así que una tanda equivocada
+    sin forma de deshacerla se quedaba ensuciando los pendientes y el «en camino» de cada
+    bodega, que es justo lo que hace que después no se pida lo que sí falta.
+
+    Lo que no se puede borrar y por qué está en `pv.borrar_orden`.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        borrada = pv.borrar_orden(conn, doc_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok", "borrada": borrada}
+
+
 @app.post("/api/proveeduria/compras/{doc_id}/paso")
 def proveeduria_avanzar_paso(doc_id: int, payload: dict,
                              user: dict = Depends(exige("proveeduria", escribir=True))):

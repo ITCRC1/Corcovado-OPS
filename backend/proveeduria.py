@@ -1645,6 +1645,60 @@ def marcar_pedida(conn, doc_id):
     return orden(conn, doc_id)
 
 
+def borrar_orden(conn, doc_id):
+    """Borra una orden de compra entera. Para la que se generó por error.
+
+    HACÍA FALTA PORQUE EL SUGERIDO GENERA EN LOTE: se aprieta un botón y nacen varias
+    órdenes de una vez. Sin forma de deshacerlo, una tanda equivocada se quedaba para
+    siempre ensuciando la lista de pendientes y el «en camino» de cada bodega, que es lo
+    que después hace que no se pida lo que sí hace falta.
+
+    DOS COSAS NO SE PUEDEN BORRAR, y las dos por la misma razón —que ya no son solo un
+    papel de la casa—:
+
+      · Las que vinieron de la hoja. Ahí la verdad la lleva la hoja; borrarla aquí haría
+        que las dos dijeran cosas distintas, y la próxima importación la traería de vuelta.
+      · Las que ya entraron al inventario. Esa mercadería está en una bodega: borrar la
+        orden no la saca del estante, solo borra de dónde salió. Para eso está registrar
+        un ajuste de inventario, que deja escrito qué se corrigió y por qué.
+
+    Que ya se le haya mandado al proveedor NO lo impide: justamente la orden mandada por
+    error es la que más urge sacar de la lista. Pero el proveedor ya la tiene, así que lo
+    que esto no hace es avisarle — eso es una llamada, y la pantalla lo dice.
+
+    Se lleva las pruebas con sus archivos: una foto colgando de un paso de una orden que
+    ya no existe no la encuentra nadie, y ocupa el volumen para siempre.
+    """
+    o = orden(conn, doc_id)
+    if not o:
+        raise ValueError("Esa orden de compra no existe.")
+    if o["origen"] != ORIGEN_APP:
+        raise ValueError(
+            "Esa orden vino de la hoja de cálculo y no se puede borrar desde aquí. "
+            "Corregila en la hoja.")
+    recibidas = [l for l in o["lineas"] if l["estado"] == ESTADO_EN_BODEGA]
+    if recibidas:
+        raise ValueError(
+            f"Esa orden ya entró al inventario ({len(recibidas)} de "
+            f"{len(o['lineas'])} líneas recibidas), así que borrarla dejaría mercadería "
+            "en la bodega sin decir de dónde salió. Registrá un ajuste de inventario.")
+
+    import proveeduria_adjuntos as pva
+    pasos = [p["id"] for p in (o.get("pasos") or [])]
+    for lista in pva.de_los_pasos(conn, pasos).values():
+        for adjunto in lista:
+            pva.borrar(conn, adjunto["id"])
+    conn.execute("DELETE FROM pv_paso_linea WHERE paso_id IN "
+                 "(SELECT id FROM pv_paso WHERE documento_id = ?)", (doc_id,))
+    conn.execute("DELETE FROM pv_paso WHERE documento_id = ?", (doc_id,))
+    conn.execute("DELETE FROM pv_credito WHERE documento_id = ?", (doc_id,))
+    conn.execute("DELETE FROM pv_movimiento WHERE documento_id = ?", (doc_id,))
+    conn.execute("DELETE FROM pv_documento WHERE id = ?", (doc_id,))
+    conn.commit()
+    return {"numero": o["numero"], "proveedor": o["proveedor"],
+            "lineas": len(o["lineas"]), "se_habia_mandado": se_envio_por_correo(o)}
+
+
 # ---------------------------------------------------------------------------
 # Lo que hay que revisar
 # ---------------------------------------------------------------------------
