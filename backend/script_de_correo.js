@@ -15,11 +15,20 @@
  * CÓMO SE INSTALA (una sola vez, unos tres minutos):
  *   1. Entrar a script.google.com con una cuenta de Google del lodge y crear un proyecto
  *      nuevo.
- *   2. Borrar lo que venga y pegar TODO este archivo.
- *   3. Arriba, elegir la función «instalar» y darle a ▷ Ejecutar.
- *   4. Google pregunta si se le da permiso para mandar correos. Aceptar. (Pide confirmar
- *      dos veces: es la pantalla normal de un script propio, la de «no verificado».)
- *   5. Listo. De ahí en adelante revisa cada 5 minutos y manda lo que haya.
+ *   2. VACIAR EL EDITOR ANTES DE PEGAR. Google abre con un «function myFunction() {}» ya
+ *      escrito: clic adentro, Ctrl+A, Supr, y mirar que quede en blanco. Si este código
+ *      cae DENTRO de esa función en vez de reemplazarla, Google dice «SyntaxError:
+ *      Unexpected token 'var'» y no se instala.
+ *   3. Pegar TODO este archivo y guardar con Ctrl+S. Hay que guardar antes del paso
+ *      siguiente, si no el menú de funciones sale vacío.
+ *   4. Arriba, elegir la función «instalar» y darle a ▷ Ejecutar.
+ *   5. Google pregunta si se le da permiso para mandar correos. El botón que hace falta
+ *      está escondido: «Revisar permisos» → elegir la cuenta → sale «Google no ha
+ *      verificado esta aplicación» → «Configuración avanzada» (letra chica, abajo a la
+ *      izquierda) → «Ir a (nombre del proyecto) (no seguro)» → «Permitir». Ese «no
+ *      seguro» es porque el script lo hicieron ustedes y no está publicado en la tienda
+ *      de Google; es lo normal para un script propio.
+ *   6. Listo. De ahí en adelante revisa cada 5 minutos y manda lo que haya.
  *
  * PARA PROBARLO sin esperar: elegir la función «mandarOrdenesPendientes» y darle ▷.
  */

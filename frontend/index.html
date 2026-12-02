@@ -11126,7 +11126,13 @@ async function verScriptDeCorreo() {
     <ol style="font-size:12.5px;line-height:1.75;margin:0 0 12px;padding-left:20px;">
       <li>Entrá a <a href="https://script.google.com/home/projects/create" target="_blank"
           rel="noopener">script.google.com</a> con una cuenta de Google del lodge.</li>
-      <li>Borrá lo que venga escrito y pegá todo el código de abajo.</li>
+      <li><strong>Vaciá el editor antes de pegar.</strong> Google abre con un
+          <code>function myFunction() {}</code> ya escrito: hacé clic adentro,
+          <code>Ctrl+A</code>, <code>Supr</code>, y mirá que quede en blanco. Si el
+          código cae dentro de esa función en vez de reemplazarla, Google da
+          «SyntaxError: Unexpected token 'var'» y no se instala.</li>
+      <li>Ahora sí, pegá el código de abajo y guardá con <code>Ctrl+S</code>. La primera
+          línea tiene que quedar siendo <code>/**</code>.</li>
       <li>Arriba, donde dice la función, elegí <strong>instalar</strong> y dale a
           <strong>▷ Ejecutar</strong>.</li>
       <li>Google va a pedir permiso para mandar correos: aceptá. Pregunta dos veces y
