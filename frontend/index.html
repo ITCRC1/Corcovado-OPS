@@ -8332,8 +8332,9 @@ async function abrirOrdenPv(id) {
                p.paso === "Recibido" ? "Recibir en bodega"
                  : p.paso === "En Hacienda" ? "Verificar en Hacienda"
                  : "Marcar facturada"}</button>`).join("")}
-            ${o.estado === "Solicitado" ? `<button class="btn"
-              onclick="marcarPedidaPv(${o.id})">Ya se le mandó al proveedor</button>` : ""}
+            ${o.estado === "Solicitado" ? `<button class="btn btn-primary"
+              title="Aprueba la orden y la manda al proveedor por correo, con el PDF adjunto"
+              onclick="marcarPedidaPv(${o.id})">Aprobar y mandar al proveedor</button>` : ""}
             <button class="btn" onclick="mandarOrdenPorCorreoPv(${o.id})">
               Mandar por correo</button>
             <button class="btn" onclick="descargarOrdenPv(${o.id}, '${escaparAtributo(o.numero)}')">
@@ -8702,11 +8703,21 @@ function destinosRecibirPv() {
   return { ids, lineas: lineas.length, bodegas };
 }
 
+// APROBAR ES LO QUE MANDA EL CORREO, así que pregunta antes. Es la única acción de esta
+// pantalla que sale del lodge: a partir de acá el proveedor tiene la orden en su bandeja
+// y no hay forma de desenviarla. Lo que no se pregunta, se aprieta sin leer.
 async function marcarPedidaPv(id) {
+  const o = window._pvOrdenAbierta || {};
+  const aQuien = o.proveedor_correo
+    ? `${o.proveedor || "el proveedor"} (${o.proveedor_correo}) y a proveeduría`
+    : `proveeduría — ${o.proveedor || "el proveedor"} no tiene correo en su ficha`;
+  if (!confirm(`La orden ${o.numero || ""} se le va a mandar por correo a ${aQuien}, `
+               + "con el PDF adjunto.\n\nUna vez enviada no se puede deshacer. "
+               + "¿Aprobarla y mandarla?")) return;
   const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}/pedida`,
                               { method: "POST" });
   if (!res.ok) { avisar("No se pudo marcar", true); return; }
-  avisar("Queda como pedida al proveedor");
+  avisar("Aprobada · sale por correo en los próximos minutos");
   document.getElementById("modal-pv-orden")?.remove();
   // Se marca la vista como cerrada para que `verComprasPv` la vuelva a pedir en vez de
   // alternarla: llamarla dos veces seguidas la dejaba abierta por casualidad.

@@ -3219,8 +3219,19 @@ def el_script_de_google_manda_la_orden_con_el_pdf_adjunto(c):
     o = pv.crear_orden_compra(conn, prov, "F&B",
                               [{"codigo": "ARSU", "cantidad": 10, "precio": "3200"}],
                               solicitado_por="Alejandro", usuario="bodega")
+    # RECIEN NACIDA NO SALE. Lo pidio el lodge: «solo se genere, no se envie hasta que no
+    # sea revisada y aprobada por proveeduria». Sin esta puerta, una orden generada desde
+    # el sugerido se le mandaba sola al proveedor a los cinco minutos.
+    c.igual(o["estado"], "Solicitado", "nace solicitada, o sea pedida dentro de la casa")
+    c.cierto(o["id"] not in [x["id"] for x in pv.ordenes_sin_mandar(conn)],
+             "y asi NO se manda: todavia no la reviso nadie")
+
+    # «MARCAR PEDIDA» ES LA APROBACION, y ahora es ademas lo que dispara el correo: es
+    # justo el boton que dice que la orden pasa a manos del proveedor.
+    pv.marcar_pedida(conn, o["id"])
     pendientes = pv.ordenes_sin_mandar(conn)
-    c.cierto(o["id"] in [x["id"] for x in pendientes], "la orden nueva sale en la lista")
+    c.cierto(o["id"] in [x["id"] for x in pendientes],
+             "aprobada por proveeduria, ahi si sale")
     # LAS 493 QUE TRAJO LA IMPORTACION NO: ya se mandaron en su dia por los medios de
     # entonces, y mandarlas ahora seria inundar a los proveedores con pedidos de agosto.
     c.cierto(all(x["origen"] == pv.ORIGEN_APP for x in pendientes),
@@ -3243,6 +3254,7 @@ def el_script_de_google_manda_la_orden_con_el_pdf_adjunto(c):
     o2 = pv.crear_orden_compra(conn, prov, "F&B",
                                [{"codigo": "ARSU", "cantidad": 4, "precio": "3200"}],
                                solicitado_por="Alejandro", usuario="bodega")
+    pv.marcar_pedida(conn, o2["id"])
     para = pv.destinatarios_del_correo(pv.orden(conn, o2["id"]))
     c.igual(para, ["proveduria.cwl@gmail.com"],
             "sin correo en la ficha, le llega solo a proveeduria")
@@ -3381,6 +3393,18 @@ def el_script_de_google_manda_la_orden_con_el_pdf_adjunto(c):
         pantalla = f.read()
     c.cierto("function verScriptDeCorreo(" in pantalla, "y la pantalla lo entrega")
     c.cierto("correo/conexion/rehacer" in pantalla, "con como cambiar la llave")
+
+    # EL BOTON DICE LO QUE HACE Y PREGUNTA ANTES. Antes decia «Ya se le mandó al
+    # proveedor» —una anotacion de algo ya hecho— y ahora es lo que lo manda: la unica
+    # accion de la pantalla que sale del lodge y que no se puede deshacer.
+    c.cierto("Aprobar y mandar al proveedor" in pantalla,
+             "el boton dice que aprueba y manda")
+    c.cierto("Ya se le mandó al proveedor" not in pantalla,
+             "y no queda el texto viejo, que decia lo contrario")
+    fn = pantalla[pantalla.find("async function marcarPedidaPv("):]
+    fn = fn[:fn.find("\n}")]
+    c.cierto("confirm(" in fn, "pregunta antes de mandarla")
+    c.cierto("proveedor_correo" in fn, "y dice a quien le va a llegar")
     conn.close()
 
 

@@ -1485,6 +1485,16 @@ def ordenes_sin_mandar(conn, limite=10):
     los medios de entonces, y mandarlas ahora sería inundar al proveedor con pedidos de
     agosto.
 
+    Y SOLO LAS QUE PROVEEDURÍA YA APROBÓ. Lo pidió el lodge con todas las letras: «que
+    solo se genere, no se envíe hasta que no sea revisada y aprobada por proveeduría».
+    Una orden nace «Solicitado», que quiere decir pedida dentro de la casa; sale de ese
+    estado cuando alguien le da a «Marcar pedida», que es justamente el momento en que
+    pasa a manos del proveedor. Ese botón es la aprobación, y ahora es además lo que
+    dispara el correo.
+
+    Sin esta puerta, una orden generada desde el sugerido se le mandaba sola al proveedor
+    a los cinco minutos sin que nadie la mirara — lo contrario de lo que se pidió.
+
     De pocas en pocas —`limite`— porque cada una lleva su PDF: una respuesta con
     cincuenta PDF dentro no la recibe nadie, y con el internet del lodge menos.
     """
@@ -1494,7 +1504,7 @@ def ordenes_sin_mandar(conn, limite=10):
                 WHERE d.tipo = ? AND d.origen = ?
                 ORDER BY d.id DESC LIMIT 60""", (TIPO_COMPRA, ORIGEN_APP)):
         o = orden(conn, fila["id"])
-        if not o or se_envio_por_correo(o):
+        if not o or se_envio_por_correo(o) or o["estado"] == "Solicitado":
             continue
         pendientes.append(o)
         if len(pendientes) >= max(1, min(int(limite or 10), 25)):
