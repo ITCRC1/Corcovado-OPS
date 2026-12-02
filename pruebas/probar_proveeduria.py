@@ -3343,6 +3343,20 @@ def el_script_de_google_manda_la_orden_con_el_pdf_adjunto(c):
     c.cierto("MailApp.sendEmail" in armado["codigo"], "es el script que manda el correo")
     c.cierto("attachments" in armado["codigo"], "con el PDF adjunto")
 
+    # LOS DOS VALORES VAN EN LA LINEA 1 Y EN UNA SOLA LINEA. Son lo unico del archivo que
+    # lleva un valor escrito, o sea lo unico que puede llegar mal de un portapapeles: una
+    # comilla recta que se vuelve tipografica se ve igual en pantalla y rompe el parseo.
+    # En la linea 1 Google señala la linea 1, que se lee entera de un vistazo. Pasado dos
+    # veces: señalaba la linea 31 primero y la 40 despues, y hubo que ir a buscarla.
+    primera = armado["codigo"].split("\n")[0]
+    c.cierto(primera.startswith("function config()"), "la configuracion va en la linea 1")
+    c.cierto(tok in primera and "cwl-ops" in primera,
+             "con la llave y la direccion las dos ahi")
+    c.cierto("'" not in primera,
+             "con comillas dobles, que son las que menos se convierten solas")
+    c.cierto("var APP" not in armado["codigo"] and "var LLAVE" not in armado["codigo"],
+             "y no quedan sueltas en medio del archivo")
+
     # EL ORDEN IMPORTA: se anota ANTES de mandar. Si el correo sale y el aviso de vuelta
     # falla —se cayo el internet justo ahi—, la proxima corrida volveria a encontrarla
     # pendiente y el proveedor recibiria el mismo pedido dos veces.

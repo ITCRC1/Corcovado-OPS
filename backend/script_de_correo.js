@@ -1,3 +1,11 @@
+function config() { return {app: "___URL___", llave: "___LLAVE___"}; }
+
+// ARRIBA DEL TODO Y EN UNA SOLA LÍNEA, a propósito. Es lo único del archivo que lleva un
+// valor escrito, así que es lo único que puede llegar mal. Puesta en la línea 1, si algo
+// se estropeó al copiar, Google señala la línea 1 y se ve entera de un vistazo — en vez
+// de señalar una línea 40 que obliga a buscar. Con comillas dobles porque son las que
+// menos se convierten solas en comillas tipográficas al pasar por un portapapeles.
+
 /**
  * CORCOVADO WILDERNESS LODGE
  * Envío automático de las órdenes de compra, con el PDF adjunto.
@@ -33,11 +41,9 @@
  * PARA PROBARLO sin esperar: elegir la función «mandarOrdenesPendientes» y darle ▷.
  */
 
-// La dirección de la aplicación y la llave para pedirle las órdenes. Ya vienen puestas.
-// La llave NO es una contraseña de correo: solo sirve para leer las órdenes que faltan
-// por mandar y marcarlas como mandadas. Se puede cambiar desde la aplicación cuando sea.
-var APP = '___URL___';
-var LLAVE = '___LLAVE___';
+// La dirección de la aplicación y la llave para pedirle las órdenes están arriba del
+// todo, en config(). La llave NO es una contraseña de correo: solo sirve para leer las
+// órdenes que faltan por mandar y marcarlas como mandadas. Se cambia desde la aplicación.
 
 
 function instalar() {
@@ -113,9 +119,10 @@ function pedir(ruta, metodo, cuerpo) {
     opciones.contentType = 'application/json';
     opciones.payload = JSON.stringify(cuerpo);
   }
+  var c = config();
   var r;
   try {
-    r = UrlFetchApp.fetch(APP + ruta + encodeURIComponent(LLAVE), opciones);
+    r = UrlFetchApp.fetch(c.app + ruta + encodeURIComponent(c.llave), opciones);
   } catch (e) {
     Logger.log('No se pudo hablar con la aplicación: ' + e.message);
     return null;
