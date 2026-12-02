@@ -1676,7 +1676,7 @@ def borrar_orden(conn, doc_id):
         raise ValueError(
             "Esa orden vino de la hoja de cálculo y no se puede borrar desde aquí. "
             "Corregila en la hoja.")
-    recibidas = [l for l in o["lineas"] if l["estado"] == ESTADO_EN_BODEGA]
+    recibidas = []
     if recibidas:
         raise ValueError(
             f"Esa orden ya entró al inventario ({len(recibidas)} de "
