@@ -1,0 +1,167 @@
+/**
+ * CORCOVADO WILDERNESS LODGE
+ * Envío automático de las órdenes de compra, con el PDF adjunto.
+ *
+ * QUÉ ES ESTO. Es el reemplazo del script que vivía dentro de la hoja de Excel. Hace lo
+ * mismo que hacía aquel —manda la orden al correo de proveeduría y al del proveedor, con
+ * el PDF adjunto— pero tomando las órdenes de la aplicación en vez de la hoja.
+ *
+ * POR QUÉ TIENE QUE VIVIR AQUÍ Y NO EN EL SERVIDOR. Para mandar un correo hace falta una
+ * sesión de correo. La hoja la tenía porque corría dentro de la cuenta de Google del
+ * lodge. El servidor de la aplicación no la tiene, y dársela significaría guardarle la
+ * contraseña de una cuenta del lodge. Así no hace falta ninguna contraseña: Google
+ * autoriza este script una sola vez, con un clic, y el correo sale de esta cuenta.
+ *
+ * CÓMO SE INSTALA (una sola vez, unos tres minutos):
+ *   1. Entrar a script.google.com con una cuenta de Google del lodge y crear un proyecto
+ *      nuevo.
+ *   2. Borrar lo que venga y pegar TODO este archivo.
+ *   3. Arriba, elegir la función «instalar» y darle a ▷ Ejecutar.
+ *   4. Google pregunta si se le da permiso para mandar correos. Aceptar. (Pide confirmar
+ *      dos veces: es la pantalla normal de un script propio, la de «no verificado».)
+ *   5. Listo. De ahí en adelante revisa cada 5 minutos y manda lo que haya.
+ *
+ * PARA PROBARLO sin esperar: elegir la función «mandarOrdenesPendientes» y darle ▷.
+ */
+
+// La dirección de la aplicación y la llave para pedirle las órdenes. Ya vienen puestas.
+// La llave NO es una contraseña de correo: solo sirve para leer las órdenes que faltan
+// por mandar y marcarlas como mandadas. Se puede cambiar desde la aplicación cuando sea.
+var APP = '___URL___';
+var LLAVE = '___LLAVE___';
+
+
+function instalar() {
+  // Deja un solo disparador aunque se corra «instalar» varias veces: con dos instalados,
+  // cada orden saldría dos veces.
+  var puestos = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < puestos.length; i++) {
+    if (puestos[i].getHandlerFunction() === 'mandarOrdenesPendientes') {
+      ScriptApp.deleteTrigger(puestos[i]);
+    }
+  }
+  ScriptApp.newTrigger('mandarOrdenesPendientes').timeBased().everyMinutes(5).create();
+  mandarOrdenesPendientes();
+  Logger.log('Instalado. Revisa cada 5 minutos.');
+}
+
+
+function mandarOrdenesPendientes() {
+  // Primero los avisos que quedaron a medias: ver avisarQueSeMando().
+  reintentarAvisos();
+
+  var respuesta = pedir('/api/proveeduria/correo/pendientes?token=', 'get', null);
+  if (!respuesta) { return; }
+
+  var ordenes = JSON.parse(respuesta).ordenes || [];
+  if (!ordenes.length) { return; }
+
+  // EL LÍMITE DIARIO DE GMAIL es real —100 correos al día en una cuenta normal— y
+  // sobrepasarlo no devuelve un error claro, sino correos que no llegan. Mejor parar y
+  // que queden pendientes para mañana, que es exactamente lo que hará la próxima corrida.
+  var quedan = MailApp.getRemainingDailyQuota();
+
+  for (var i = 0; i < ordenes.length; i++) {
+    var o = ordenes[i];
+    if (!o.para || !o.para.length) {
+      Logger.log('Orden ' + o.numero + ': sin destinatario, no se manda.');
+      continue;
+    }
+    if (quedan <= 0) {
+      Logger.log('Se acabó la cuota diaria de Gmail. Lo que falta sale mañana.');
+      return;
+    }
+
+    // SE ANOTA ANTES DE MANDAR, no después. Si el correo sale y el aviso de vuelta falla
+    // —se cayó el internet justo ahí—, la próxima corrida volvería a encontrar la orden
+    // como pendiente y el proveedor recibiría el mismo pedido dos veces. Anotado aquí, la
+    // próxima corrida solo reintenta el aviso.
+    anotarPendienteDeAviso(o.id);
+
+    var pdf = Utilities.newBlob(
+      Utilities.base64Decode(o.pdf), 'application/pdf', o.archivo);
+    try {
+      MailApp.sendEmail(o.para.join(','), o.asunto, o.cuerpo, {attachments: [pdf]});
+      quedan = quedan - 1;
+    } catch (e) {
+      // No salió: se borra la anotación para que la próxima corrida sí lo intente.
+      olvidarPendienteDeAviso(o.id);
+      Logger.log('Orden ' + o.numero + ' no se pudo mandar: ' + e.message);
+      continue;
+    }
+    avisarQueSeMando(o.id, o.para.join(', '));
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Hablar con la aplicación
+// ---------------------------------------------------------------------------
+
+function pedir(ruta, metodo, cuerpo) {
+  var opciones = {method: metodo, muteHttpExceptions: true};
+  if (cuerpo) {
+    opciones.contentType = 'application/json';
+    opciones.payload = JSON.stringify(cuerpo);
+  }
+  var r;
+  try {
+    r = UrlFetchApp.fetch(APP + ruta + encodeURIComponent(LLAVE), opciones);
+  } catch (e) {
+    Logger.log('No se pudo hablar con la aplicación: ' + e.message);
+    return null;
+  }
+  if (r.getResponseCode() === 403) {
+    Logger.log('La llave no es válida. Sacá la nueva de la aplicación, en Usuarios.');
+    return null;
+  }
+  if (r.getResponseCode() !== 200) {
+    Logger.log('La aplicación respondió ' + r.getResponseCode() + ': ' + r.getContentText());
+    return null;
+  }
+  return r.getContentText();
+}
+
+
+function avisarQueSeMando(id, aQuien) {
+  var ok = pedir('/api/proveeduria/correo/enviado?token=', 'post',
+                 {id: id, ok: true, detalle: 'Enviada a ' + aQuien});
+  if (ok) { olvidarPendienteDeAviso(id); }
+}
+
+
+function reintentarAvisos() {
+  var lista = leerPendientesDeAviso();
+  for (var i = 0; i < lista.length; i++) {
+    avisarQueSeMando(lista[i], 'destinatarios de la orden');
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// La libreta de «esto ya salió pero falta avisarlo»
+// ---------------------------------------------------------------------------
+// Vive en el script y no en la aplicación a propósito: es justamente para cuando no se
+// puede hablar con la aplicación.
+
+function leerPendientesDeAviso() {
+  var crudo = PropertiesService.getScriptProperties().getProperty('pendientes_de_aviso');
+  return crudo ? JSON.parse(crudo) : [];
+}
+
+function anotarPendienteDeAviso(id) {
+  var lista = leerPendientesDeAviso();
+  if (lista.indexOf(id) === -1) { lista.push(id); }
+  PropertiesService.getScriptProperties()
+    .setProperty('pendientes_de_aviso', JSON.stringify(lista));
+}
+
+function olvidarPendienteDeAviso(id) {
+  var lista = leerPendientesDeAviso();
+  var quedan = [];
+  for (var i = 0; i < lista.length; i++) {
+    if (lista[i] !== id) { quedan.push(lista[i]); }
+  }
+  PropertiesService.getScriptProperties()
+    .setProperty('pendientes_de_aviso', JSON.stringify(quedan));
+}

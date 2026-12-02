@@ -1,4 +1,5 @@
-from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException, Depends
+from fastapi import (FastAPI, UploadFile, File, Form, Header, HTTPException, Depends,
+                     Request)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -1759,6 +1760,143 @@ def proveeduria_pdf_compra(doc_id: int, user: dict = Depends(exige("proveeduria"
     return Response(
         content=buf.getvalue(), media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+# ---------------------------------------------------------------------------
+# El envío automático de órdenes: lo hace un script de Google, no este servidor
+# ---------------------------------------------------------------------------
+# POR QUÉ ASÍ. La hoja de Excel del lodge mandaba las órdenes sola porque su script
+# corría DENTRO de un programa que ya tenía la sesión de correo abierta. Esta aplicación
+# no: el navegador no puede adjuntar un archivo a un correo, y el servidor no tiene —ni
+# debería tener— la contraseña de ninguna cuenta del lodge.
+#
+# Así que se reproduce exactamente aquello: un script en una cuenta de Google del lodge
+# le pide a la aplicación las órdenes que faltan por mandar, las manda él con el PDF
+# adjunto, y avisa de vuelta. Google lo autoriza una vez con un clic. Ninguna contraseña
+# se guarda en ningún lado.
+#
+# Estos dos endpoints son los únicos sin sesión, y por eso hacen SOLO dos cosas: listar
+# lo que falta por mandar y marcarlo como mandado. Con la llave en la mano no se llega a
+# ninguna otra parte del sistema.
+
+def _token_de_correo_valido(token):
+    """Compara la llave sin filtrar por cuánto tardó la comparación."""
+    import secrets as _secrets
+    import proveeduria as pv
+    if not token:
+        return False
+    conn = get_connection()
+    try:
+        return _secrets.compare_digest(str(token), pv.token_de_correo(conn))
+    finally:
+        conn.close()
+
+
+@app.get("/api/proveeduria/correo/pendientes")
+def proveeduria_correo_pendientes(token: str = "", limite: int = 10):
+    """Las órdenes que faltan por mandar, con su PDF, listas para que el script las mande.
+
+    EL CORREO YA VIENE ESCRITO DESDE AQUÍ —asunto, cuerpo y adjunto— para que el script
+    quede mínimo. Quien lo pega en Google lo hace una sola vez; si mañana cambia el texto
+    de la orden, cambia aquí y nadie tiene que volver a tocar el script.
+    """
+    import base64
+    import proveeduria as pv
+    import proveeduria_pdf as pvpdf
+
+    if not _token_de_correo_valido(token):
+        raise HTTPException(status_code=403, detail="Llave no válida")
+
+    conn = get_connection()
+    try:
+        cfg = pv.cargar_config()
+        salida = []
+        for o in pv.ordenes_sin_mandar(conn, limite):
+            pdf = pvpdf.generar(o, cfg)
+            salida.append({
+                "id": o["id"],
+                "numero": o["numero"],
+                # LOS MISMOS DESTINATARIOS, ASUNTO Y CUERPO QUE MANDABA LA HOJA: el
+                # proveedor tiene que recibir el correo de siempre.
+                "para": pv.destinatarios_del_correo(o, cfg),
+                "asunto": (f"Orden de Compra No. {o['numero']} - "
+                           f"{o.get('proveedor') or 'Sin proveedor'}"),
+                "cuerpo": pv.cuerpo_del_correo(o, cfg),
+                "archivo": f"Orden_de_Compra_No_{o['numero']}.pdf",
+                "pdf": base64.b64encode(pdf.getvalue()).decode("ascii"),
+            })
+    finally:
+        conn.close()
+    return {"destino": cfg.get("correo_ordenes") or "", "ordenes": salida}
+
+
+@app.post("/api/proveeduria/correo/enviado")
+def proveeduria_correo_enviado(payload: dict, token: str = ""):
+    """El script avisa que ya mandó una orden, para que no salga dos veces.
+
+    Queda escrito como un paso más de la trazabilidad, igual que la factura o el recibido:
+    el día que un proveedor diga que nunca le llegó la orden, la fecha de envío está.
+    """
+    import proveeduria as pv
+    if not _token_de_correo_valido(token):
+        raise HTTPException(status_code=403, detail="Llave no válida")
+    conn = get_connection()
+    try:
+        pv.anotar_envio(conn, int(payload.get("id") or 0), bool(payload.get("ok", True)),
+                        detalle=str(payload.get("detalle") or ""),
+                        usuario="Script de correo")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok"}
+
+
+@app.get("/api/proveeduria/correo/conexion")
+def proveeduria_correo_conexion(request: Request,
+                                user: dict = Depends(exige("usuarios"))):
+    """El código del script, con la llave y la dirección ya puestas, listo para pegar.
+
+    DETRÁS DE «usuarios» y no de «proveeduria»: la llave es la que deja pedir las órdenes
+    sin sesión, así que la ve quien administra el sistema, no todo el que usa la bodega.
+
+    SE ENTREGA ARMADO y no como instrucciones a seguir: quien lo instala no tiene por qué
+    saber dónde va cada dato, y un script que hay que completar a mano es un script que se
+    instala mal una vez de cada tres.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        token = pv.token_de_correo(conn)
+        destino = pv.cargar_config().get("correo_ordenes") or ""
+        pendientes = len(pv.ordenes_sin_mandar(conn, 25))
+    finally:
+        conn.close()
+    with open(os.path.join(os.path.dirname(__file__), "script_de_correo.js"),
+              encoding="utf-8") as f:
+        codigo = f.read()
+    base = str(request.base_url).rstrip("/")
+    # SIEMPRE https FUERA DE LA MÁQUINA LOCAL. Railway atiende detrás de un proxy, y según
+    # cómo arranque el servidor puede verse a sí mismo como «http». Google seguiría la
+    # redirección a https, pero al seguirla convierte el POST del aviso de vuelta en un
+    # GET: el correo saldría y el aviso de «ya salió» no llegaría nunca — o sea, la misma
+    # orden saliendo cada cinco minutos.
+    if base.startswith("http://") and "localhost" not in base and "127.0.0.1" not in base:
+        base = "https://" + base[len("http://"):]
+    codigo = codigo.replace("___URL___", base).replace("___LLAVE___", token)
+    return {"token": token, "destino": destino, "url": base,
+            "pendientes": pendientes, "codigo": codigo}
+
+
+@app.post("/api/proveeduria/correo/conexion/rehacer")
+def proveeduria_correo_rehacer(user: dict = Depends(exige("usuarios", escribir=True))):
+    """Cambia la llave. La anterior deja de servir — que es el punto si se filtró."""
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        return {"status": "ok", "token": pv.token_de_correo(conn, regenerar=True)}
+    finally:
+        conn.close()
 
 
 @app.post("/api/proveeduria/importar")

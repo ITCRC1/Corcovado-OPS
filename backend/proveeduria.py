@@ -27,6 +27,7 @@ a lavandería. Todo lo demás —registrar, sumar, imprimir— la hoja lo hacía
 import datetime
 import json
 import os
+import re
 
 # ---------------------------------------------------------------------------
 # Los datos del lodge que van en la orden de compra
@@ -1450,6 +1451,109 @@ def registrar_credito(conn, doc_id, tipo="NOTA", numero=None, fecha=None, monto=
     salida = orden(conn, doc_id)
     salida["paso_dado"] = paso_id
     return salida
+
+
+def token_de_correo(conn, regenerar=False):
+    """La llave con la que el script de Google pide las órdenes que faltan por mandar.
+
+    POR QUÉ UN TOKEN Y NO UNA CONTRASEÑA DE CORREO. El servidor no manda el correo: lo
+    manda un script dentro de la cuenta de Google del lodge, igual que lo hacía la hoja
+    de Excel. Google lo autoriza una vez, con un clic del dueño de la cuenta, y nunca
+    hay una contraseña de correo guardada en ningún lado — ni aquí, ni en el script.
+
+    Lo único que viaja es esta llave, que sirve para UNA cosa: leer las órdenes que
+    faltan por mandar y marcarlas como mandadas. No abre nada más del sistema, y se
+    puede cambiar cuando se quiera sin tocar ninguna cuenta.
+    """
+    import secrets
+    fila = conn.execute(
+        "SELECT valor FROM sistema_meta WHERE clave = 'pv_token_correo'").fetchone()
+    if fila and fila[0] and not regenerar:
+        return fila[0]
+    token = secrets.token_urlsafe(32)
+    conn.execute(
+        "INSERT INTO sistema_meta (clave, valor) VALUES ('pv_token_correo', ?) "
+        "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor", (token,))
+    conn.commit()
+    return token
+
+
+def ordenes_sin_mandar(conn, limite=10):
+    """Las órdenes que todavía no salieron por correo. Para el script de Google.
+
+    SOLO LAS NACIDAS AQUÍ: las 493 que trajo la importación ya se mandaron en su día por
+    los medios de entonces, y mandarlas ahora sería inundar al proveedor con pedidos de
+    agosto.
+
+    De pocas en pocas —`limite`— porque cada una lleva su PDF: una respuesta con
+    cincuenta PDF dentro no la recibe nadie, y con el internet del lodge menos.
+    """
+    pendientes = []
+    for fila in conn.execute(
+            """SELECT d.id FROM pv_documento d
+                WHERE d.tipo = ? AND d.origen = ?
+                ORDER BY d.id DESC LIMIT 60""", (TIPO_COMPRA, ORIGEN_APP)):
+        o = orden(conn, fila["id"])
+        if not o or se_envio_por_correo(o):
+            continue
+        pendientes.append(o)
+        if len(pendientes) >= max(1, min(int(limite or 10), 25)):
+            break
+    # De la más vieja a la más nueva: si hay cola, que salga primero lo que más esperó.
+    pendientes.reverse()
+    return pendientes
+
+
+_CORREO_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]{2,}$")
+
+
+def destinatarios_del_correo(orden_dict, config=None):
+    """A quién va la orden: siempre a proveeduría, y al proveedor si su ficha tiene correo.
+
+    ES LO QUE YA HACÍA LA HOJA. Proveeduría recibe copia de TODA orden —es su archivo, y
+    la que reclama cuando algo no llega—; el proveedor recibe la suya solo si alguien le
+    anotó el correo en la ficha. Hoy lo tienen 7 de 37 proveedores, así que la mayoría de
+    las órdenes siguen llegando solo a proveeduría, igual que antes.
+
+    UNA DIRECCIÓN MAL ESCRITA SE DESCARTA EN VEZ DE MANDARSE. Gmail rechaza el correo
+    entero cuando una de las direcciones no es válida, y esos correos se escribieron a
+    mano en una hoja de cálculo: con un espacio de más se perdería también la copia de
+    proveeduría, que es la que nunca puede faltar.
+    """
+    cfg = config if config is not None else cargar_config()
+    salida, vistos = [], set()
+    for bruto in [cfg.get("correo_ordenes"), orden_dict.get("proveedor_correo")]:
+        for pedazo in re.split(r"[;,]", str(bruto or "")):
+            direccion = pedazo.strip()
+            if not _CORREO_RE.match(direccion) or direccion.lower() in vistos:
+                continue
+            vistos.add(direccion.lower())
+            salida.append(direccion)
+    return salida
+
+
+def cuerpo_del_correo(orden_dict, config=None):
+    """El texto que recibe el proveedor.
+
+    PALABRA POR PALABRA EL DE LA HOJA. Los proveedores llevan años recibiendo este correo;
+    cambiarle la redacción porque ahora lo manda otro programa solo lograría que pareciera
+    otro remitente. Lo único que cambia es de dónde salen los datos.
+    """
+    quien = normalizar_texto(orden_dict.get("solicitado_por") or "")
+    depto = normalizar_texto(orden_dict.get("departamento") or "")
+    firma = quien + (f" ({depto})" if depto else "") if quien else depto
+    return (
+        "Estimado Proveedor,\n\n"
+        "Se ha generado una nueva orden de compra formal con los siguientes detalles:\n\n"
+        f"• Orden No: {orden_dict.get('numero') or ''}\n"
+        f"• Fecha: {orden_dict.get('fecha') or ''}\n"
+        f"• Proveedor: {orden_dict.get('proveedor') or 'Sin proveedor'}\n"
+        f"• Solicitado por: {firma}\n\n"
+        "Adjunto a este correo electrónico encontrará el documento oficial en formato PDF "
+        "con el desglose y detalle completo de nuestro pedido.\n\n"
+        "Por favor confirmar de recibido y tiempo estimado de entrega.\n\n"
+        "Saludos cordiales,\n"
+        "Sistema de Automatización de Inventarios.")
 
 
 def anotar_envio(conn, doc_id, ok, detalle="", usuario=None):

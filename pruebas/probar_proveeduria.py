@@ -3136,18 +3136,18 @@ def la_pantalla_genera_en_lote_pero_no_manda_nada(c):
 # El correo de salida: la orden se manda sola al generarla
 # ---------------------------------------------------------------------------
 
-def la_orden_se_manda_por_correo_sin_configurar_nada(c):
-    """LO QUE PIDIO EL LODGE: «que ya aparezca el correo al que se le va a enviar y la
-    orden cargada y lista para darle enviar nada mas».
+def el_boton_de_correo_a_mano_sigue_estando(c):
+    """EL RESPALDO DE CUANDO EL SCRIPT NO ESTA INSTALADO. Abre el correo ya escrito y baja
+    el PDF para arrastrarlo.
 
-    LA ORDEN VA EN EL TEXTO Y NO ADJUNTA, y es lo que hace que esto funcione hoy: un
-    navegador no puede meterle un archivo a un correo. Adjuntar el PDF obligaria a que el
-    servidor mandara el correo el mismo, y eso pide una contraseña de la cuenta que el
-    lodge NO TIENE. Con la orden escrita en el cuerpo no hay nada que adjuntar.
+    LA ORDEN VA EN EL TEXTO Y NO ADJUNTA porque un navegador no puede meterle un archivo a
+    un correo. Esa es la razon por la que el envio de verdad —con el PDF adjunto— lo hace
+    un script de Google y no esta pantalla: ver
+    el_script_de_google_manda_la_orden_con_el_pdf_adjunto.
 
-    Se intento el camino del servidor y se quito entero: codigo que espera una credencial
-    que no va a llegar es codigo muerto, y ademas una puerta de credenciales que nadie
-    mantiene."""
+    Se intento ademas mandarlo desde el servidor por SMTP y se quito entero: pedia una
+    contraseña de correo que el lodge no tiene, y codigo que espera una credencial que no
+    va a llegar es codigo muerto."""
     conn, _, _ = _importar()
     conn.close()
     import main
@@ -3190,6 +3190,184 @@ def la_orden_se_manda_por_correo_sin_configurar_nada(c):
     for resto in ("estadoCorreoSalida", "probarCorreoSalida", "Correo de salida"):
         c.cierto(resto not in pantalla, f"ni «{resto}» en la pantalla")
 
+
+def el_script_de_google_manda_la_orden_con_el_pdf_adjunto(c):
+    """LO QUE PIDIO EL LODGE: «lo unico que deseo es que al darle enviar se ejecute el
+    envio», y con el PDF adjunto, sin contraseñas.
+
+    POR QUE UN SCRIPT DE GOOGLE Y NO ESTE SERVIDOR. Para mandar un correo hace falta una
+    sesion de correo. La hoja de Excel del lodge mandaba sus ordenes solas porque su
+    script corria DENTRO de la cuenta de Google del lodge; el navegador no puede adjuntar
+    archivos y el servidor no tiene sesion de correo. Darsela seria guardarle aqui la
+    contraseña de una cuenta del lodge. Un script en Google reproduce lo que ya habia:
+    autorizado una vez con un clic, sin contraseña en ningun lado.
+
+    Esta prueba cubre las dos puertas que el script usa y lo que el script manda."""
+    conn, _, _ = _importar()
+    import main
+    import proveeduria as pv
+
+    # LA LLAVE. No es una contraseña de correo: solo abre estas dos puertas.
+    tok = pv.token_de_correo(conn)
+    c.cierto(len(tok) >= 30, "la llave es larga de verdad")
+    c.igual(pv.token_de_correo(conn), tok, "y es la misma cada vez que se pide")
+    otra = pv.token_de_correo(conn, regenerar=True)
+    c.cierto(otra != tok, "pero se puede cambiar si se filtra")
+
+    # LAS ORDENES QUE FALTAN POR MANDAR.
+    prov = _proveedor(conn)
+    o = pv.crear_orden_compra(conn, prov, "F&B",
+                              [{"codigo": "ARSU", "cantidad": 10, "precio": "3200"}],
+                              solicitado_por="Alejandro", usuario="bodega")
+    pendientes = pv.ordenes_sin_mandar(conn)
+    c.cierto(o["id"] in [x["id"] for x in pendientes], "la orden nueva sale en la lista")
+    # LAS 493 QUE TRAJO LA IMPORTACION NO: ya se mandaron en su dia por los medios de
+    # entonces, y mandarlas ahora seria inundar a los proveedores con pedidos de agosto.
+    c.cierto(all(x["origen"] == pv.ORIGEN_APP for x in pendientes),
+             "y ninguna de las que vinieron de la hoja")
+    deLaHoja = conn.execute(
+        "SELECT COUNT(*) FROM pv_documento WHERE tipo = ? AND origen = ?",
+        (pv.TIPO_COMPRA, pv.ORIGEN_HOJA)).fetchone()[0]
+    c.cierto(deLaHoja > 0, "y es una exclusion que de verdad pesa, no una teorica")
+
+    # Y UNA VEZ MANDADA NO VUELVE A SALIR, que es lo que evita que el proveedor reciba el
+    # mismo pedido cada cinco minutos para siempre.
+    pv.anotar_envio(conn, o["id"], True, "Enviada a proveduria.cwl@gmail.com", "Script")
+    c.cierto(o["id"] not in [x["id"] for x in pv.ordenes_sin_mandar(conn)],
+             "mandada, deja de estar pendiente")
+    c.cierto(pv.se_envio_por_correo(pv.orden(conn, o["id"])),
+             "y queda escrito en la trazabilidad de la orden")
+
+    # A QUIEN LE LLEGA: lo mismo que hacia la hoja —proveeduria siempre, y el proveedor
+    # cuando su ficha tiene correo.
+    o2 = pv.crear_orden_compra(conn, prov, "F&B",
+                               [{"codigo": "ARSU", "cantidad": 4, "precio": "3200"}],
+                               solicitado_por="Alejandro", usuario="bodega")
+    para = pv.destinatarios_del_correo(pv.orden(conn, o2["id"]))
+    c.igual(para, ["proveduria.cwl@gmail.com"],
+            "sin correo en la ficha, le llega solo a proveeduria")
+    conn.execute("UPDATE pv_proveedor SET correo = ? WHERE id = ?",
+                 ("ventas@proveedor.cr", prov))
+    conn.commit()
+    para = pv.destinatarios_del_correo(pv.orden(conn, o2["id"]))
+    c.igual(para, ["proveduria.cwl@gmail.com", "ventas@proveedor.cr"],
+            "con correo en la ficha, a los dos")
+    # UNA DIRECCION MAL ESCRITA SE DESCARTA EN VEZ DE MANDARSE: Gmail rechaza el correo
+    # ENTERO cuando una direccion no es valida, y se perderia tambien la copia de
+    # proveeduria, que es la que nunca puede faltar. Se escribieron a mano en una hoja.
+    # Las rotas que importan son las que SE PARECEN a una direccion —tienen su arroba— y
+    # aun asi Gmail rechaza. Son las que de verdad se escriben mal a mano.
+    for rota in ("ventas@proveedor", "ventas @proveedor.cr", "ventas@", "@proveedor.cr",
+                 "ventas arroba proveedor"):
+        conn.execute("UPDATE pv_proveedor SET correo = ? WHERE id = ?", (rota, prov))
+        conn.commit()
+        c.igual(pv.destinatarios_del_correo(pv.orden(conn, o2["id"])),
+                ["proveduria.cwl@gmail.com"],
+                f"«{rota}» se descarta en vez de romper el envio entero")
+    conn.execute("UPDATE pv_proveedor SET correo = ? WHERE id = ?",
+                 ("PROVEDURIA.CWL@gmail.com", prov))
+    conn.commit()
+    c.igual(len(pv.destinatarios_del_correo(pv.orden(conn, o2["id"]))), 1,
+            "y la misma direccion dos veces no manda el correo dos veces")
+
+    # EL TEXTO ES EL QUE LOS PROVEEDORES YA CONOCEN, palabra por palabra el de la hoja:
+    # cambiarlo porque ahora lo manda otro programa solo lograria que pareciera otro
+    # remitente.
+    cuerpo = pv.cuerpo_del_correo(pv.orden(conn, o2["id"]))
+    for trozo in ("Estimado Proveedor", "Se ha generado una nueva orden de compra formal",
+                  "Por favor confirmar de recibido y tiempo estimado de entrega",
+                  "Sistema de Automatización de Inventarios"):
+        c.cierto(trozo in cuerpo, f"el correo dice «{trozo[:38]}»")
+    c.cierto(f"Orden No: {o2['numero']}" in cuerpo, "con el numero de la orden")
+    c.cierto("Alejandro (F&B)" in cuerpo, "y quien la pidio, con su departamento")
+
+    # LA PUERTA QUE USA EL SCRIPT. Sin la llave no se abre.
+    tok = pv.token_de_correo(conn)
+    for malo in ("", "no-es-la-llave", tok[:-1]):
+        try:
+            main.proveeduria_correo_pendientes(token=malo)
+            c.cierto(False, f"con la llave «{malo[:12]}» no deberia abrir")
+        except main.HTTPException as e:
+            c.igual(e.status_code, 403, "sin la llave buena responde 403")
+
+    d = main.proveeduria_correo_pendientes(token=tok)
+    cual = [x for x in d["ordenes"] if x["id"] == o2["id"]]
+    c.igual(len(cual), 1, "con la llave buena entrega la orden pendiente")
+    paquete = cual[0]
+    c.cierto(paquete["para"], "con sus destinatarios")
+    c.cierto(f"Orden de Compra No. {o2['numero']}" in paquete["asunto"],
+             "el asunto que ya conocen los proveedores")
+    # EL PDF VA ADJUNTO DE VERDAD, que es todo el punto de hacerlo asi y lo que el boton
+    # del navegador no puede hacer.
+    import base64
+    crudo = base64.b64decode(paquete["pdf"])
+    c.cierto(crudo[:4] == b"%PDF", "y el adjunto es un PDF de verdad")
+    c.cierto(len(crudo) > 800, "con contenido, no un archivo vacio")
+
+    # Y LA PUERTA DE VUELTA, la que evita que salga dos veces.
+    main.proveeduria_correo_enviado({"id": o2["id"], "ok": True, "detalle": "x"}, token=tok)
+    c.cierto(o2["id"] not in [x["id"] for x in pv.ordenes_sin_mandar(conn)],
+             "avisada por el script, deja de estar pendiente")
+    try:
+        main.proveeduria_correo_enviado({"id": o2["id"]}, token="no")
+        c.cierto(False, "avisar sin llave no deberia funcionar")
+    except main.HTTPException as e:
+        c.igual(e.status_code, 403, "avisar tambien pide la llave")
+
+    # EL CODIGO SE ENTREGA ARMADO, con la direccion y la llave ya puestas: un script que
+    # hay que completar a mano se instala mal una vez de cada tres.
+    class _Pedido:
+        base_url = "https://cwl-ops.up.railway.app/"
+    armado = main.proveeduria_correo_conexion(_Pedido(), user=USUARIO)
+    # RAILWAY ATIENDE DETRAS DE UN PROXY y segun como arranque el servidor puede verse a
+    # si mismo como «http». Google seguiria la redireccion a https, pero al seguirla
+    # convierte el POST del aviso de vuelta en un GET: el correo saldria y el aviso de «ya
+    # salio» no llegaria nunca, o sea la misma orden saliendo cada cinco minutos.
+    class _PedidoSinTls:
+        base_url = "http://cwl-ops.up.railway.app/"
+    c.cierto("http://cwl-ops" not in
+             main.proveeduria_correo_conexion(_PedidoSinTls(), user=USUARIO)["codigo"],
+             "el script apunta a https aunque el servidor se vea a si mismo como http")
+    # Pero en la maquina de alguien que lo prueba, http es lo correcto y no hay proxy.
+    class _PedidoLocal:
+        base_url = "http://localhost:8000/"
+    c.cierto("http://localhost:8000" in
+             main.proveeduria_correo_conexion(_PedidoLocal(), user=USUARIO)["codigo"],
+             "y en local se deja http, que es lo que hay")
+    c.cierto("___URL___" not in armado["codigo"] and "___LLAVE___" not in armado["codigo"],
+             "no quedan huecos por llenar a mano")
+    c.cierto(tok in armado["codigo"], "la llave va puesta")
+    c.cierto("https://cwl-ops.up.railway.app/api/proveeduria/correo/pendientes"
+             in armado["codigo"].replace("' + ruta + '", "")
+             or "cwl-ops.up.railway.app" in armado["codigo"], "y la direccion tambien")
+    c.cierto("MailApp.sendEmail" in armado["codigo"], "es el script que manda el correo")
+    c.cierto("attachments" in armado["codigo"], "con el PDF adjunto")
+
+    # EL ORDEN IMPORTA: se anota ANTES de mandar. Si el correo sale y el aviso de vuelta
+    # falla —se cayo el internet justo ahi—, la proxima corrida volveria a encontrarla
+    # pendiente y el proveedor recibiria el mismo pedido dos veces.
+    cod = armado["codigo"]
+    # Primero que la anotacion EXISTA: comparar dos posiciones cuando una es -1 da
+    # «si» por casualidad, y la prueba pasaria con el script sin anotar nada.
+    donde_anota = cod.find("anotarPendienteDeAviso(o.id)")
+    donde_manda = cod.find("MailApp.sendEmail")
+    c.cierto(donde_anota >= 0, "el script anota la orden antes de que salga")
+    c.cierto(donde_manda >= 0, "y manda el correo")
+    c.cierto(donde_anota < donde_manda, "se anota antes de mandar, no despues")
+    c.cierto("getRemainingDailyQuota" in cod,
+             "y mira la cuota de Gmail antes: pasarse no da error, da correos que no llegan")
+
+    # Y LA LLAVE SOLO LA VE QUIEN ADMINISTRA, no todo el que usa la bodega: con ella en la
+    # mano se piden las ordenes sin sesion.
+    import inspect
+    firma = inspect.getsource(main.proveeduria_correo_conexion)
+    c.cierto('exige("usuarios")' in firma, "la pantalla de la llave pide ser administrador")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function verScriptDeCorreo(" in pantalla, "y la pantalla lo entrega")
+    c.cierto("correo/conexion/rehacer" in pantalla, "con como cambiar la llave")
+    conn.close()
 
 
 PRUEBAS = [
@@ -3278,7 +3456,8 @@ PRUEBAS = [
     el_sugerido_genera_una_orden_por_proveedor_y_bodega,
     una_orden_que_falla_no_tumba_a_las_demas,
     la_pantalla_genera_en_lote_pero_no_manda_nada,
-    la_orden_se_manda_por_correo_sin_configurar_nada,
+    el_boton_de_correo_a_mano_sigue_estando,
+    el_script_de_google_manda_la_orden_con_el_pdf_adjunto,
 ]
 
 

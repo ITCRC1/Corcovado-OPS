@@ -8453,13 +8453,17 @@ async function abrirOrdenPv(id) {
 // Abre el correo ya escrito: el destinatario puesto, el asunto puesto y LA ORDEN ENTERA
 // en el cuerpo. Solo queda darle enviar.
 //
-// LA ORDEN VA EN EL TEXTO Y NO ADJUNTA, y es la decisión que hace que esto funcione hoy:
-// un navegador no puede meterle un archivo a un correo. Adjuntar el PDF obligaría a que
-// el servidor mandara el correo él mismo, y eso pide una contraseña de la cuenta que el
-// lodge no tiene. Con la orden escrita en el cuerpo no hay nada que adjuntar — y lo que
-// se reenvía al proveedor se lee igual en el teléfono.
+// HACE LAS DOS COSAS DE UN SOLO BOTÓN: abre el correo escrito y baja el PDF. Queda un
+// arrastre, y ese arrastre no se puede quitar desde aquí.
 //
-// El PDF sigue a un botón de distancia para quien lo quiera.
+// POR QUÉ NO SE PUEDE ADJUNTAR SOLO. Una página web no puede meterle un archivo a un
+// correo: lo impide el navegador, y vale igual para Gmail que para cualquier otro. Para
+// que el PDF viaje adjunto sin tocarlo, el correo lo tendría que mandar el SERVIDOR — y
+// eso pide la contraseña de una cuenta que pueda enviar, que es lo que el lodge no
+// tiene. Se intentó por cuatro caminos y los cuatro dan contra lo mismo.
+//
+// La orden va ADEMÁS escrita en el cuerpo: si alguien manda sin adjuntar nada, el correo
+// sigue diciendo qué se pidió. Es el estado en el que el correo sirve igual.
 function mandarOrdenPorCorreoPv(id) {
   const d = window._pvCompras || {};
   const o = window._pvOrdenAbierta;
@@ -8502,6 +8506,11 @@ function mandarOrdenPorCorreoPv(id) {
     + `&su=${encodeURIComponent(`Orden de compra ${o.numero} · ${o.proveedor || ""}`.trim())}`
     + `&body=${encodeURIComponent(cuerpo)}`;
   window.open(url, "_blank");
+  // Y EL PDF, EN EL MISMO BOTÓN. Dejarlo en otro botón significaba acordarse de los dos:
+  // el que lo olvide manda la orden sin el papel con la cédula y la dirección de
+  // entrega, que es justo lo que el proveedor necesita.
+  descargarOrdenPv(id, o.numero);
+  avisar("Correo abierto · el PDF se bajó, arrastralo al correo y enviá");
 }
 
 // CERRAR EL FALTANTE DE UNA ORDEN: con la nota del proveedor, o asumiéndolo.
@@ -11028,6 +11037,28 @@ async function loadUsuarios() {
 
     <div class="card">
       <div class="header">
+        <p class="title">Envío automático de órdenes de compra</p>
+        <button class="btn btn-primary" onclick="verScriptDeCorreo()">
+          Ver el código para instalarlo
+        </button>
+      </div>
+      <p style="font-size:12.5px;color:var(--muted);margin:0;">
+        Es el reemplazo del script que mandaba las órdenes desde la hoja de Excel: manda
+        cada orden nueva a <strong id="correo-script-destino">proveeduría</strong> y al
+        proveedor cuando su ficha tiene correo, con el PDF adjunto.
+        <br><strong>No se instala en este servidor, sino en una cuenta de Google del
+        lodge.</strong> Para mandar un correo hace falta una sesión de correo: la hoja la
+        tenía porque corría dentro de Google, y este servidor no la tiene. Dársela
+        significaría guardarle aquí la contraseña de una cuenta del lodge. Instalado en
+        Google no hace falta ninguna contraseña: se autoriza una vez, con un clic.
+        <br>Se instala una sola vez y toma unos tres minutos. Mientras no esté instalado,
+        las órdenes no salen solas — hay que mandarlas con el botón de cada orden.
+      </p>
+      <div id="correo-script-caja" style="display:none;margin-top:12px;"></div>
+    </div>
+
+    <div class="card">
+      <div class="header">
         <p class="title">Respaldo de la base de datos</p>
         <button class="btn btn-primary" id="btn-respaldo" onclick="bajarRespaldo()">
           Descargar respaldo
@@ -11065,6 +11096,93 @@ async function loadUsuarios() {
     </div>
   `;
   mostrarUsoDePasaportes();
+}
+
+// EL SCRIPT QUE MANDA LAS ÓRDENES. Se entrega armado —con la dirección y la llave ya
+// puestas— porque un script que hay que completar a mano es un script que se instala mal.
+// El código se mete con textContent y no en el HTML: lleva comillas, llaves y acentos
+// invertidos, y cualquiera de ellos dentro de una plantilla rompería la pantalla entera.
+async function verScriptDeCorreo() {
+  const caja = document.getElementById("correo-script-caja");
+  if (!caja) return;
+  if (caja.style.display !== "none") { caja.style.display = "none"; return; }
+  caja.style.display = "block";
+  caja.textContent = "Cargando…";
+
+  let d;
+  try {
+    const res = await fetchAuth(`${API}/api/proveeduria/correo/conexion`);
+    if (!res.ok) throw new Error("respuesta " + res.status);
+    d = await res.json();
+  } catch (e) {
+    caja.textContent = "No se pudo leer la configuración: " + e.message;
+    return;
+  }
+
+  const destino = document.getElementById("correo-script-destino");
+  if (destino && d.destino) destino.textContent = d.destino;
+
+  caja.innerHTML = `
+    <ol style="font-size:12.5px;line-height:1.75;margin:0 0 12px;padding-left:20px;">
+      <li>Entrá a <a href="https://script.google.com/home/projects/create" target="_blank"
+          rel="noopener">script.google.com</a> con una cuenta de Google del lodge.</li>
+      <li>Borrá lo que venga escrito y pegá todo el código de abajo.</li>
+      <li>Arriba, donde dice la función, elegí <strong>instalar</strong> y dale a
+          <strong>▷ Ejecutar</strong>.</li>
+      <li>Google va a pedir permiso para mandar correos: aceptá. Pregunta dos veces y
+          avisa que el script «no está verificado» — es la pantalla normal de un script
+          propio, hecho por ustedes mismos.</li>
+      <li>Listo. De ahí en adelante revisa cada 5 minutos y manda lo que haya.</li>
+    </ol>
+    <div class="header" style="margin-bottom:6px;">
+      <p class="title" style="font-size:13px;">El código</p>
+      <button class="btn btn-primary" id="btn-copiar-script">Copiar</button>
+    </div>
+    <pre id="correo-script" style="max-height:260px;overflow:auto;background:var(--bg);
+      border:1px solid var(--border);border-radius:6px;padding:10px;font-size:11px;
+      white-space:pre;margin:0;"></pre>
+    <p style="font-size:11.5px;color:var(--muted);margin:10px 0 0;">
+      ${d.pendientes
+        ? `Hay <strong>${d.pendientes}</strong> orden(es) esperando salir: apenas se
+           instale, salen solas.`
+        : "Ahora mismo no hay órdenes esperando salir."}
+      <br>El código lleva adentro una <strong>llave</strong> que solo sirve para leer las
+      órdenes que faltan por mandar y marcarlas como mandadas; no abre nada más del
+      sistema y no es la contraseña de ningún correo. Si se filtra, se cambia aquí y el
+      script viejo deja de servir.
+      <button class="btn" style="margin-left:6px;" onclick="rehacerLlaveDeCorreo()">
+        Cambiar la llave</button>
+    </p>`;
+
+  // El código, aparte y sin pasar por el HTML.
+  document.getElementById("correo-script").textContent = d.codigo;
+  document.getElementById("btn-copiar-script").onclick = async (ev) => {
+    try {
+      await navigator.clipboard.writeText(d.codigo);
+      ev.target.textContent = "Copiado ✓";
+      setTimeout(() => { ev.target.textContent = "Copiar"; }, 2000);
+    } catch (e) {
+      // Sin permiso de portapapeles: se selecciona para que lo copien con Ctrl+C.
+      const r = document.createRange();
+      r.selectNodeContents(document.getElementById("correo-script"));
+      const s = window.getSelection();
+      s.removeAllRanges(); s.addRange(r);
+      avisar("Seleccionado · copialo con Ctrl+C");
+    }
+  };
+}
+
+async function rehacerLlaveDeCorreo() {
+  if (!confirm("La llave de ahora deja de servir y el script instalado en Google va a "
+               + "dejar de mandar órdenes hasta que le peguen el código nuevo.\n\n"
+               + "¿Cambiarla?")) return;
+  const res = await fetchAuth(`${API}/api/proveeduria/correo/conexion/rehacer`,
+                              {method: "POST"});
+  if (!res.ok) { avisar("No se pudo cambiar la llave"); return; }
+  avisar("Llave cambiada · volvé a pegar el código en Google");
+  const caja = document.getElementById("correo-script-caja");
+  if (caja) caja.style.display = "none";
+  verScriptDeCorreo();
 }
 
 async function mostrarUsoDePasaportes() {
