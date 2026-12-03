@@ -6660,7 +6660,12 @@ function detalleRest(cual) {
       <tr>${marcaLaCena ? "<th></th>" : ""}<th>Hab.</th><th>Huésped</th><th>Pax</th><th>Noche</th><th>${esCena ? "Cena" : "Almuerzo"}</th><th></th>
         ${esCena ? "<th>Hora reservada</th>" : ""}${puedeEscribir("restaurantes") ? "<th></th>" : ""}</tr>
       ${lista.map(x => `<tr ${marcaLaCena ? `id="cna-f-${x.conf_no}"` : ""} class="${x.tipo === 'ENTRA' ? 'fila-entra' : ''}"
-            style="${marcaLaCena && x.servido ? 'opacity:.55;' : ''}">
+            style="${marcaLaCena && x.servido ? 'opacity:.55;' : ''}${
+              /* LA CENA PRIVADA SE VE DE UN VISTAZO: la fila entera en azul. Lo pidió el
+                 lodge. Antes llevaba una etiqueta entre otras tres, y en una tabla de
+                 treinta filas una etiqueta más no se ve — y esta es la que cambia el
+                 montaje, el menú y quién la atiende. */
+              x.cena_privada ? 'background:rgba(59,130,246,.16);' : ''}">
         ${marcaLaCena ? `<td style="text-align:center;">
           <input type="checkbox" id="cna-${x.conf_no}" ${x.servido ? "checked" : ""}
                  onchange="marcarServido('${d.fecha}','${x.conf_no}','CENA',this.checked,'cna')"
@@ -6672,16 +6677,21 @@ function detalleRest(cual) {
         <td style="font-size:11.5px;color:var(--muted);">${x.noche_estadia || 1} de ${x.noches}</td>
         <td>${celdaComida(x)}${notasReserva(x)}</td>
         <td>${x.tipo === 'ENTRA' ? '<span class="est est-ent">entra</span>' : ''}
-            ${x.fijo ? `<span class="badge badge-tour">${x.fijo}</span>` : ''}
+            ${x.cena_privada ? '<span class="badge" style="background:#2563EB;color:#fff;">cena privada</span>' : ''}
+            ${x.fijo && x.fijo !== 'cena privada' ? `<span class="badge badge-tour">${x.fijo}</span>` : ''}
             ${x.manual ? '<span class="badge badge-ok">cambio manual</span>' : ''}</td>
         ${esCena ? `<td><input type="time" value="${x.hora || ''}" data-hora="${x.conf_no}"
             onchange="guardarHoraMesa('${d.fecha}','${x.conf_no}',this.value)"
             title="${x.grupo ? 'Va en grupo: la hora se le pone también al resto del grupo' : 'Hora de la mesa'}"
             style="font-size:11.5px;padding:2px 4px;width:96px;" ${puedeEscribir("restaurantes")?'':'disabled'}></td>` : ""}
-        ${puedeEscribir("restaurantes") ? `<td style="white-space:nowrap;">${x.fijo && x.fijo.includes('privada') ? '<span style="font-size:11px;color:var(--muted);">fija</span>'
-          : `<button class="btn" onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','${destino}')">A ${destino.split(' ')[0]}</button>
-             <button class="btn" title="No come en los restaurantes principales: sale del reparto y deja de contar para el equilibrio"
-                onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','${COMEDOR_STAFF}')">A staff</button>`}</td>` : ""}
+        <!-- LA CENA PRIVADA TAMBIÉN SE MUEVE. Antes decía «fija» y no había botones: se
+             daba por hecho que se monta en Bar el Bosque. Se monta también en la playa,
+             en la piscina o en una terraza, y entonces el servicio sale del restaurante
+             que corresponda — y es ahí donde tiene que contar. -->
+        ${puedeEscribir("restaurantes") ? `<td style="white-space:nowrap;">
+          <button class="btn" onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','${destino}')">A ${destino.split(' ')[0]}</button>
+          <button class="btn" title="No come en los restaurantes principales: sale del reparto y deja de contar para el equilibrio"
+             onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','${COMEDOR_STAFF}')">A staff</button></td>` : ""}
       </tr>`).join("")}
     </table>
     ${esCena ? '<p style="font-size:11px;color:var(--muted);margin-top:8px;">La hora de cada mesa la registra el salonero en la mañana. Las habitaciones marcadas <span class="badge badge-tour">grupo</span> comparten mesa: al poner la hora a una, se le pone al resto del grupo.</p>' : ""}

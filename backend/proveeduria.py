@@ -1676,13 +1676,20 @@ def borrar_orden(conn, doc_id):
         raise ValueError(
             "Esa orden vino de la hoja de cálculo y no se puede borrar desde aquí. "
             "Corregila en la hoja.")
-    recibidas = []
+    recibidas = [l for l in o["lineas"] if l["estado"] == ESTADO_EN_BODEGA]
     if recibidas:
         raise ValueError(
             f"Esa orden ya entró al inventario ({len(recibidas)} de "
             f"{len(o['lineas'])} líneas recibidas), así que borrarla dejaría mercadería "
             "en la bodega sin decir de dónde salió. Registrá un ajuste de inventario.")
 
+    # LOS ARCHIVOS NO SE BORRAN SOLOS. Las filas sí: las claves foráneas están encendidas
+    # y todo cuelga del documento con ON DELETE CASCADE, así que borrar la cabecera se
+    # lleva líneas, pasos y adjuntos. Lo que la base no sabe es que detrás de cada fila de
+    # pv_adjunto hay un archivo en el disco; sin esta vuelta quedarían fotos de órdenes
+    # que ya no existen, ocupando el volumen para siempre y sin forma de llegar a ellas.
+    # Los DELETE de abajo son redundantes con la cascada a propósito: dicen en voz alta
+    # qué se lleva esto, y no dependen de que el PRAGMA esté puesto en la conexión.
     import proveeduria_adjuntos as pva
     pasos = [p["id"] for p in (o.get("pasos") or [])]
     for lista in pva.de_los_pasos(conn, pasos).values():

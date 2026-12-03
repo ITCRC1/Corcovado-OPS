@@ -3211,6 +3211,13 @@ def la_orden_generada_por_error_se_puede_borrar(c):
     c.igual({f["codigo"]: f["en_camino"]
              for f in pv.existencias(conn, departamento="F&B")}["ARSU"],
             en_camino - 9, "y el «en camino» de la bodega baja: eso es lo que se arregla")
+    # NI UNA FILA SUELTA. Las lineas no se ven desde ninguna pantalla cuando su documento
+    # ya no esta —las consultas pasan por pv_documento—, asi que dejarlas no rompe nada
+    # hoy: solo engorda la base en silencio y espera a la consulta que no haga el JOIN.
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_movimiento WHERE documento_id = ?",
+                         (o["id"],)).fetchone()[0], 0, "no quedan lineas huerfanas")
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_documento WHERE id = ?",
+                         (o["id"],)).fetchone()[0], 0, "ni la cabecera")
 
     # LO QUE YA ENTRO AL INVENTARIO NO SE BORRA. Esa mercaderia esta en un estante:
     # borrar la orden no la saca de ahi, solo borra de donde salio.
@@ -3263,7 +3270,12 @@ def la_orden_generada_por_error_se_puede_borrar(c):
     c.cierto("Borrar orden" in pantalla, "el boton existe")
     fn = pantalla[pantalla.find("async function borrarOrdenPv("):]
     fn = fn[:fn.find("\n// CERRAR EL FALTANTE")]
-    c.cierto("confirm(" in fn, "pregunta antes")
+    # «if (!confirm(» y no solo «confirm(»: lo que importa es que la respuesta FRENE el
+    # borrado. Un confirm cuyo resultado no se mira es una pregunta decorativa, y la
+    # prueba pasaba igual con el borrado desatado.
+    c.cierto("if (!confirm(" in fn, "la respuesta frena el borrado, no solo pregunta")
+    c.cierto(fn.find("if (!confirm(") < fn.find("method: \"DELETE\""),
+             "y pregunta ANTES de borrar")
     # QUE YA SE LE HAYA MANDADO AL PROVEEDOR CAMBIA LO QUE HAY QUE HACER DESPUES —borrarla
     # aqui no le avisa a nadie— y es justo lo que no se ve mirando la lista.
     c.cierto("Enviada por correo" in fn, "y mira si ya se le mando al proveedor")
@@ -3294,7 +3306,12 @@ def la_factura_se_fotografia_con_la_camara(c):
     # Y EN UN PASO YA DADO, el que se marco sin señal en el muelle.
     fn = pantalla[pantalla.find("function agregarPruebaPv("):]
     fn = fn[:fn.find("\n}")]
-    c.cierto("campo.capture" in fn, "tambien se puede fotografiar despues")
+    # Atado al parametro, no solo presente: «campo.capture» a secas pasaba igual con la
+    # camara apagada detras de un if que nunca se cumple.
+    c.cierto("if (camara) campo.capture" in fn,
+             "tambien se puede fotografiar despues, y depende del boton que se apreto")
+    c.cierto('campo.accept = camara ? "image/*"' in fn,
+             "y entonces solo ofrece imagenes, que es lo que la camara da")
     c.cierto("agregarPruebaPv(${o.id}, ${p.id}, true)" in pantalla,
              "con su boton en el historial")
 

@@ -158,9 +158,13 @@ def a_quien_ya_separaron_a_mano_no_se_le_pisa(c):
     conn.close()
 
 
-def a_quien_tiene_cena_privada_no_se_le_mueve(c):
-    """No esta en la mesa del grupo: esta en la piscina. Moverla de restaurante no
-    significa nada y le quitaria el sitio que su cena privada ocupa en Bar el Bosque."""
+def a_quien_tiene_cena_privada_no_se_la_lleva_el_grupo(c):
+    """No esta en la mesa del grupo: esta en la piscina, en la playa o en su terraza.
+
+    Arrastrarla porque el grupo se movio seria mover un montaje que alguien ya coordino,
+    y por una razon —el equilibrio entre los dos restaurantes— que no tiene nada que ver
+    con ella. Movida A PROPOSITO si se mueve: ver
+    la_cena_privada_se_puede_mover_y_cuenta_donde_quede."""
     conn = comun.base_limpia()
     cargar(_grupo(4))
     miembros = _quien_es(conn)
@@ -182,6 +186,84 @@ def a_quien_tiene_cena_privada_no_se_le_mueve(c):
     c.igual([x["conf_no"] for x in excepciones], [miembros[2]],
             "y deja a la de la cena privada")
     c.cierto("privada" in excepciones[0]["motivo"], "diciendo por que")
+    conn.close()
+
+
+def la_cena_privada_se_puede_mover_y_cuenta_donde_quede(c):
+    """LO PIDIO EL LODGE: «quitar la restriccion de que sean solo en el bar el bosque,
+    dejarla movible con los botones a terra, a bar o a staff, y que cuente como reserva
+    donde se mueva».
+
+    SE MONTA EN MAS SITIOS QUE EN EL BOSQUE: en la playa, en la piscina, en una terraza.
+    El servicio sale del restaurante que corresponda, y es ahi donde ocupa lugar. Clavada
+    en Bar el Bosque, el salonero de Terra no sabia que tenia una mesa mas y el de Bosque
+    contaba una que no se iba a sentar — los dos numeros mal, y los dos en silencio."""
+    conn = comun.base_limpia()
+    cargar(_grupo(4))
+    miembros = _quien_es(conn)
+    quien = miembros[2]
+    conn.execute(
+        "INSERT INTO amenidad_tarea (conf_no, amenidad, tarea, area_responsable, fecha) "
+        "VALUES (?,?,?,?,?)",
+        (quien, "Cena privada", "Montar cena privada", "Restaurante", HOY.isoformat()))
+    conn.commit()
+
+    def donde(d):
+        return [k for k in ("terra_kitchen", "bar_el_bosque", "comedor_staff")
+                if any(x["conf_no"] == quien for x in d["cena"][k])]
+
+    def ficha(d):
+        for k in ("terra_kitchen", "bar_el_bosque", "comedor_staff"):
+            for x in d["cena"][k]:
+                if x["conf_no"] == quien:
+                    return x
+        return None
+
+    # DE ENTRADA VA A BAR EL BOSQUE, que es donde se monta casi siempre. Eso no cambia.
+    d = rest.distribuir(conn, HOY)
+    c.igual(donde(d), ["bar_el_bosque"], "empieza en Bar el Bosque")
+    c.cierto(ficha(d)["cena_privada"], "y viene marcada, para que la pantalla la pinte")
+    pax = ficha(d)["pax"]
+    bosque_antes, tk_antes = d["cena"]["pax_bosque"], d["cena"]["pax_tk"]
+
+    # MOVIDA A TERRA: cuenta en Terra. Es lo que pidio el lodge con «que cuente como
+    # reserva donde se mueva», y es lo que antes no pasaba.
+    rest.mover_grupo(conn, HOY, quien, "CENA", rest.TERRA, solo_esta=True)
+    conn.commit()
+    d = rest.distribuir(conn, HOY)
+    c.igual(donde(d), ["terra_kitchen"], "movida, aparece en Terra Kitchen")
+    c.igual(d["cena"]["pax_tk"], tk_antes + pax, "y sus pax suman en Terra")
+    c.igual(d["cena"]["pax_bosque"], bosque_antes - pax, "y dejan de sumar en Bosque")
+    # SIGUE SIENDO CENA PRIVADA. Es un hecho de la reserva, no de donde este sentada: si
+    # se perdiera al moverla, la fila dejaria de verse azul justo cuando el montaje esta
+    # en un sitio raro y hay MAS que coordinar, no menos.
+    c.cierto(ficha(d)["cena_privada"], "y sigue marcada como cena privada")
+
+    # Y AL COMEDOR DEL STAFF, que sale del reparto entero.
+    rest.mover_grupo(conn, HOY, quien, "CENA", rest.STAFF, solo_esta=True)
+    conn.commit()
+    d = rest.distribuir(conn, HOY)
+    c.igual(donde(d), ["comedor_staff"], "tambien se puede mandar al comedor del staff")
+    c.igual(d["cena"]["pax_staff"], pax, "contando ahi")
+    c.cierto(ficha(d)["cena_privada"], "y sin perder la marca")
+
+    # Y DE VUELTA AL BOSQUE: moverla no puede ser una puerta de una sola direccion.
+    rest.mover_grupo(conn, HOY, quien, "CENA", rest.BOSQUE, solo_esta=True)
+    conn.commit()
+    d = rest.distribuir(conn, HOY)
+    c.igual(donde(d), ["bar_el_bosque"], "y vuelve a Bar el Bosque")
+
+    # LA PANTALLA: la fila entera en azul, y los botones de mover donde antes decia
+    # «fija». Una etiqueta mas en una tabla de treinta filas no se ve, y esta es la que
+    # cambia el montaje, el menu y quien la atiende.
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("x.cena_privada ? 'background:" in pantalla, "la fila entera se pinta")
+    c.cierto("'<span style=\"font-size:11px;color:var(--muted);\">fija</span>'"
+             not in pantalla, "y ya no dice «fija» en vez de los botones")
+    c.cierto("x.fijo.includes('privada')" not in pantalla,
+             "ni queda la condicion que le quitaba los botones")
     conn.close()
 
 
@@ -1647,7 +1729,8 @@ PRUEBAS = [
     mover_una_reserva_sola_no_arrastra_a_nadie,
     destildando_la_casilla_sale_una_sola,
     a_quien_ya_separaron_a_mano_no_se_le_pisa,
-    a_quien_tiene_cena_privada_no_se_le_mueve,
+    a_quien_tiene_cena_privada_no_se_la_lleva_el_grupo,
+    la_cena_privada_se_puede_mover_y_cuenta_donde_quede,
     el_que_ya_se_fue_no_se_mueve,
     mover_dos_veces_no_duplica_filas,
     un_movimiento_manual_no_mueve_a_nadie_mas,

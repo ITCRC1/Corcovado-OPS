@@ -25,8 +25,11 @@ Reglas de la operación (definidas con el hotel):
      Por encima de 64 pax es imposible cumplirlo (Terra Kitchen topa en 30) y el
      sistema lo informa en vez de fallar en silencio.
 
-  5. La cena privada queda fija en Bar el Bosque y cuenta para sus 45 lugares: aunque
-     se sirva en la piscina, ocupa servicio.
+  5. La cena privada empieza en Bar el Bosque y cuenta para sus 45 lugares —aunque se
+     sirva en la piscina, ocupa servicio—, pero se puede mover como cualquier otra: se
+     monta también en la playa o en una terraza, y entonces el servicio sale del
+     restaurante que corresponda. Movida, cuenta en el que quede. Lo que no cambia es que
+     se vea: la pantalla pinta la fila entera (ver el campo `cena_privada`).
 
   6. El cambio manual afecta una sola fecha, pero se lleva al GRUPO entero: la regla 3
      vale también cuando mueve una persona y no el reparto. Antes no era así, y mover
@@ -902,8 +905,10 @@ def mover_grupo(conn, fecha, conf_no, comida, restaurante, solo_esta=False,
         propósito —«esta pareja cena aparte»— y volver a juntarla desharía esa decisión
         sin avisar. Se informa en vez de pisarla.
       · Quien tiene cena privada esa noche. No está en la mesa del grupo: está en la
-        piscina. Moverlo de restaurante no significa nada y le quitaría el sitio que su
-        cena privada ocupa en Bar el Bosque.
+        piscina, en la playa o en su terraza. Arrastrarlo porque el grupo se movió sería
+        mover un montaje que alguien ya coordinó, y por una razón —el equilibrio entre
+        los dos restaurantes— que no tiene nada que ver con él. Movida a propósito sí se
+        mueve: ver la regla 5 y el botón de la pantalla.
 
     Devuelve (aplicadas, excepciones). No hace commit: lo hace quien llama, una sola vez.
     """
@@ -993,7 +998,13 @@ def distribuir(conn, fecha, cache=None):
     avisos = []
 
     # ---------- CENA ----------
-    # Fijos: cena privada, restaurante forzado de la estadía y cambios manuales
+    # Fijos: cena privada, restaurante forzado de la estadía y cambios manuales.
+    #
+    # EL ORDEN ES LA REGLA: el cambio manual va ÚLTIMO y pisa a los otros dos. La cena
+    # privada propone Bar el Bosque —es donde se monta casi siempre— pero no lo impone:
+    # también se sirve en la playa, en la piscina o en una terraza, y entonces el servicio
+    # sale del restaurante que corresponda. Movida a mano, ocupa lugar ahí y no en Bosque,
+    # que es lo que el salonero necesita que diga la pantalla.
     fijos = {}
     for r in entradas + en_casa:
         cn = r["conf_no"]
@@ -1140,6 +1151,12 @@ def distribuir(conn, fecha, cache=None):
                 "grupo": r["clave_grupo"] if not r["clave_grupo"].startswith("r") else None,
                 "hora": horas.get(r["conf_no"]) if comida == "cena" else None,
                 "fijo": fijo[1] if fijo else None,
+                # QUE HAY CENA PRIVADA ES UN HECHO, NO UNA COLOCACIÓN. Va aparte de
+                # `fijo` —que dice POR QUÉ está en este restaurante— porque en cuanto
+                # alguien la mueve a mano, ese «por qué» pasa a ser «cambio manual» y la
+                # cena privada desaparecería de la pantalla justo en el momento en que
+                # más importa verla. La pantalla pinta la fila entera por este campo.
+                "cena_privada": comida == "cena" and r["conf_no"] in privadas,
                 "manual": (r["conf_no"], comida.upper()) in a_mano,
                 # Para el salonero: qué trae pagado y si ESTA comida le corresponde.
                 "regimen": r.get("regimen"),
