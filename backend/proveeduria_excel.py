@@ -232,10 +232,17 @@ def leer(ruta):
 # Lo que puede decir cada encabezado. En minúsculas y sin acentos, y basta con que lo
 # CONTENGA: la hoja de un conteo dice «CODIGO», «Código del producto» o «cod.».
 _ENCABEZADOS = {
-    "codigo": ("codigo", "cod.", "cod ", "sku", "articulo", "artículo"),
+    "codigo": ("codigo", "cod.", "cod ", "sku"),
     "cantidad": ("contado", "conteo", "cantidad", "fisico", "físico", "existencia",
                  "stock", "hay", "total"),
-    "bodega": ("bodega", "departamento", "depto", "area", "área", "almacen", "almacén"),
+    "bodega": ("bodega", "departamento", "depto", "almacen", "almacén"),
+    # LAS TRES DE ABAJO SON OPCIONALES y ponen la ficha al día — lo pidió el lodge: «que
+    # se actualice según la info subida». Si la columna no viene, la ficha no se toca:
+    # un conteo que solo trae cantidades no tiene por qué borrar el precio de nadie.
+    "descripcion": ("descripcion", "descripción", "producto", "articulo", "artículo",
+                    "detalle", "nombre"),
+    "unidad": ("unidad", "medida", "u.m"),
+    "precio": ("precio", "valor", "costo"),
 }
 
 
@@ -327,7 +334,18 @@ def leer_conteo(ruta):
                     rechazos.append({"hoja": ws.title, "fila": n, "codigo": codigo,
                                      "motivo": "no se sabe de qué bodega es"})
                     continue
-                lineas.append({"bodega": bodega, "codigo": codigo, "contado": contado})
+                fila_leida = {"bodega": bodega, "codigo": codigo, "contado": contado}
+                # Lo opcional solo viaja cuando viene escrito: una celda vacía NO quiere
+                # decir «borrale la descripción», quiere decir que esa columna no se
+                # llenó en esa fila.
+                for campo in ("descripcion", "unidad", "precio"):
+                    if campo not in cols:
+                        continue
+                    valor = _col(fila, cols[campo])
+                    if valor is None or str(valor).strip() == "":
+                        continue
+                    fila_leida[campo] = str(valor).strip()
+                lineas.append(fila_leida)
                 cuantas += 1
             hojas.append({"hoja": ws.title, "lineas": cuantas, "motivo": ""})
     finally:

@@ -1477,6 +1477,11 @@ def proveeduria_compras(estado: str = None, desde: str = None, hasta: str = None
             # la lista escrita también en el navegador, el día que se agregue un paso
             # habría que acordarse de cambiarla en dos sitios.
             "camino": list(pv.ESTADOS),
+            # CÓMO SE LLAMA CADA ESTADO, desde el servidor y por lo mismo que el camino:
+            # escrito también en el navegador, agregar o quitar un estado obligaba a
+            # acordarse de dos sitios. Y no pasó — «En Hacienda» no estaba en la pantalla,
+            # así que una orden verificada en Hacienda se enseñaba como «solicitada».
+            "etiquetas": dict(pv.ETIQUETA_DE_ESTADO),
             # 'puedo' dice si ESTE usuario puede dar ese paso. Va desde aquí para que la
             # pantalla no enseñe un botón que al tocarlo contesta que no: en esta misma
             # pantalla ya hubo un botón de recibir que estaba puesto y muerto, y lo que

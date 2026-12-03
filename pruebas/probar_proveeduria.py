@@ -2264,13 +2264,19 @@ def una_compra_externa_pasa_por_tres_manos_antes_de_ser_inventario(c):
                               [{"codigo": "ARSU", "cantidad": 10}], usuario="bodega")
     pv.marcar_pedida(conn, o["id"])
 
-    o1, _ = pv.avanzar_paso(conn, o["id"], "Facturada", factura="F-500",
-                            usuario="contabilidad")
-    c.igual(o1["estado"], "Facturada", "la factura llego y se compara con la orden")
-    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], antes,
-            "y el inventario NO se mueve")
+    # «FACTURADA» YA NO ES UN PASO. Lo quito el lodge, y con razon: la factura llega por
+    # correo dias antes o viene en la mano del transportista, asi que el paso se salteaba
+    # casi siempre y una orden podia estar verificada en Hacienda sin haber pasado por el.
+    # Un paso que se saltea no mide nada. El numero de factura NO se perdio: se escribe
+    # al dar cualquier paso.
+    try:
+        pv.avanzar_paso(conn, o["id"], "Facturada", usuario="contabilidad")
+        c.cierto(False, "«Facturada» ya no deberia ser un paso")
+    except ValueError as e:
+        c.cierto("no es un paso" in str(e), "«Facturada» ya no es un paso de la orden")
 
-    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
+    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", factura="F-500",
+                            usuario="hacienda")
     c.igual(o2["estado"], "En Hacienda", "primer filtro en el punto de entrega")
     c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], antes,
             "tampoco: lo verificado en Hacienda va en el bote, no en la bodega")
@@ -2285,8 +2291,7 @@ def una_compra_externa_pasa_por_tres_manos_antes_de_ser_inventario(c):
 
     # EL HISTORIAL, que es lo que no se puede reconstruir despues.
     pasos = [(p["paso"], p["usuario"]) for p in o3["pasos"]]
-    c.igual(pasos, [("Facturada", "contabilidad"), ("En Hacienda", "hacienda"),
-                    ("Recibido", "bodega")],
+    c.igual(pasos, [("En Hacienda", "hacienda"), ("Recibido", "bodega")],
             "queda escrito quien dio cada paso")
     c.cierto(all(p["fecha"] for p in o3["pasos"]), "y cuando")
     c.igual(o3["pasos"][0]["factura"], "F-500", "con la factura del paso que la trajo")
@@ -2326,9 +2331,9 @@ def lo_que_entra_al_inventario_es_lo_que_la_bodega_conto(c):
 
 
 def un_paso_se_puede_saltar_pero_no_se_puede_desandar(c):
-    """SE PUEDE SALTAR: la factura unas veces llega antes por correo y otras viene en la
-    mano del transportista. Obligar a marcar «Facturada» antes que «En Hacienda» seria
-    pedirle a alguien que mienta para poder seguir.
+    """SE PUEDE SALTAR: la mercaderia a veces entra directo a la bodega sin pasar por el
+    punto de entrega. Obligar a marcar «En Hacienda» antes que «Recibido» seria pedirle a
+    alguien que mienta para poder seguir.
 
     NO SE PUEDE IR PARA ATRAS: un paso dado es un hecho con fecha y con nombre, y
     deshacerlo seria borrar la prueba de que alguien lo dio."""
@@ -2337,11 +2342,11 @@ def un_paso_se_puede_saltar_pero_no_se_puede_desandar(c):
 
     o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
                               [{"codigo": "ARSU", "cantidad": 4}], usuario="bodega")
-    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
-    c.igual(o2["estado"], "En Hacienda", "se salto el paso de la factura")
+    o2, _ = pv.avanzar_paso(conn, o["id"], "Recibido", usuario="bodega")
+    c.igual(o2["estado"], "Recibido", "se salto el filtro de Hacienda")
 
-    o3, avisos = pv.avanzar_paso(conn, o["id"], "Facturada", usuario="contabilidad")
-    c.igual(o3["estado"], "En Hacienda", "y pedir un paso anterior NO la devuelve")
+    o3, avisos = pv.avanzar_paso(conn, o["id"], "En Hacienda", usuario="hacienda")
+    c.igual(o3["estado"], "Recibido", "y pedir un paso anterior NO la devuelve")
     c.cierto(avisos and "ya estaban" in avisos[0], "se dice, en vez de hacerlo callado")
     c.igual(len(o3["pasos"]), 1, "y no se apunta un paso que no se dio")
 
@@ -2405,7 +2410,7 @@ def la_pantalla_enseña_el_camino_y_quien_dio_cada_paso(c):
     d = main.proveeduria_compras(user=USUARIO)
     c.igual(d["camino"][-1], "Recibido", "el camino llega hasta la bodega")
     c.igual([p["paso"] for p in d["pasos"]],
-            ["Facturada", "En Hacienda", "Recibido"], "con los tres pasos que se dan")
+            ["En Hacienda", "Recibido"], "con los dos pasos que se dan")
     c.cierto(all(p["que_es"] for p in d["pasos"]), "y lo que significa cada uno")
 
     # Y EL CAMINO ENTERO POR DONDE ENTRA DESDE LA PANTALLA, que es lo que de verdad usa
@@ -2656,8 +2661,7 @@ def cada_filtro_pide_su_propio_permiso(c):
     import proveeduria as pv
 
     c.igual(pv.PERMISO_DE_CADA_PASO,
-            {"Facturada": "proveeduria", "En Hacienda": "pv_hacienda",
-             "Recibido": "pv_bodega"},
+            {"En Hacienda": "pv_hacienda", "Recibido": "pv_bodega"},
             "cada paso pide lo suyo")
 
     hacienda = _usuario_con(usuario="juan", proveeduria="escribir",
@@ -2710,14 +2714,14 @@ def la_pantalla_no_enseña_un_paso_que_no_se_puede_dar(c):
     hacienda = _usuario_con(proveeduria="escribir", pv_hacienda="escribir")
     d = main.proveeduria_compras(user=hacienda)
     puede = {p["paso"]: p["puedo"] for p in d["pasos"]}
-    c.igual(puede, {"Facturada": True, "En Hacienda": True, "Recibido": False},
+    c.igual(puede, {"En Hacienda": True, "Recibido": False},
             "el servidor dice que puede dar ESTE usuario")
 
     sin_nada = _usuario_con(proveeduria="escribir")
     d2 = main.proveeduria_compras(user=sin_nada)
     c.igual({p["paso"]: p["puedo"] for p in d2["pasos"]},
-            {"Facturada": True, "En Hacienda": False, "Recibido": False},
-            "y quien no tiene los filtros, solo la factura")
+            {"En Hacienda": False, "Recibido": False},
+            "y quien no tiene ninguno de los dos filtros no puede dar ningun paso")
 
     with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()
@@ -3296,7 +3300,7 @@ def la_orden_generada_por_error_se_puede_borrar(c):
     o3 = pv.crear_orden_compra(conn, prov, "F&B",
                                [{"codigo": "ARSU", "cantidad": 2, "precio": "3200"}],
                                usuario="bodega")
-    o3, _ = pv.avanzar_paso(conn, o3["id"], paso="Facturada", usuario="bodega")
+    o3, _ = pv.avanzar_paso(conn, o3["id"], paso="En Hacienda", usuario="bodega")
     paso_id = o3["paso_dado"]
     adj = pva.guardar(conn, paso_id, JPEG_DE_UN_PIXEL, "factura", "bodega")
     ruta = pva.ruta_de(pva.fila(conn, adj["id"]))
@@ -3347,6 +3351,147 @@ def _excel_de_conteo(hojas):
     wb.save(buf)
     buf.seek(0)
     return buf
+
+
+def la_cuenta_se_busca_escribiendo(c):
+    """LO PIDIO EL LODGE: «en la parte donde despliega las cuentas a elegir aplica la
+    funcion de busqueda con solo escribir las letras del nombre».
+
+    EL PLAN DE CUENTAS DEL LODGE SON RENGLONES LARGOS -- «50000 - Cost of Sale - F&B» -- y
+    en un desplegable eso es bajar con la rueda leyendo uno por uno, EN CADA LINEA de la
+    orden. Escribiendo «sale» quedan tres."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto('<datalist id="pv-l-cuentas">' in pantalla,
+             "las cuentas van en una lista que el navegador filtra al escribir")
+    c.cierto('list="pv-l-cuentas"' in pantalla, "y el campo la usa")
+    # UNA SOLA LISTA PARA TODAS LAS LINEAS: repetida por linea, una orden de cuarenta
+    # renglones metia cuarenta copias del plan de cuentas en la pantalla.
+    i = pantalla.find('<datalist id="pv-l-cuentas">')
+    j = pantalla.find("${n.lineas.map(")
+    c.cierto(0 < i < j, "la lista se escribe una vez, fuera del bucle de las lineas")
+
+    fn = pantalla[pantalla.find("function cuentaDeLineaPv("):]
+    fn = fn[:fn.find("\n}")]
+    c.cierto("includes(texto.toLowerCase())" in fn,
+             "escribir un pedazo alcanza si no hay dudas")
+    # LO QUE NO COINCIDE SE AVISA. Vaciarlo en silencio porque alguien escribio «5000» en
+    # vez de «50000 - …» dejaria la linea sin cuenta y nadie lo notaria hasta cerrar el
+    # mes.
+    c.cierto("avisar(" in fn, "y lo que no coincide se avisa, no se vacia callado")
+    c.cierto("escribí un poco más" in fn,
+             "diciendo que hace falta escribir mas cuando hay varias")
+
+
+def el_estado_de_la_orden_cambia_con_el_avance(c):
+    """LO PIDIO EL LODGE mandando una captura: una orden decia «pedida al proveedor» y no
+    cambiaba. «Necesito que ese estado vaya cambiando segun el avance».
+
+    LA PANTALLA NOMBRABA TRES ESTADOS DE LOS QUE HAY, con una escalera de «if», y todo lo
+    demas caia en «solicitada». O sea que una orden ya verificada en Hacienda se enseñaba
+    como si nadie la hubiera tocado -- lo contrario de lo que el estado tiene que decir.
+    Las etiquetas salen ahora de la misma lista que los estados, en el servidor: escritas
+    en los dos sitios, agregar o quitar un estado obliga a acordarse de dos, y no paso."""
+    conn, _, _ = _importar()
+    conn.close()
+    import main
+    import proveeduria as pv
+
+    # NINGUN ESTADO SE QUEDA SIN NOMBRE. Es lo que fallaba.
+    for estado in pv.ESTADOS:
+        c.cierto(pv.ETIQUETA_DE_ESTADO.get(estado),
+                 f"«{estado}» tiene como se llama en la pantalla")
+    c.igual(sorted(pv.ETIQUETA_DE_ESTADO), sorted(pv.ESTADOS),
+            "y no sobra ninguno: las dos listas son la misma")
+
+    d = main.proveeduria_compras(user=USUARIO)
+    c.igual(d["etiquetas"], dict(pv.ETIQUETA_DE_ESTADO),
+            "la pantalla las recibe del servidor")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    fn = pantalla[pantalla.find("function estadoCompraPv("):]
+    fn = fn[:fn.find("\n}")]
+    c.cierto("etiquetas[o.estado]" in fn, "y las usa, en vez de una escalera de «if»")
+    # LA ESCALERA ERA EL ERROR: con ella, el estado que nadie escribio se lee como el
+    # primero de todos.
+    c.cierto('"solicitada"' not in fn,
+             "sin ningun nombre de estado escrito a mano en el navegador")
+    c.cierto("Recibida a medias" in fn,
+             "salvo «a medias», que no es un estado sino una mezcla de dos")
+
+
+def el_paso_de_facturada_ya_no_existe(c):
+    """LO PIDIO EL LODGE: «en esa linea de trazabilidad hay que eliminar el paso de
+    facturada».
+
+    Y TIENE RAZON: la factura llega por correo dias antes o viene en la mano del
+    transportista, asi que el paso se salteaba casi siempre y una orden podia estar
+    verificada en Hacienda sin haber pasado por el. Un paso que se saltea no mide nada, y
+    encima hacia que el camino enseñara cuatro casillas donde solo tres son sitios de
+    verdad.
+
+    QUITARLO DEJABA UN PROBLEMA CON FECHA: una linea guardada en «Facturada» queda en un
+    estado que ya no esta en la lista, y entonces el sistema no sabe cuan avanzada esta --
+    la pantalla la pinta fuera del camino y el boton del paso siguiente no aparece."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    import init_db
+
+    c.cierto("Facturada" not in pv.ESTADOS, "no esta entre los estados")
+    c.cierto("Facturada" not in pv.PASOS, "ni entre los pasos que se dan")
+    c.cierto("Facturada" not in pv.PERMISO_DE_CADA_PASO, "ni pide ningun permiso")
+    c.igual(pv._posicion("Facturada"), -1, "y no tiene sitio en el camino")
+
+    # EL NUMERO DE FACTURA NO SE PERDIO, que es lo unico que ese paso aportaba: se sigue
+    # escribiendo al dar cualquier paso, y es por donde se busca cuando hay que reclamar.
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 3}], usuario="bodega")
+    o2, _ = pv.avanzar_paso(conn, o["id"], "En Hacienda", factura="F-77",
+                            usuario="hacienda")
+    c.igual(o2["pasos"][0]["factura"], "F-77", "la factura se sigue anotando")
+    c.igual(pv.orden(conn, o["id"])["factura"], "F-77", "y queda en la orden")
+
+    # LA MIGRACION: una linea que quedo en «Facturada» vuelve a «Pendiente de Ingreso».
+    # Hacia atras y no hacia adelante: «Facturada» queria decir que llego el papel, no que
+    # alguien hubiera visto la mercaderia, asi que moverla a «En Hacienda» seria dar por
+    # hecha una verificacion fisica que nadie hizo.
+    o3 = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                               [{"codigo": "ARSU", "cantidad": 2}], usuario="bodega")
+    conn.execute("UPDATE pv_movimiento SET estado = 'Facturada' WHERE documento_id = ?",
+                 (o3["id"],))
+    conn.commit()
+    c.igual(pv.orden(conn, o3["id"])["paso"], -1,
+            "una linea en «Facturada» queda fuera del camino: ese es el problema")
+    init_db._sacar_el_paso_de_facturada(conn)
+    d = pv.orden(conn, o3["id"])
+    c.igual(d["estado"], "Pendiente de Ingreso", "la migracion la devuelve al camino")
+    c.cierto(d["paso"] >= 0, "y vuelve a tener sitio, asi que se le puede dar el siguiente")
+    conn.close()
+
+
+def la_prueba_del_envio_por_correo_es_el_pdf_de_la_orden(c):
+    """LO PIDIO EL LODGE: «en el estado de enviada por correo, en la evidencia cargue el
+    pdf de la orden de compra y no solicite la prueba».
+
+    Y ES LO CORRECTO: ese PDF es literalmente el archivo que se le mando al proveedor.
+    Pedir que alguien suba una prueba de eso es pedirle que fotografie un documento que el
+    sistema genera -- y mientras nadie lo haga, el paso se enseña en rojo como «sin
+    prueba», que es mentira: la prueba existe y la tiene el sistema."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    i = pantalla.find("UN PASO SIN PRUEBA SE DICE")
+    c.cierto(i > 0, "la celda de la prueba existe")
+    celda = pantalla[i:pantalla.find("</tr>", i)]
+    c.cierto('p.paso === "Enviada por correo"' in celda,
+             "el envio por correo se trata aparte")
+    c.cierto("PDF de la orden" in celda, "y ofrece el PDF de la orden como su prueba")
+    c.cierto("descargarOrdenPv(" in celda, "que es el mismo que se le mando al proveedor")
+    # Y NO PIDE NADA MAS: los botones de adjuntar no salen en ese paso.
+    j = celda.find('p.paso !== "Enviada por correo"')
+    c.cierto(j > 0, "los botones de subir prueba no salen en ese paso")
+    c.cierto(celda.find("agregarPruebaPv(") > j,
+             "o sea que adjuntar queda detras de esa condicion")
 
 
 def el_conteo_fisico_se_sube_desde_un_excel(c):
@@ -3409,12 +3554,15 @@ def el_conteo_fisico_se_sube_desde_un_excel(c):
     arsu = [l for l in previa["lineas"] if l["codigo"] == "ARSU"][0]
     c.igual(arsu["hay"], arsu_antes, "dice lo que hay")
     c.igual(arsu["diferencia"], 6, "y cuanto cambiaria")
-    c.cierto(any(x["codigo"] == "NO-EXISTE" for x in previa["sin_ficha"]),
-             "el codigo que no esta en el catalogo se aparta")
-    # NO SE CREA LA FICHA SOLA: un codigo que no esta en el catalogo es casi siempre un
-    # codigo mal escrito, y darle ficha automaticamente crea un producto fantasma que a
-    # partir de ahi parece legitimo.
-    c.igual(pv._producto(conn, "NO-EXISTE"), None, "y no se le inventa una ficha")
+    # EL CODIGO QUE NO ESTA SE VA A CREAR -- lo eligio el lodge: «todo lo que traiga el
+    # archivo»-- PERO SE DICE CUAL, aparte y antes de aplicar. Un codigo que no esta en
+    # el catalogo es casi siempre un codigo mal escrito, y crearlo en silencio fabrica un
+    # producto fantasma que a partir de ahi parece legitimo. Dicho antes, quien mira lo
+    # reconoce enseguida: son tres renglones raros en una lista de mil.
+    c.cierto(any(x["codigo"] == "NO-EXISTE" for x in previa["nuevos"]),
+             "el codigo que no esta en el catalogo se enseña aparte como producto nuevo")
+    c.igual(pv._producto(conn, "NO-EXISTE"), None,
+            "y la VISTA PREVIA no lo crea: no escribe nada")
     c.igual([b["bodega"] for b in previa["bodegas"]], ["F&B"], "resume por bodega")
 
     # Y AHORA SE APLICA.
@@ -3428,6 +3576,86 @@ def el_conteo_fisico_se_sube_desde_un_excel(c):
     doc = pv.documento(conn, r["documentos"][0]["id"])
     c.igual(doc["tipo"], "AJUSTE INVENTARIO", "es un ajuste de inventario de los de siempre")
     c.cierto("Conteo" in (doc["observaciones"] or ""), "y dice que vino de un conteo")
+
+    # Y AL APLICAR SI SE CREA, con la descripcion que traia el archivo.
+    nuevo = pv._producto(conn, "NO-EXISTE")
+    c.cierto(nuevo is not None, "aplicado, el producto nuevo queda creado")
+    c.igual(nuevo["descripcion"], "Algo mal escrito",
+            "con la descripcion que traia el archivo")
+    c.igual(nuevo["departamento"], "F&B", "y en la bodega donde se conto")
+    c.cierto("NO-EXISTE" in r["creados"], "y se dice cual se creo")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["NO-EXISTE"], 5,
+            "con su existencia puesta en lo contado")
+
+    # LA FICHA SE PONE AL DIA con lo que traiga el archivo. Lo eligio el lodge.
+    buf3 = _excel_de_conteo({
+        "INV_F&B": [
+            ["Codigo", "Producto", "Unidad", "Precio", "Contado"],
+            ["ARSU", "Arroz Sushi Premium", "SACO", "4500", 7],
+        ],
+    })
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(buf3.getvalue())
+        ruta = tmp.name
+    leido3 = pvx.leer_conteo(ruta)
+    os.remove(ruta)
+    c.igual(leido3["lineas"][0].get("precio"), "4500", "lee el precio si viene")
+    previa3 = pv.revisar_conteo(conn, leido3["lineas"])
+    cambios = {x["campo"] for x in previa3["lineas"][0]["cambios"]}
+    c.igual(cambios, {"descripción", "unidad", "precio"},
+            "y dice campo por campo que cambiaria, antes de aplicar")
+    c.igual(pv._producto(conn, "ARSU")["descripcion"], "Arroz Sushi",
+            "pero la previa sigue sin tocar la ficha")
+    pv.aplicar_conteo(conn, previa3["lineas"], usuario="pruebas")
+    ficha = pv._producto(conn, "ARSU")
+    c.igual(ficha["descripcion"], "Arroz Sushi Premium", "aplicado, la ficha se actualiza")
+    c.igual(ficha["unidad"], "SACO", "la unidad tambien")
+    c.igual(ficha["valor_unitario"], 450000, "y el precio, en centimos")
+    # LO QUE EL ARCHIVO NO TRAE NO SE BORRA: una columna que no vino no quiere decir
+    # «vacialo». Sin esta regla, un conteo de solo cantidades borraria el precio de todo.
+    antes_prov = ficha["proveedor_id"]
+    buf4 = _excel_de_conteo({"INV_F&B": [["Codigo", "Contado"], ["ARSU", 9]]})
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(buf4.getvalue())
+        ruta = tmp.name
+    leido4 = pvx.leer_conteo(ruta)
+    os.remove(ruta)
+    pv.aplicar_conteo(conn, pv.revisar_conteo(conn, leido4["lineas"])["lineas"],
+                      usuario="pruebas")
+    ficha = pv._producto(conn, "ARSU")
+    c.igual(ficha["valor_unitario"], 450000, "un conteo sin columna de precio no lo borra")
+    c.igual(ficha["unidad"], "SACO", "ni la unidad")
+    c.igual(ficha["proveedor_id"], antes_prov, "ni el proveedor")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], 9,
+            "y la cantidad si se aplica")
+
+    # UNA CELDA VACIA DENTRO DE UNA COLUMNA QUE SI VIENE. Es distinto de que la columna no
+    # exista, y es el caso de verdad: el conteo trae columna de precio y alguien la lleno
+    # en veinte filas de cuarenta. Esa celda NO quiere decir «borralo» ni «el precio es
+    # None»; quiere decir que no se lleno.
+    buf5 = _excel_de_conteo({
+        "INV_F&B": [
+            ["Codigo", "Descripcion", "Precio", "Contado"],
+            ["ARSU", None, None, 11],
+        ],
+    })
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(buf5.getvalue())
+        ruta = tmp.name
+    leido5 = pvx.leer_conteo(ruta)
+    os.remove(ruta)
+    fila5 = leido5["lineas"][0]
+    c.cierto("descripcion" not in fila5,
+             "la celda vacia no viaja: ni como texto vacio ni como «None»")
+    c.cierto("precio" not in fila5, "el precio vacio tampoco")
+    previa5 = pv.revisar_conteo(conn, leido5["lineas"])
+    c.igual(previa5["lineas"][0]["cambios"], [],
+            "asi que no figura como un cambio de ficha")
+    pv.aplicar_conteo(conn, previa5["lineas"], usuario="pruebas")
+    ficha = pv._producto(conn, "ARSU")
+    c.igual(ficha["descripcion"], "Arroz Sushi Premium",
+            "y la descripcion queda como estaba, no en «None»")
+    c.igual(ficha["valor_unitario"], 450000, "ni el precio se pierde")
 
     # DOS BODEGAS EN UNA SOLA HOJA, con una columna que las diga. Es la otra forma en que
     # se escribe un conteo, y las dos existen.
@@ -3464,8 +3692,19 @@ def el_conteo_fisico_se_sube_desde_un_excel(c):
     pin = pantalla[pantalla.find("function pintarConteoPv("):
                    pantalla.find("async function aplicarConteoPv(")]
     c.cierto("nada se aplicó todavía" in pin, "la vista previa dice que no aplico nada")
-    c.cierto("no están en el catálogo" in pin,
-             "y avisa de los codigos sin ficha ANTES de aplicar")
+    # LO QUE TOCA EL CATALOGO SE ENSEÑA ANTES DE TOCARLO: son las dos cosas que no se
+    # pueden revisar despues. Un codigo mal escrito se vuelve un producto fantasma que a
+    # partir de ahi parece legitimo, y un precio viejo pisa el bueno sin hacer ruido.
+    c.cierto("Se van a CREAR" in pin,
+             "avisa de los productos que va a crear, ANTES de crearlos")
+    c.cierto("códigos mal escritos" in pin,
+             "diciendo que hay que mirar que no sean codigos mal escritos")
+    c.cierto("Se van a cambiar" in pin and "ficha(s)" in pin,
+             "y de las fichas que va a cambiar")
+    c.cierto("ca.antes" in pin and "ca.despues" in pin,
+             "campo por campo, con el valor de antes y el de despues")
+    c.cierto("l.diferencia !== 0 || (l.cambios || []).length" in fn,
+             "y se aplican tambien las que solo cambian de ficha, sin cambiar cantidad")
 
 
 def el_ajuste_tambien_sabe_quitar_y_agregar(c):
@@ -4221,6 +4460,10 @@ PRUEBAS = [
     reimportar_la_hoja_no_se_lleva_lo_creado_aqui,
     el_ajuste_tambien_sabe_quitar_y_agregar,
     el_conteo_fisico_se_sube_desde_un_excel,
+    la_cuenta_se_busca_escribiendo,
+    el_estado_de_la_orden_cambia_con_el_avance,
+    el_paso_de_facturada_ya_no_existe,
+    la_prueba_del_envio_por_correo_es_el_pdf_de_la_orden,
     la_sugerencia_que_no_se_va_a_pedir_se_descarta,
     el_catalogo_se_edita_desde_la_pantalla,
     la_factura_se_fotografia_con_la_camara,

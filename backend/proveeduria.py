@@ -112,32 +112,46 @@ TIPOS = ("ORDEN DE COMPRA", "ORDEN INTERNA", "AJUSTE INVENTARIO", "MERMA",
 # toque la fórmula del stock: todo lo que no es «Recibido» ya contaba como «en camino».
 # Una orden verificada en Hacienda es mercadería que existe y que todavía no está en la
 # bodega — que es exactamente lo que va en el bote.
-ESTADOS = ("Solicitado", "Pendiente de Ingreso", "Facturada", "En Hacienda", "Recibido")
+#
+# «FACTURADA» SE QUITÓ. Lo pidió el lodge. No era un sitio donde la mercadería estuviera:
+# la factura llega por correo días antes o viene en la mano del transportista, así que el
+# paso se saltaba casi siempre y una orden podía estar verificada en Hacienda sin haber
+# pasado por él. Un paso que se saltea no mide nada, y encima hacía que el camino
+# enseñara cuatro casillas donde solo tres son sitios de verdad. El número de factura NO
+# se perdió: se sigue escribiendo al dar cualquier paso y se guarda en el documento y en
+# el paso, que es donde se busca cuando hay que reclamar.
+ESTADOS = ("Solicitado", "Pendiente de Ingreso", "En Hacienda", "Recibido")
 ESTADO_EN_BODEGA = "Recibido"
 
 # Los pasos que alguien da desde la pantalla, en orden. «Solicitado» no está porque no es
 # un paso —es como nace la orden— y «Pendiente de Ingreso» ya tiene su propio botón.
-PASOS = ("Facturada", "En Hacienda", ESTADO_EN_BODEGA)
+PASOS = ("En Hacienda", ESTADO_EN_BODEGA)
 
 # Qué quiere decir cada paso, para que la pantalla no tenga que repetirlo.
 QUE_ES_CADA_PASO = {
-    "Facturada": "Llegó la factura del proveedor y coincide con lo que se pidió",
     "En Hacienda": "Primer filtro: se verificó en el punto de entrega",
     ESTADO_EN_BODEGA: "Visto bueno de la bodega del lodge — entra al inventario",
+}
+
+# CÓMO SE LLAMA CADA ESTADO EN LA PANTALLA. Vive aquí, al lado de la lista, porque es la
+# misma cosa dicha para quien mira: escrito en el navegador, agregar o quitar un estado
+# obligaba a acordarse de dos sitios — y no pasó: «Facturada» y «En Hacienda» no estaban
+# en la pantalla, así que una orden verificada en Hacienda se enseñaba como «solicitada».
+ETIQUETA_DE_ESTADO = {
+    "Solicitado": "solicitada",
+    "Pendiente de Ingreso": "pedida al proveedor",
+    "En Hacienda": "verificada en Hacienda",
+    ESTADO_EN_BODEGA: "recibida",
 }
 
 # QUÉ PERMISO PIDE CADA PASO. Lo pidió el lodge: «quien verifica en Hacienda no puede
 # darse el visto bueno en bodega». Con un solo permiso para todo, el doble filtro es
 # decorativo — la misma persona marca los dos pasos y nadie revisó nada.
 #
-# La factura se queda con el permiso general de Proveeduría: compararla con la orden es
-# trabajo de oficina y no uno de los dos filtros físicos.
-#
 # VIVE AQUÍ y no en main.py porque es una regla de cómo funciona una orden de compra, no
 # de cómo se sirve una petición. Y porque la pantalla también necesita saberla: un botón
 # que al tocarlo contesta que no es un botón muerto, y en esta misma pantalla ya hubo uno.
 PERMISO_DE_CADA_PASO = {
-    "Facturada": "proveeduria",
     "En Hacienda": "pv_hacienda",
     ESTADO_EN_BODEGA: "pv_bodega",
 }
@@ -468,6 +482,7 @@ def revisar_conteo(conn, lineas):
         "SELECT DISTINCT departamento FROM pv_producto WHERE departamento IS NOT NULL")}
 
     stock_por_bodega, salida, sin_ficha, bodegas_raras = {}, [], [], set()
+    nuevos = []
     for l in lineas:
         bodega = normalizar_texto(l.get("bodega")).upper()
         codigo = normalizar_codigo(l.get("codigo"))
@@ -475,26 +490,57 @@ def revisar_conteo(conn, lineas):
             stock_por_bodega[bodega] = {
                 f["codigo"]: f["stock"] for f in existencias(conn, departamento=bodega)}
         prod = _producto(conn, codigo)
-        if not prod:
-            # NO SE CREA LA FICHA SOLA, igual que al registrar un movimiento: un código
-            # que no está en el catálogo es casi siempre un código mal escrito, y darle
-            # ficha automáticamente crea un producto fantasma que después parece legítimo.
-            sin_ficha.append({"bodega": bodega, "codigo": codigo,
-                              "contado": l.get("contado")})
-            continue
-        if bodega not in bodegas_conocidas:
-            bodegas_raras.add(bodega)
-        hay = stock_por_bodega[bodega].get(codigo) or 0
         try:
             contado = float(l.get("contado"))
         except (TypeError, ValueError):
             sin_ficha.append({"bodega": bodega, "codigo": codigo,
-                              "contado": l.get("contado")})
+                              "contado": l.get("contado"),
+                              "motivo": "la cantidad no es un número"})
             continue
-        salida.append({"bodega": bodega, "codigo": codigo,
+        if bodega not in bodegas_conocidas:
+            bodegas_raras.add(bodega)
+
+        # EL PRODUCTO QUE NO ESTÁ SE CREA, porque lo pidió el lodge. Pero se dice CUÁL,
+        # aparte y antes de aplicar: un código que no está en el catálogo es casi siempre
+        # un código mal escrito, y crearlo en silencio fabrica un producto fantasma que a
+        # partir de ahí parece legítimo. Dicho antes, quien mira lo reconoce enseguida —
+        # son tres o cuatro renglones raros en una lista de mil.
+        if not prod:
+            nuevos.append({"bodega": bodega, "codigo": codigo, "contado": contado,
+                           "descripcion": normalizar_texto(l.get("descripcion"))
+                                          or f"Creado por conteo ({codigo})",
+                           "unidad": normalizar_texto(l.get("unidad")).upper() or None,
+                           "precio": l.get("precio")})
+            salida.append({"bodega": bodega, "codigo": codigo, "nuevo": True,
+                           "descripcion": normalizar_texto(l.get("descripcion"))
+                                          or f"Creado por conteo ({codigo})",
+                           "unidad": normalizar_texto(l.get("unidad")).upper() or "",
+                           "hay": 0, "contado": contado, "diferencia": contado,
+                           "cambios": []})
+            continue
+
+        # Y LO QUE CAMBIARÍA DE UNA FICHA QUE YA EXISTE, campo por campo. En una lista de
+        # mil renglones, «se actualizaron 340 fichas» no se puede revisar; «el precio del
+        # aceite pasa de 5.279 a 1.200» sí.
+        cambios = []
+        for campo, ahora, nuevo in (
+                ("descripción", prod["descripcion"],
+                 normalizar_texto(l.get("descripcion")) or None),
+                ("unidad", prod["unidad"],
+                 normalizar_texto(l.get("unidad")).upper() or None),
+                ("precio", prod["valor_unitario"], centimos(l.get("precio")))):
+            if nuevo is not None and nuevo != ahora:
+                cambios.append({"campo": campo, "antes": ahora, "despues": nuevo})
+
+        hay = stock_por_bodega[bodega].get(codigo) or 0
+        salida.append({"bodega": bodega, "codigo": codigo, "nuevo": False,
                        "descripcion": prod["descripcion"], "unidad": prod["unidad"],
                        "hay": hay, "contado": contado,
-                       "diferencia": round(contado - hay, 3)})
+                       "diferencia": round(contado - hay, 3),
+                       "cambios": cambios,
+                       "descripcion_nueva": normalizar_texto(l.get("descripcion")) or None,
+                       "unidad_nueva": normalizar_texto(l.get("unidad")).upper() or None,
+                       "precio_nuevo": l.get("precio")})
 
     por_bodega = {}
     for x in salida:
@@ -508,7 +554,10 @@ def revisar_conteo(conn, lineas):
             d["bajan"] += 1
         else:
             d["iguales"] += 1
-    return {"lineas": salida, "sin_ficha": sin_ficha,
+    return {"lineas": salida, "sin_ficha": sin_ficha, "nuevos": nuevos,
+            # Las fichas que cambiarían, aparte: son lo que hay que mirar con más cuidado
+            # porque un precio viejo en el archivo pisa el bueno sin ruido.
+            "fichas_que_cambian": [x for x in salida if x.get("cambios")],
             "bodegas": sorted(por_bodega.values(), key=lambda x: x["bodega"])}
 
 
@@ -523,6 +572,46 @@ def aplicar_conteo(conn, lineas, fecha=None, observaciones="", usuario=None):
     LO QUE NO CAMBIA NO SE ANOTA, que es lo que hace esto legible: de 1.400 productos
     contados, los que coinciden con el sistema no son noticia. `registrar` ya lo hace.
     """
+    # PRIMERO EL CATÁLOGO Y DESPUÉS LAS CANTIDADES, en ese orden y no al revés: un ajuste
+    # contra un código sin ficha se rechaza, así que crear después no serviría de nada.
+    creados, actualizados = [], []
+    for l in lineas:
+        codigo = normalizar_codigo(l.get("codigo"))
+        bodega = normalizar_texto(l.get("bodega")).upper()
+        if not codigo:
+            continue
+        ficha = _producto(conn, codigo)
+        trae = {k: l.get(k) for k in ("descripcion", "unidad", "precio")
+                if l.get(k) not in (None, "")}
+        # Lo que la pantalla ya calculó viaja con otro nombre, para no confundirlo con lo
+        # que tiene hoy la ficha.
+        for de, a in (("descripcion_nueva", "descripcion"), ("unidad_nueva", "unidad"),
+                      ("precio_nuevo", "precio")):
+            if l.get(de) not in (None, ""):
+                trae[a] = l[de]
+        if not ficha:
+            guardar_producto(conn, {
+                "codigo": codigo,
+                "descripcion": trae.get("descripcion")
+                               or l.get("descripcion") or f"Creado por conteo ({codigo})",
+                "unidad": trae.get("unidad"), "departamento": bodega,
+                "precio": trae.get("precio")})
+            creados.append(codigo)
+        elif trae:
+            # SOLO LOS CAMPOS QUE EL ARCHIVO TRAE. Lo demás se copia de la ficha: pasar
+            # None borraría la unidad o el proveedor de un producto porque esa columna no
+            # venía en el conteo.
+            guardar_producto(conn, {
+                "codigo_anterior": codigo, "codigo": codigo,
+                "descripcion": trae.get("descripcion") or ficha["descripcion"],
+                "unidad": trae.get("unidad") or ficha["unidad"],
+                "departamento": ficha["departamento"], "area": ficha["area"],
+                "precio": (trae["precio"] if "precio" in trae
+                           else (ficha["valor_unitario"] / 100
+                                 if ficha["valor_unitario"] is not None else None)),
+                "proveedor_id": ficha["proveedor_id"]})
+            actualizados.append(codigo)
+
     por_bodega = {}
     for l in lineas:
         bodega = normalizar_texto(l.get("bodega")).upper()
@@ -550,7 +639,10 @@ def aplicar_conteo(conn, lineas, fecha=None, observaciones="", usuario=None):
             documentos.append({"bodega": bodega, "numero": doc["numero"],
                                "id": doc["id"], "lineas": len(doc.get("lineas") or [])})
     return {"documentos": documentos, "avisos": avisos, "fallos": fallos,
-            "bodegas": len(por_bodega)}
+            "bodegas": len(por_bodega),
+            # Cuántas fichas tocó, que es lo que después hay que poder explicar si algo
+            # del catálogo amaneció distinto.
+            "creados": creados, "actualizados": actualizados}
 
 
 def proveedores(conn, incluir_inactivos=False):

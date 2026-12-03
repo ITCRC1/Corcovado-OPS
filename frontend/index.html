@@ -7400,9 +7400,12 @@ function pintarConteoPv(nombre) {
           <p class="stat-value">${cambian.length}</p>
           <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">
             ${suben.length} suben · ${bajan.length} bajan</p></div>
-        <div class="stat"><p class="stat-label">Sin ficha</p>
-          <p class="stat-value">${(d.sin_ficha || []).length}</p>
-          <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">no se aplican</p></div>
+        <div class="stat"><p class="stat-label">Productos nuevos</p>
+          <p class="stat-value">${(d.nuevos || []).length}</p>
+          <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">se van a crear</p></div>
+        <div class="stat"><p class="stat-label">Fichas que cambian</p>
+          <p class="stat-value">${(d.fichas_que_cambian || []).length}</p>
+          <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">precio, unidad…</p></div>
         <div class="stat"><p class="stat-label">No se entendieron</p>
           <p class="stat-value">${(d.rechazos || []).length}</p></div>
       </div>
@@ -7417,17 +7420,49 @@ function pintarConteoPv(nombre) {
         </tr>`).join("")}
       </table>` : ""}
 
-      <!-- LO QUE NO SE VA A APLICAR, ANTES DE APLICAR. Un código sin ficha no se crea
-           solo: es casi siempre un código mal escrito, y darle ficha automáticamente
-           crearía un producto fantasma que a partir de ahí parece legítimo. -->
-      ${(d.sin_ficha || []).length ? `
+      <!-- LO QUE VA A TOCAR EL CATÁLOGO, ANTES DE TOCARLO. Son las dos cosas que no se
+           pueden revisar después: un código mal escrito se vuelve un producto fantasma
+           que a partir de ahí parece legítimo, y un precio viejo en el archivo pisa el
+           bueno sin hacer ruido. Enseñados antes, se reconocen de un vistazo: son unos
+           pocos renglones raros en una lista de mil. -->
+      ${(d.nuevos || []).length ? `
         <div style="background:var(--warn-bg);color:var(--warn-text);border-radius:8px;
              padding:9px 11px;margin-top:12px;font-size:12px;">
-          <strong>${d.sin_ficha.length} código(s) no están en el catálogo</strong> y no se
-          van a aplicar: ${escaparHTML(d.sin_ficha.slice(0, 8).map(x => x.codigo).join(", "))}${
-            d.sin_ficha.length > 8 ? ` y ${d.sin_ficha.length - 8} más` : ""}.
-          <br>Si son productos de verdad, creálos con «Nuevo producto» y volvé a subir el
-          archivo. Si están mal escritos, corregilos en el Excel.
+          <strong>Se van a CREAR ${d.nuevos.length} producto(s)</strong> que no están en
+          el catálogo. Mirá que no sean códigos mal escritos:
+          <div style="max-height:110px;overflow:auto;margin-top:5px;">
+            ${d.nuevos.slice(0, 40).map(x => `<div style="font-size:11.5px;">
+              <span style="font-family:monospace;">${escaparHTML(x.codigo)}</span>
+              — ${escaparHTML(x.descripcion)} · ${escaparHTML(x.bodega)}</div>`).join("")}
+            ${d.nuevos.length > 40 ? `<div style="font-size:11.5px;">… y ${d.nuevos.length - 40} más</div>` : ""}
+          </div>
+        </div>` : ""}
+
+      ${(d.fichas_que_cambian || []).length ? `
+        <div style="background:var(--warn-bg);color:var(--warn-text);border-radius:8px;
+             padding:9px 11px;margin-top:10px;font-size:12px;">
+          <strong>Se van a cambiar ${d.fichas_que_cambian.length} ficha(s)</strong> con lo
+          que trae el archivo:
+          <div style="max-height:130px;overflow:auto;margin-top:5px;">
+            ${d.fichas_que_cambian.slice(0, 40).map(x => `<div style="font-size:11.5px;">
+              ${escaparHTML(x.descripcion)}
+              <span style="font-family:monospace;">${escaparHTML(x.codigo)}</span>:
+              ${x.cambios.map(ca => `${escaparHTML(ca.campo)}
+                 ${ca.antes === null || ca.antes === "" ? "(vacío)" : escaparHTML(String(
+                   ca.campo === "precio" ? pvColones(ca.antes) : ca.antes))}
+                 → <strong>${escaparHTML(String(
+                   ca.campo === "precio" ? pvColones(ca.despues) : ca.despues))}</strong>`
+                ).join(" · ")}</div>`).join("")}
+            ${d.fichas_que_cambian.length > 40 ? `<div style="font-size:11.5px;">… y ${d.fichas_que_cambian.length - 40} más</div>` : ""}
+          </div>
+        </div>` : ""}
+
+      ${(d.sin_ficha || []).length ? `
+        <div style="background:var(--warn-bg);color:var(--warn-text);border-radius:8px;
+             padding:9px 11px;margin-top:10px;font-size:12px;">
+          <strong>${d.sin_ficha.length} fila(s) no se pudieron leer</strong> y no se van a
+          aplicar: ${escaparHTML(d.sin_ficha.slice(0, 8).map(
+            x => `${x.codigo} (${x.motivo || "no se entendió"})`).join(", "))}.
         </div>` : ""}
 
       ${cambian.length ? `
@@ -7469,12 +7504,25 @@ async function aplicarConteoPv() {
   const d = window._pvConteo || {};
   // SOLO LO QUE CAMBIA Y SOLO LO QUE TIENE FICHA: es exactamente lo que se acaba de
   // enseñar. Mandar lo demás sería aplicar algo que nadie miró.
-  const lineas = (d.lineas || []).filter(l => l.diferencia !== 0)
-    .map(l => ({ bodega: l.bodega, codigo: l.codigo, contado: l.contado }));
+  // Van también las que NO cambian de cantidad pero sí de ficha: el precio del aceite
+  // puede estar mal sin que falte ni sobre una lata.
+  const lineas = (d.lineas || [])
+    .filter(l => l.diferencia !== 0 || (l.cambios || []).length || l.nuevo)
+    .map(l => ({ bodega: l.bodega, codigo: l.codigo, contado: l.contado,
+                 descripcion_nueva: l.descripcion_nueva, unidad_nueva: l.unidad_nueva,
+                 precio_nuevo: l.precio_nuevo,
+                 descripcion: l.nuevo ? l.descripcion : undefined,
+                 unidad: l.nuevo ? l.unidad : undefined }));
   if (!lineas.length) { avisar("No hay nada que aplicar", true); return; }
+  const extra = [
+    (d.nuevos || []).length ? `CREAR ${d.nuevos.length} producto(s) nuevos` : "",
+    (d.fichas_que_cambian || []).length
+      ? `cambiar ${d.fichas_que_cambian.length} ficha(s) (precio, unidad…)` : "",
+  ].filter(Boolean).join(" y ");
   if (!confirm(`Se van a ajustar ${lineas.length} producto(s) en `
-               + `${(d.bodegas || []).length} bodega(s).\n\n`
-               + "Queda un ajuste de inventario por bodega, con la diferencia de cada "
+               + `${(d.bodegas || []).length} bodega(s).`
+               + (extra ? `\n\nAdemás se va a ${extra}.` : "")
+               + "\n\nQueda un ajuste de inventario por bodega, con la diferencia de cada "
                + "línea. ¿Aplicar?")) return;
   avisar("Aplicando el conteo…");
   const res = await fetchAuth(`${API}/api/proveeduria/conteo/aplicar`, {
@@ -7490,7 +7538,9 @@ async function aplicarConteoPv() {
   }
   const r = await res.json();
   document.getElementById("modal-pv-conteo")?.remove();
-  avisar(`${(r.documentos || []).length} ajuste(s) registrados`);
+  avisar(`${(r.documentos || []).length} ajuste(s) registrados`
+         + ((r.creados || []).length ? ` · ${r.creados.length} producto(s) creados` : "")
+         + ((r.actualizados || []).length ? ` · ${r.actualizados.length} ficha(s) al día` : ""));
   // LO QUE FALLÓ Y LO QUE DEJÓ UNA BODEGA EN NEGATIVO SE DICE, no se calla: son las dos
   // cosas que después aparecen como un inventario que nadie entiende.
   const problemas = [...(r.fallos || []).map(f => `${f.bodega}: ${f.motivo}`),
@@ -8590,14 +8640,33 @@ function rangoPropioPv(vista, que) {
   verComprasPv({ vista });
 }
 
+// EL ESTADO DE LA ORDEN, SACADO DE LA LISTA DEL SERVIDOR y no de una escalera de «if».
+//
+// Así estaba antes y por eso no servía: la escalera nombraba tres estados de los cuatro
+// que existen, y todo lo demás caía en «solicitada». O sea que una orden ya verificada en
+// Hacienda se enseñaba como si nadie la hubiera tocado — que es justo lo contrario de lo
+// que pidió el lodge: «que ese estado vaya cambiando según el avance».
+//
+// El color avanza con el paso, para que el avance se vea sin leer: gris lo que no salió,
+// azul lo que está en manos del proveedor, ámbar lo que ya se verificó pero todavía no
+// está en la bodega, verde lo que entró.
+const COLOR_ESTADO_PV = {
+  "Solicitado": "",
+  "Pendiente de Ingreso": "badge-tour",
+  "En Hacienda": "amber",
+  "Recibido": "badge-ok",
+};
+
 function estadoCompraPv(o) {
-  if (o.estado === "Recibido") return '<span class="badge badge-ok">recibida</span>';
   if (o.estado === "Recibida a medias")
     return `<span class="badge" style="background:#E5A93B;color:#3A2B08;">a medias ·
             ${o.recibidas}/${o.lineas_total}</span>`;
-  if (o.estado === "Pendiente de Ingreso")
-    return '<span class="badge badge-tour">pedida al proveedor</span>';
-  return '<span class="badge">solicitada</span>';
+  const etiquetas = (window._pvCompras || {}).etiquetas || {};
+  const texto = etiquetas[o.estado] || o.estado || "—";
+  const clase = COLOR_ESTADO_PV[o.estado];
+  if (clase === "amber")
+    return `<span class="badge" style="background:#E5A93B;color:#3A2B08;">${escaparHTML(texto)}</span>`;
+  return `<span class="badge${clase ? " " + clase : ""}">${escaparHTML(texto)}</span>`;
 }
 
 function pintarComprasPv() {
@@ -8981,9 +9050,18 @@ async function abrirOrdenPv(id) {
               <td style="font-size:11.5px;">${escaparHTML(p.factura || "—")}</td>
               <td style="font-size:11.5px;">${escaparHTML(p.observaciones || "")}</td>
               <!-- UN PASO SIN PRUEBA SE DICE, no se deja en blanco: en blanco se lee
-                   como «no hace falta» y lo que quiere decir es que falta. -->
+                   como «no hace falta» y lo que quiere decir es que falta.
+                   SALVO EL ENVÍO POR CORREO, que ya tiene su prueba y es el PDF de la
+                   orden: es literalmente el archivo que se le mandó al proveedor. Pedir
+                   que alguien suba una foto de eso sería pedirle que fotografíe un
+                   documento que el sistema genera. -->
               <td style="font-size:11.5px;white-space:nowrap;">${
-                (p.adjuntos || []).length
+                p.paso === "Enviada por correo"
+                  ? `<button class="btn" style="padding:1px 7px;font-size:11px;"
+                      title="El PDF que se le mandó al proveedor"
+                      onclick="descargarOrdenPv(${o.id}, '${escaparAtributo(o.numero)}')"
+                      >PDF de la orden</button>`
+                : (p.adjuntos || []).length
                   ? p.adjuntos.map(a => `<button class="btn"
                       style="padding:1px 7px;font-size:11px;margin:1px 0;"
                       onclick="verPruebaPv(${a.id})"
@@ -8991,7 +9069,8 @@ async function abrirOrdenPv(id) {
                         escaparAtributo(a.subido_por || "—")}">${
                       a.tipo === "application/pdf" ? "PDF" : "foto"}</button>`).join(" ")
                   : `<span style="color:var(--warn-text);">sin prueba</span>`}
-                ${puede ? `<button class="btn" style="padding:1px 7px;font-size:11px;"
+                ${puede && p.paso !== "Enviada por correo" ? `<button class="btn"
+                   style="padding:1px 7px;font-size:11px;"
                    onclick="agregarPruebaPv(${o.id}, ${p.id}, true)"
                    title="Tomarle una foto a la factura ahora">📷</button>
                  <button class="btn" style="padding:1px 7px;font-size:11px;"
@@ -9455,6 +9534,10 @@ function pintarNuevaCompraPv() {
   if (!caja) return;
   caja.innerHTML = !n.lineas.length ? `
     <p class="empty" style="padding:12px 0;">Buscá productos arriba y agregalos.</p>` : `
+    <!-- UNA SOLA LISTA PARA TODAS LAS LÍNEAS. Repetida por línea, una orden de cuarenta
+         renglones metía cuarenta copias del plan de cuentas en la pantalla. -->
+    <datalist id="pv-l-cuentas">${(d.cuentas || []).map(
+      ct => `<option value="${escaparAtributo(ct.codigo)}">`).join("")}</datalist>
     <table style="margin-top:10px;">
       <tr><th>Producto</th><th>Hay</th><th>Cantidad</th><th>Precio unit.</th>
         <th>Cuenta</th><th></th></tr>
@@ -9468,18 +9551,50 @@ function pintarNuevaCompraPv() {
         <td><input inputmode="decimal" value="${escaparAtributo(l.precio)}"
               onchange="campoLineaCompraPv('${escaparAtributo(l.codigo)}','precio',this.value)"
               style="width:88px;text-align:right;font-size:13px;padding:3px 6px;"></td>
-        <td><select onchange="campoLineaCompraPv('${escaparAtributo(l.codigo)}','cuenta_id',this.value)"
-              style="font-size:11.5px;padding:2px 4px;max-width:150px;">
-            <option value="">—</option>
-            ${(d.cuentas || []).map(ct => `<option value="${ct.id}"
-              ${String(l.cuenta_id) === String(ct.id) ? "selected" : ""}>${escaparHTML(ct.codigo)}</option>`).join("")}
-          </select></td>
+        <!-- LA CUENTA SE ESCRIBE, NO SE BUSCA EN UNA LISTA. Lo pidió el lodge: «aplicá
+             la función de búsqueda con solo escribir las letras del nombre». El plan de
+             cuentas del lodge tiene decenas de renglones largos («50000 - Cost of Sale -
+             F&B»), y en un desplegable eso es bajar con la rueda leyendo uno por uno, en
+             cada línea de la orden. Escribiendo «sale» quedan tres. -->
+        <td><input list="pv-l-cuentas" value="${escaparAtributo(
+              (d.cuentas || []).find(ct => String(ct.id) === String(l.cuenta_id))?.codigo || "")}"
+              placeholder="escribí para buscar"
+              onchange="cuentaDeLineaPv('${escaparAtributo(l.codigo)}', this)"
+              style="font-size:11.5px;padding:2px 4px;max-width:170px;"></td>
         <td><button class="btn" style="padding:2px 8px;font-size:11px;"
               onclick="quitarLineaCompraPv('${escaparAtributo(l.codigo)}')">Quitar</button></td>
       </tr>`).join("")}
     </table>
     <p id="pv-nc-total" style="text-align:right;font-weight:600;margin:8px 0 0;"></p>`;
   pintarTotalCompraPv();
+}
+
+// La cuenta escrita a mano, de vuelta a su id.
+//
+// SE ACEPTA LO QUE COINCIDE Y SE AVISA DE LO QUE NO. Vaciar el campo en silencio porque
+// alguien escribió «5000» en vez de «50000 - …» haría que la línea saliera sin cuenta y
+// nadie lo notaría hasta cerrar el mes. Vacío sí quiere decir «sin cuenta», que es
+// legítimo: no todas las líneas llevan una.
+function cuentaDeLineaPv(codigo, campo) {
+  const texto = (campo.value || "").trim();
+  const cuentas = (window._pvCompras || {}).cuentas || [];
+  if (!texto) { campoLineaCompraPv(codigo, "cuenta_id", ""); return; }
+  const exacta = cuentas.find(ct => ct.codigo === texto);
+  // Si escribió un pedazo y hay UNA sola que lo contiene, es esa: es lo que haría
+  // cualquiera al escribir «sale» esperando «50000 - Cost of Sale - F&B».
+  const parciales = cuentas.filter(
+    ct => ct.codigo.toLowerCase().includes(texto.toLowerCase()));
+  const elegida = exacta || (parciales.length === 1 ? parciales[0] : null);
+  if (!elegida) {
+    avisar(parciales.length
+      ? `«${texto}» coincide con ${parciales.length} cuentas: escribí un poco más`
+      : `No hay ninguna cuenta con «${texto}»`, true);
+    campo.value = "";
+    campoLineaCompraPv(codigo, "cuenta_id", "");
+    return;
+  }
+  campo.value = elegida.codigo;
+  campoLineaCompraPv(codigo, "cuenta_id", elegida.id);
 }
 
 function quitarLineaCompraPv(codigo) {

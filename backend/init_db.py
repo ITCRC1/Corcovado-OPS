@@ -493,6 +493,7 @@ def _migrar(conn):
     # quedarse con Proveeduría, para que el día del cambio nadie se quede sin poder
     # recibir. Ver la función.
     _sin_tumbar_el_arranque(conn, _los_dos_filtros_a_quien_ya_recibia)
+    _sin_tumbar_el_arranque(conn, _sacar_el_paso_de_facturada)
     _sembrar_perfiles(conn)
     # Después de sembrar los perfiles: estos dos CORRIGEN el de «Guías», que ya existe
     # en la base y que la siembra no toca. En este orden: primero se completa lo que le
@@ -512,6 +513,38 @@ def _migrar(conn):
     # Al final, con las tablas ya creadas y los duplicados ya limpios.
     _crear_indices(conn)
     return agregadas
+
+
+def _sacar_el_paso_de_facturada(conn):
+    """Devuelve a «Pendiente de Ingreso» las líneas que quedaron en «Facturada».
+
+    EL PASO SE QUITÓ porque lo pidió el lodge, y con razón: la factura llega por correo
+    días antes o viene en la mano del transportista, así que el paso se salteaba casi
+    siempre y una orden podía estar verificada en Hacienda sin haber pasado por él. Un
+    paso que se saltea no mide nada.
+
+    Quitarlo deja un problema con fecha: una línea guardada en «Facturada» queda en un
+    estado que ya no está en la lista, y entonces el sistema no sabe cuán avanzada está —
+    la pantalla la pinta fuera del camino y el botón del paso siguiente no aparece.
+
+    SE VUELVE ATRÁS Y NO ADELANTE. «Facturada» quería decir que llegó el papel, no que
+    alguien hubiera visto la mercadería; moverla a «En Hacienda» sería dar por hecha una
+    verificación física que nadie hizo. Hacia atrás no se pierde nada real: el número de
+    factura sigue guardado en el documento y en su paso.
+    """
+    if "pv_movimiento" not in {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}:
+        return 0
+    cur = conn.execute(
+        "UPDATE pv_movimiento SET estado = 'Pendiente de Ingreso' "
+        "WHERE estado = 'Facturada'")
+    # El paso en sí se queda en el historial: es cierto que alguien lo marcó ese día, y
+    # borrarlo sería reescribir lo que pasó. Solo deja de poder darse de nuevo.
+    if cur.rowcount:
+        print(f"[proveeduría] {cur.rowcount} línea(s) volvieron de «Facturada» a "
+              "«Pendiente de Ingreso»: ese paso ya no existe.")
+    conn.commit()
+    return cur.rowcount or 0
 
 
 def _sembrar_areas_de_amenidades(conn):
