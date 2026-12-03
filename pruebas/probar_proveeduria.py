@@ -3329,6 +3329,409 @@ def la_orden_generada_por_error_se_puede_borrar(c):
     conn.close()
 
 
+def _excel_de_conteo(hojas):
+    """Un .xlsx de conteo fisico como el que haria alguien en bodega.
+
+    `hojas` es {nombre_pestaña: [fila, ...]} y la primera fila es el encabezado. Se
+    construye aqui en vez de guardar un archivo de ejemplo: asi la prueba dice en su
+    propio texto que forma tiene que aceptar el lector.
+    """
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.remove(wb.active)
+    for nombre, filas in hojas.items():
+        ws = wb.create_sheet(title=nombre)
+        for fila in filas:
+            ws.append(fila)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def el_conteo_fisico_se_sube_desde_un_excel(c):
+    """LO PIDIO EL LODGE: «que se pueda cargar o importar el inventario real mediante un
+    excel para actualizar las existencias y llevar el inventario al dia».
+
+    NO ES LA IMPORTACION DE LA HOJA. Aquella reemplaza el catalogo y el historial; esta no
+    toca ni una ficha: entra como un AJUSTE INVENTARIO por bodega, con su documento, su
+    fecha y su diferencia por linea. O sea que despues se puede ver quien puso el
+    inventario en ese numero y contra que.
+
+    Y SE LEE EL ARCHIVO COMO VENGA. Un conteo se hace en papel y se pasa a Excel a las
+    once de la noche: pedirle a quien lo hizo que ademas acomode las columnas en un orden
+    exacto es conseguir que el archivo no se suba nunca."""
+    import tempfile
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    import proveeduria_excel as pvx
+
+    def hay(cod, depto="F&B"):
+        return _stock(pv.existencias(conn, departamento=depto)).get(cod)
+
+    arsu_antes = hay("ARSU")
+
+    # UNA PESTAÑA POR BODEGA, con la bodega en el NOMBRE de la pestaña y el prefijo
+    # «INV_» que usa la hoja del lodge. Y los encabezados escritos como los escribiria
+    # una persona, no como los querria el programa.
+    buf = _excel_de_conteo({
+        "INV_F&B": [
+            ["Código", "Descripción", "Cantidad contada"],
+            ["ARSU", "Arroz Sushi", arsu_antes + 6],
+            ["108194", "Aceite Canola", 3],
+            ["NO-EXISTE", "Algo mal escrito", 5],
+            [None, "subtotal", 99],                      # fila de total: se ignora
+            ["ARSU-X", "Sin cantidad", None],
+        ],
+    })
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(buf.getvalue())
+        ruta = tmp.name
+    leido = pvx.leer_conteo(ruta)
+    os.remove(ruta)
+
+    codigos = {l["codigo"] for l in leido["lineas"]}
+    c.cierto("ARSU" in codigos, "lee las lineas del conteo")
+    c.cierto(all(l["bodega"] == "F&B" for l in leido["lineas"]),
+             "y saca la bodega del nombre de la pestaña, quitandole el «INV_»")
+    c.cierto("ARSU-X" not in codigos, "la fila sin cantidad no entra")
+    c.cierto(any(r["codigo"] == "ARSU-X" and "sin cantidad" in r["motivo"]
+                 for r in leido["rechazos"]),
+             "pero vuelve en los rechazos, con su motivo: no se pierde en silencio")
+    c.igual(len([l for l in leido["lineas"] if l["codigo"] == ""]), 0,
+            "la fila de subtotal no se cuela")
+
+    # LA VISTA PREVIA NO ESCRIBE NADA. Un archivo que reescribe el inventario entero no se
+    # aplica a ciegas: un conteo se pasa a Excel de noche, y la columna equivocada o el
+    # archivo del mes pasado dejan la bodega en cualquier cosa.
+    previa = pv.revisar_conteo(conn, leido["lineas"])
+    c.igual(hay("ARSU"), arsu_antes, "revisar NO toca el inventario")
+    arsu = [l for l in previa["lineas"] if l["codigo"] == "ARSU"][0]
+    c.igual(arsu["hay"], arsu_antes, "dice lo que hay")
+    c.igual(arsu["diferencia"], 6, "y cuanto cambiaria")
+    c.cierto(any(x["codigo"] == "NO-EXISTE" for x in previa["sin_ficha"]),
+             "el codigo que no esta en el catalogo se aparta")
+    # NO SE CREA LA FICHA SOLA: un codigo que no esta en el catalogo es casi siempre un
+    # codigo mal escrito, y darle ficha automaticamente crea un producto fantasma que a
+    # partir de ahi parece legitimo.
+    c.igual(pv._producto(conn, "NO-EXISTE"), None, "y no se le inventa una ficha")
+    c.igual([b["bodega"] for b in previa["bodegas"]], ["F&B"], "resume por bodega")
+
+    # Y AHORA SE APLICA.
+    r = pv.aplicar_conteo(conn, [l for l in previa["lineas"] if l["diferencia"]],
+                          usuario="pruebas")
+    c.igual(hay("ARSU"), arsu_antes + 6, "aplicado, el stock queda en lo contado")
+    c.igual(len(r["documentos"]), 1, "con un ajuste por bodega")
+    c.igual(r["documentos"][0]["bodega"], "F&B", "el de esa bodega")
+    # QUEDA COMO UN AJUSTE NORMAL, que es lo que permite revisarlo despues: quien lo hizo,
+    # cuando, y contra que.
+    doc = pv.documento(conn, r["documentos"][0]["id"])
+    c.igual(doc["tipo"], "AJUSTE INVENTARIO", "es un ajuste de inventario de los de siempre")
+    c.cierto("Conteo" in (doc["observaciones"] or ""), "y dice que vino de un conteo")
+
+    # DOS BODEGAS EN UNA SOLA HOJA, con una columna que las diga. Es la otra forma en que
+    # se escribe un conteo, y las dos existen.
+    buf = _excel_de_conteo({
+        "Conteo": [
+            ["BODEGA", "COD.", "Existencia física"],
+            ["F&B", "ARSU", 1],
+            ["BAR EL BOSQUE", "ARSU", 2],
+        ],
+    })
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(buf.getvalue())
+        ruta = tmp.name
+    leido2 = pvx.leer_conteo(ruta)
+    os.remove(ruta)
+    c.igual(sorted({l["bodega"] for l in leido2["lineas"]}),
+            ["BAR EL BOSQUE", "F&B"], "la columna de bodega manda sobre el nombre de la hoja")
+    r2 = pv.aplicar_conteo(conn, leido2["lineas"], usuario="pruebas")
+    c.igual(len(r2["documentos"]), 2, "y sale un ajuste por cada bodega, no uno con todo")
+    c.igual(hay("ARSU"), 1, "cada bodega queda con lo suyo")
+    c.igual(hay("ARSU", "BAR EL BOSQUE"), 2, "y la otra con lo suyo")
+    conn.close()
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("Subir conteo físico" in pantalla, "la pantalla deja subirlo")
+    c.cierto("function leerConteoPv(" in pantalla and "function aplicarConteoPv(" in pantalla,
+             "en dos pasos: leer y aplicar")
+    fn = pantalla[pantalla.find("async function aplicarConteoPv("):]
+    fn = fn[:fn.find("\n}")]
+    c.cierto("if (!confirm(" in fn, "aplicar pregunta antes")
+    c.cierto("l.diferencia !== 0" in fn,
+             "y manda solo lo que cambia, que es lo que se acaba de enseñar")
+    pin = pantalla[pantalla.find("function pintarConteoPv("):
+                   pantalla.find("async function aplicarConteoPv(")]
+    c.cierto("nada se aplicó todavía" in pin, "la vista previa dice que no aplico nada")
+    c.cierto("no están en el catálogo" in pin,
+             "y avisa de los codigos sin ficha ANTES de aplicar")
+
+
+def el_ajuste_tambien_sabe_quitar_y_agregar(c):
+    """LO PIDIO EL LODGE, DOS VECES: «no aparece la opcion de restar o disminuir en caso
+    de ser necesario».
+
+    LA PRIMERA VEZ CONTESTE QUE YA SE PODIA, y estaba equivocado. Es cierto que contar
+    menos de lo que hay baja el stock, pero eso solo sirve si se sabe cuanto queda
+    DESPUES: un producto que esta en CERO no se puede bajar, porque no existe un contado
+    menor que cero. Y la pantalla, con un boton «Quitar» al lado que solo sacaba el
+    renglon de la lista, lo empeoraba.
+
+    Son tres situaciones distintas de bodega: contar el estante («quedan doce»), y
+    corregir sin recontar («se rompieron tres»). La cuenta la hace el SERVIDOR en un solo
+    sitio: con la resta escrita tambien en el navegador, el dia que una cambie habria dos
+    respuestas para «cuanto hay»."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    def hay(cod="ARSU"):
+        return _stock(pv.existencias(conn, departamento="F&B"))[cod]
+
+    # CONTADO: lo de siempre, y sigue valiendo.
+    pv.registrar(conn, "AJUSTE INVENTARIO", "F&B",
+                 [{"codigo": "ARSU", "contado": 20}], usuario="pruebas")
+    c.igual(hay(), 20, "«quedan 20» deja 20")
+
+    # QUITAR: lo que faltaba.
+    pv.registrar(conn, "AJUSTE INVENTARIO", "F&B",
+                 [{"codigo": "ARSU", "quitar": 3}], usuario="pruebas")
+    c.igual(hay(), 17, "«quitar 3» saca 3, sin tener que saber cuanto queda")
+
+    # AGREGAR: lo mismo al reves.
+    pv.registrar(conn, "AJUSTE INVENTARIO", "F&B",
+                 [{"codigo": "ARSU", "agregar": 5}], usuario="pruebas")
+    c.igual(hay(), 22, "«agregar 5» suma 5")
+
+    # Y SE GUARDA COMO UN MOVIMIENTO NORMAL, con su signo: el inventario es una resta, no
+    # un numero guardado, asi que lo que importa es que la linea quede bien escrita.
+    doc, _ = pv.registrar(conn, "AJUSTE INVENTARIO", "F&B",
+                          [{"codigo": "ARSU", "quitar": 2}], usuario="pruebas")
+    fila = conn.execute("SELECT signo, cantidad FROM pv_movimiento WHERE documento_id = ?",
+                        (doc["id"],)).fetchone()
+    c.igual((fila["signo"], fila["cantidad"]), (-1, 2.0), "queda como una salida de 2")
+
+    # EL QUE ESTA EN CERO SE PUEDE BAJAR, que es el caso que no tenia salida: con
+    # «contado» no hay forma, porque no se puede contar menos que cero.
+    pv.registrar(conn, "AJUSTE INVENTARIO", "F&B",
+                 [{"codigo": "ARSU", "contado": 0}], usuario="pruebas")
+    c.igual(hay(), 0, "el producto queda en cero")
+    try:
+        pv.registrar(conn, "AJUSTE INVENTARIO", "F&B",
+                     [{"codigo": "ARSU", "contado": -4}], usuario="pruebas")
+        c.cierto(False, "contar menos que cero no deberia poder")
+    except ValueError as e:
+        c.cierto("menos que cero" in str(e), "contar en negativo se sigue rechazando")
+    doc, avisos = pv.registrar(conn, "AJUSTE INVENTARIO", "F&B",
+                               [{"codigo": "ARSU", "quitar": 4}], usuario="pruebas")
+    c.igual(hay(), -4, "pero quitar 4 de lo que esta en cero si se puede")
+    # NO SE BLOQUEA, SE AVISA. En la hoja del lodge hay 53 negativos vivos: bloquear seria
+    # conseguir que alguien no pueda registrar lo que de verdad paso y vuelva al Excel.
+    c.cierto(any("queda en -4" in a for a in avisos),
+             "y se avisa de que la bodega queda en negativo")
+
+    # UN NUMERO NEGATIVO EN «QUITAR» NO ES UN ATAJO PARA AGREGAR: se dice, en vez de
+    # hacer silenciosamente lo contrario de lo que dice el boton que se eligio.
+    try:
+        pv.registrar(conn, "AJUSTE INVENTARIO", "F&B",
+                     [{"codigo": "ARSU", "quitar": -5}], usuario="pruebas")
+        c.cierto(False, "un quitar negativo no deberia pasar")
+    except ValueError as e:
+        c.cierto("positivo" in str(e), "se pide un numero positivo y se explica")
+    conn.close()
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function modoLineaPv(" in pantalla, "la pantalla elige el modo por renglon")
+    # DENTRO DEL DESPLEGABLE Y NO EN CUALQUIER PARTE: «Quitar…» aparece tambien en el
+    # parrafo que lo explica debajo, asi que buscarlo en la pantalla entera pasaba igual
+    # con la opcion borrada. Se mira el <select> que llama a modoLineaPv.
+    i = pantalla.find('onchange="modoLineaPv(')
+    c.cierto(i > 0, "el desplegable existe")
+    sel = pantalla[i:pantalla.find("</select>", i)]
+    for valor, texto in (("contado", "Quedan…"), ("quitar", "Quitar…"),
+                         ("agregar", "Agregar…")):
+        c.cierto(f'value="{valor}"' in sel, f"el desplegable ofrece «{valor}»")
+        c.cierto(texto in sel, f"escrito como «{texto}»")
+    g = pantalla[pantalla.find("async function guardarMovimientoPv("):]
+    g = g[:g.find("\n}")]
+    c.cierto('"quitar"' in g and '"agregar"' in g and '"contado"' in g,
+             "y manda la palabra, no una cuenta ya hecha")
+    # LA PANTALLA NO HACE LA RESTA. Hecha en los dos sitios, el dia que una cambie habria
+    # dos respuestas distintas para «cuanto hay».
+    c.cierto("l.stock -" not in g and "- l.valor" not in g,
+             "la resta la hace el servidor, no el navegador")
+    # Y EL BOTON QUE SACA EL RENGLON YA NO SE LLAMA «Quitar»: al lado de un ajuste que
+    # ahora si quita stock, ese nombre era una trampa.
+    c.cierto('onclick="quitarLineaPv(' in pantalla, "el renglon se puede sacar")
+    i = pantalla.find('onclick="quitarLineaPv(')
+    c.cierto(">Quitar</button>" not in pantalla[i - 200:i + 200],
+             "pero ese boton ya no dice «Quitar»")
+
+
+def la_sugerencia_que_no_se_va_a_pedir_se_descarta(c):
+    """LO PIDIO EL LODGE: «ocupamos un boton de descartar en caso de no querer usar la
+    sugerencia».
+
+    SIN ESTO LAS UNICAS SALIDAS ERAN MALAS: aprobarla —y mandarle al proveedor algo que
+    nadie queria— o dejarla para siempre en la lista de pendientes, donde infla el «en
+    camino» de la bodega y hace que el sugerido deje de pedir lo que si falta."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    pin = pantalla[pantalla.find("function pintarSugeridoPv("):
+                   pantalla.find("async function generarOrdenesPv(")]
+    # QUE EL BOTON LLAME A LA FUNCION, no solo que la palabra «Descartar» este escrita:
+    # con el onclick desconectado, el texto seguia ahi y la prueba pasaba igual.
+    c.cierto('onclick="descartarSugeridaPv(' in pin,
+             "el boton de la lista llama de verdad a descartar")
+    c.cierto(pin.find('onclick="descartarSugeridaPv(') < pin.find(">Descartar</button>"),
+             "y es el que dice «Descartar»")
+    fn = pantalla[pantalla.find("async function descartarSugeridaPv("):]
+    fn = fn[:fn.find("\n}")]
+    c.cierto("if (!confirm(" in fn, "pregunta antes")
+    c.cierto('method: "DELETE"' in fn, "y la borra de verdad")
+    # NUNCA SALIO, asi que no hay nada que avisarle a nadie -- y decirlo es lo que deja
+    # descartarla sin dudar. Es lo contrario de borrar una que ya se mando.
+    c.cierto("Nunca se mandó" in fn,
+             "diciendo que no hay que avisarle al proveedor, que es lo que da confianza")
+    c.cierto("abrirOrdenPv(" not in fn,
+             "sin obligar a abrirla: la decision ya se tomo mirando la lista")
+
+
+def reimportar_la_hoja_no_se_lleva_lo_creado_aqui(c):
+    """UNA TRAMPA CON FECHA, puesta sin querer al dar de alta productos y proveedores.
+
+    Mientras la hoja fue lo UNICO que escribia el catalogo, reimportarla borraba
+    pv_producto y pv_proveedor ENTERAS y las volvia a llenar -- y era correcto. Con el
+    alta desde la pantalla deja de serlo: alguien crea un producto, al mes otro reimporta
+    «para actualizar», y el producto desaparece dejando sus movimientos colgados de un
+    codigo sin ficha. Es el problema de los 68 huerfanos otra vez, pero fabricado por
+    nosotros.
+
+    Lo mismo vale para una ficha de la hoja CORREGIDA aqui: si siguiera siendo «de la
+    hoja», la proxima importacion la devolveria a como estaba y la correccion
+    desapareceria sin que nada lo dijera."""
+    conn, _, datos = _importar()
+    import proveeduria as pv
+    import proveeduria_excel as pvx
+
+    # Lo que trajo la hoja nace marcado como suyo.
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_producto WHERE origen = ?",
+                         (pv.ORIGEN_APP,)).fetchone()[0], 0,
+            "de entrada no hay nada de la aplicacion")
+
+    # UNO NUEVO, uno de la hoja CORREGIDO, y un proveedor nuevo.
+    pv.guardar_producto(conn, {"codigo": "NUEVO-1", "descripcion": "Creado aqui",
+                               "unidad": "KG", "departamento": "F&B"})
+    _, avisos = pv.guardar_producto(conn, {
+        "codigo_anterior": "ARSU", "codigo": "ARSU", "descripcion": "Arroz Sushi",
+        "unidad": "KG", "departamento": "F&B", "precio": "9999"})
+    c.cierto(any("próxima importación" in a for a in avisos),
+             "al corregir una de la hoja se avisa de que ya no la van a pisar")
+    prov = pv.guardar_proveedor(conn, {"nombre": "Pescaderia Drake"})
+    conn.commit()
+
+    # Y SE REIMPORTA LA MISMA HOJA, que es lo que pasa «para actualizar».
+    recuento = pvx.cargar(conn, datos, usuario="pruebas")
+
+    c.cierto(pv._producto(conn, "NUEVO-1") is not None,
+             "el producto creado aqui sobrevive a la reimportacion")
+    c.igual(pv._producto(conn, "ARSU")["valor_unitario"], 999900,
+            "y la correccion de precio de uno de la hoja tambien")
+    c.cierto(any(x["nombre"] == "Pescaderia Drake" for x in pv.proveedores(conn)),
+             "el proveedor creado aqui tambien sobrevive")
+    # Y LO DE LA HOJA SIGUE RECARGANDOSE, que es para lo que sirve importar: si
+    # sobreviviera todo, importar dos veces daria el doble de inventario.
+    c.cierto(conn.execute("SELECT COUNT(*) FROM pv_producto WHERE origen = ?",
+                          (pv.ORIGEN_HOJA,)).fetchone()[0] > 0,
+             "lo de la hoja se vuelve a cargar")
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_producto WHERE codigo = 'ARSU'")
+            .fetchone()[0], 1, "sin duplicar la ficha que se conservo")
+
+    # Y SE DICE CUANTAS NO SE PISARON. Callarlo dejaria a alguien creyendo que importo un
+    # precio que no importo.
+    c.igual(recuento["fichas_de_la_app"], 1,
+            "se dice cuantas fichas de la hoja no entraron por haber una editada aqui")
+    conn.close()
+
+
+def el_proveedor_se_puede_crear_desde_la_ficha(c):
+    """LO ENCONTRO EL LODGE: «como elijo o agrego el proveedor ahi, no me da opcion, solo
+    dice sin proveedor».
+
+    NO HABIA NINGUNA FORMA DE CREAR UNO. Los que hay entraron con la hoja, asi que si la
+    base no los tiene cargados la lista sale con un solo «sin proveedor» -- que se lee
+    como que el sistema no deja elegir, no como que no hay nada cargado. Las dos mitades
+    del arreglo son decir por que esta vacia y dejar llenarla ahi mismo."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    c.cierto(len(pv.proveedores(conn)) > 0, "de entrada se ven los que trajo la hoja")
+    # El que SE DESACTIVO a proposito si se va: es una decision de alguien, no un hueco.
+    conn.execute("UPDATE pv_proveedor SET activo = 0")
+    conn.commit()
+    c.igual(len(pv.proveedores(conn)), 0, "el desactivado a proposito no se ofrece")
+    c.cierto(len(pv.proveedores(conn, incluir_inactivos=True)) > 0,
+             "pero se puede pedir la lista entera cuando hace falta")
+    conn.execute("UPDATE pv_proveedor SET activo = 1")
+    conn.commit()
+    # LA LISTA LA ARMA UNA SOLA FUNCION, y la usan la ficha del producto y la orden de
+    # compra. Escrita dos veces, una de las dos se queda sin el proveedor que la otra si
+    # enseña y nadie sabe cual tiene razon.
+    import main
+    campos = pv.proveedores(conn)[0]
+    for clave in ("id", "nombre", "correo", "condicion", "dias_credito",
+                  "dias_pedido", "dias_entrega"):
+        c.cierto(clave in campos, f"la lista trae {clave}, que es lo que piden las dos")
+
+    # CREAR UNO DESDE LA FICHA DEL PRODUCTO. Hasta ahora no habia NINGUNA forma: los 37
+    # que hay entraron con la hoja, y uno nuevo obligaba a importar el archivo entero.
+    p = pv.guardar_proveedor(conn, {"nombre": "Pescaderia Drake",
+                                    "correo": "ventas@drake.cr"})
+    c.cierto(p["id"], "el proveedor nuevo queda creado")
+    c.igual(p["correo"], "ventas@drake.cr",
+            "con su correo, que es a donde le va a llegar la orden")
+    c.cierto(any(x["nombre"] == "Pescaderia Drake" for x in pv.proveedores(conn)),
+             "y sale en la lista para elegirlo")
+
+    # CREAR UNO QUE YA EXISTE NO ES UN ERROR: es el que se estaba buscando. El nombre es
+    # la llave, asi que duplicarlo no es una opcion, y dar error obligaria a cerrar la
+    # ficha a medio llenar para ir a buscarlo.
+    otra = pv.guardar_proveedor(conn, {"nombre": "Pescaderia Drake"})
+    c.igual(otra["id"], p["id"], "pedirlo de nuevo devuelve el que ya estaba")
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_proveedor WHERE nombre = ?",
+                         ("Pescaderia Drake",)).fetchone()[0], 1, "sin duplicarlo")
+
+    try:
+        pv.guardar_proveedor(conn, {"nombre": "   "})
+        c.cierto(False, "sin nombre no se deberia crear")
+    except ValueError as e:
+        c.cierto("nombre" in str(e), "se pide el nombre")
+
+    # Y SE PUEDE LIGAR A UN PRODUCTO, que es para lo que se creo.
+    ficha, _ = pv.guardar_producto(conn, {
+        "codigo": "PESC-1", "descripcion": "Pescado fresco", "unidad": "KG",
+        "departamento": "F&B", "proveedor_id": p["id"]})
+    c.igual(ficha["proveedor_id"], p["id"], "el producto queda ligado al proveedor nuevo")
+    conn.close()
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function nuevoProveedorPv(" in pantalla, "la pantalla deja crearlo")
+    fn = pantalla[pantalla.find("async function nuevoProveedorPv("):]
+    fn = fn[:fn.find("\nasync function")]
+    c.cierto("proveeduria/proveedores" in fn, "contra su endpoint")
+    # SIN RECARGAR LA FICHA: lo escrito en ella se perderia, y es justo lo que se estaba
+    # llenando cuando se descubrio que el proveedor no estaba.
+    c.cierto("sel.appendChild" in fn and "sel.value" in fn,
+             "se agrega a la lista y queda elegido, sin recargar")
+    c.cierto("abrirProductoPv(" not in fn, "o sea que no se vuelve a abrir la ficha")
+    # Y SI NO HAY NINGUNO, SE DICE POR QUE. Una lista con un solo «sin proveedor» se lee
+    # como que el sistema no deja elegir, no como que no hay nada cargado.
+    c.cierto("No hay ningún proveedor cargado todavía" in pantalla,
+             "y si la lista esta vacia se explica, en vez de parecer rota")
+
+
 def el_catalogo_se_edita_desde_la_pantalla(c):
     """LO PIDIO EL LODGE: «una opcion en existencias para todos los departamentos para
     agregar, editar o eliminar productos, precios, departamentos, codigos, unidad».
@@ -3426,7 +3829,10 @@ def el_catalogo_se_edita_desde_la_pantalla(c):
     c.cierto(len(d["unidades"]) > 0, "las unidades tambien")
     # Salen de lo cargado y no escritas a mano en el navegador: el dia que el lodge
     # estrene una bodega habria que tocar el codigo para poder elegirla.
-    c.cierto("proveedores" in d, "y los proveedores, para poder ligarlo")
+    c.cierto(len(d["proveedores"]) > 0,
+             "y los proveedores llegan de verdad, no una lista vacia")
+    c.cierto(any(p["nombre"] == "BELCA" for p in d["proveedores"]),
+             "con los que ya estaban cargados")
 
     # Y LA PANTALLA, desde Existencias, que es donde se descubre el problema.
     with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
@@ -3811,6 +4217,11 @@ PRUEBAS = [
     el_correo_lo_manda_el_script_y_nadie_mas,
     el_script_de_google_manda_la_orden_con_el_pdf_adjunto,
     la_orden_generada_por_error_se_puede_borrar,
+    el_proveedor_se_puede_crear_desde_la_ficha,
+    reimportar_la_hoja_no_se_lleva_lo_creado_aqui,
+    el_ajuste_tambien_sabe_quitar_y_agregar,
+    el_conteo_fisico_se_sube_desde_un_excel,
+    la_sugerencia_que_no_se_va_a_pedir_se_descarta,
     el_catalogo_se_edita_desde_la_pantalla,
     la_factura_se_fotografia_con_la_camara,
 ]

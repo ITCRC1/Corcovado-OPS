@@ -238,6 +238,17 @@ COLUMNAS_NUEVAS = [
     ("pv_nivel", "origen", "TEXT NOT NULL DEFAULT 'HOJA'"),
     ("pv_nivel", "actualizado_en", "TEXT"),
     ("pv_nivel", "actualizado_por", "TEXT"),
+    # Y EL CATÁLOGO, por exactamente lo mismo. Mientras la hoja fue lo único que escribía
+    # productos y proveedores, reimportar borraba las dos tablas enteras y las volvía a
+    # llenar — y eso era correcto. Con el alta desde la pantalla pasó a ser una trampa con
+    # fecha: alguien crea un producto, al mes otro reimporta «para actualizar», y el
+    # producto desaparece dejando sus movimientos colgados de un código sin ficha, que es
+    # el problema de los 68 huérfanos otra vez.
+    #
+    # 'HOJA' por defecto y NO 'APP': todo lo que ya exista en una base vino de la
+    # importación, que es lo único que las escribía hasta ahora.
+    ("pv_proveedor", "origen", "TEXT NOT NULL DEFAULT 'HOJA'"),
+    ("pv_producto", "origen", "TEXT NOT NULL DEFAULT 'HOJA'"),
     # Quién y cuándo dio por recibida la línea DESDE LA APLICACIÓN. Vacío en todo lo que
     # ya existe, y es lo correcto: ese estado lo trajo la hoja. Es lo que hace que
     # reimportar no borre un recibo hecho aquí; ver la columna en schema.sql.

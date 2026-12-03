@@ -1056,7 +1056,12 @@ CREATE TABLE IF NOT EXISTS pv_proveedor (
     dias_credito INTEGER,
     dias_pedido TEXT,
     dias_entrega TEXT,
-    activo INTEGER NOT NULL DEFAULT 1
+    activo INTEGER NOT NULL DEFAULT 1,
+    -- DE DONDE SALIO ESTA FICHA. Reimportar la hoja borra y recarga lo suyo; sin esta
+    -- columna se llevaba por delante tambien al proveedor que alguien creo desde la
+    -- pantalla. Es la misma marca que ya llevan los documentos y los niveles, y esta
+    -- aqui por la misma razon: que la hoja y la aplicacion puedan convivir.
+    origen TEXT NOT NULL DEFAULT 'HOJA'
 );
 
 -- El catalogo. EL CODIGO ES LA LLAVE y por eso es UNIQUE, aunque en la hoja no lo sea:
@@ -1083,7 +1088,11 @@ CREATE TABLE IF NOT EXISTS pv_producto (
     -- En una base creada antes de ese cambio las dos columnas siguen existiendo, vacias.
     -- Nadie las lee ni las escribe; se dejan en vez de reconstruir la tabla, que es una
     -- operacion con mas riesgo que provecho. Si alguien las ve, lo que vale es pv_nivel.
-    activo INTEGER NOT NULL DEFAULT 1
+    activo INTEGER NOT NULL DEFAULT 1,
+    -- DE DONDE SALIO ESTA FICHA, igual que en pv_proveedor y por lo mismo: reimportar la
+    -- hoja borraba tambien el producto creado o corregido desde la pantalla, y sus
+    -- movimientos quedaban colgados de un codigo sin ficha.
+    origen TEXT NOT NULL DEFAULT 'HOJA'
 );
 CREATE INDEX IF NOT EXISTS idx_pv_producto_depto ON pv_producto(departamento);
 

@@ -408,6 +408,12 @@ def guardar_producto(conn, datos, usuario=None):
         "valor_unitario": centimos(datos.get("precio")),
         "proveedor_id": datos.get("proveedor_id") or None,
         "activo": 1 if datos.get("activo", 1) else 0,
+        # CORREGIRLA AQUÍ LA HACE DE LA APLICACIÓN, aunque hubiera venido de la hoja. Si
+        # siguiera siendo «de la hoja», la próxima importación la borraría y la volvería a
+        # crear como estaba, y la corrección desaparecería sin que nada lo dijera — que es
+        # justo la trampa que esta columna existe para quitar. Es la misma regla que ya
+        # tienen los niveles: manda lo que puso la persona.
+        "origen": ORIGEN_APP,
     }
 
     avisos = []
@@ -416,8 +422,12 @@ def guardar_producto(conn, datos, usuario=None):
             """UPDATE pv_producto SET codigo = :codigo, descripcion = :descripcion,
                    unidad = :unidad, departamento = :departamento, area = :area,
                    valor_unitario = :valor_unitario, proveedor_id = :proveedor_id,
-                   activo = :activo
+                   activo = :activo, origen = :origen
                  WHERE id = :id""", dict(campos, id=actual["id"]))
+        if actual["origen"] != ORIGEN_APP:
+            avisos.append(
+                "Esta ficha venía de la hoja. Corregida aquí, la próxima importación ya "
+                "no la pisa — manda lo que acabás de poner.")
         if codigo != anterior:
             movidos = conn.execute(
                 "UPDATE pv_movimiento SET codigo = ? WHERE codigo = ?",
@@ -430,14 +440,192 @@ def guardar_producto(conn, datos, usuario=None):
     else:
         conn.execute(
             """INSERT INTO pv_producto (codigo, descripcion, unidad, departamento, area,
-                   valor_unitario, proveedor_id, activo)
+                   valor_unitario, proveedor_id, activo, origen)
                VALUES (:codigo, :descripcion, :unidad, :departamento, :area,
-                   :valor_unitario, :proveedor_id, :activo)""", campos)
+                   :valor_unitario, :proveedor_id, :activo, :origen)""", campos)
     conn.commit()
     if not campos["valor_unitario"]:
         avisos.append("Queda sin precio. El pedido sugerido no va a poder decir cuánto "
                       "cuesta, y la orden de compra va a salir con ese renglón en blanco.")
     return dict(_producto(conn, codigo)), avisos
+
+
+def revisar_conteo(conn, lineas):
+    """Qué cambiaría si se aplicara este conteo. No escribe nada.
+
+    UN ARCHIVO QUE REESCRIBE EL INVENTARIO ENTERO NO SE APLICA A CIEGAS. Un conteo se pasa
+    a Excel de noche y con sueño; la columna equivocada, una bodega mal escrita o un
+    archivo del mes pasado dejan el inventario en cualquier cosa, y la forma de darse
+    cuenta sería encontrar la bodega vacía. Así que primero se dice qué va a pasar —cuánto
+    sube, cuánto baja y qué no se reconoce— y alguien lo mira antes de apretar.
+
+    Devuelve las líneas con su diferencia, los códigos que no están en el catálogo y las
+    bodegas que no se conocen, con el total de lo que se movería en cada una.
+    """
+    bodegas_conocidas = {r[0] for r in conn.execute(
+        "SELECT DISTINCT departamento FROM pv_movimiento WHERE departamento IS NOT NULL")}
+    bodegas_conocidas |= {r[0] for r in conn.execute(
+        "SELECT DISTINCT departamento FROM pv_producto WHERE departamento IS NOT NULL")}
+
+    stock_por_bodega, salida, sin_ficha, bodegas_raras = {}, [], [], set()
+    for l in lineas:
+        bodega = normalizar_texto(l.get("bodega")).upper()
+        codigo = normalizar_codigo(l.get("codigo"))
+        if bodega not in stock_por_bodega:
+            stock_por_bodega[bodega] = {
+                f["codigo"]: f["stock"] for f in existencias(conn, departamento=bodega)}
+        prod = _producto(conn, codigo)
+        if not prod:
+            # NO SE CREA LA FICHA SOLA, igual que al registrar un movimiento: un código
+            # que no está en el catálogo es casi siempre un código mal escrito, y darle
+            # ficha automáticamente crea un producto fantasma que después parece legítimo.
+            sin_ficha.append({"bodega": bodega, "codigo": codigo,
+                              "contado": l.get("contado")})
+            continue
+        if bodega not in bodegas_conocidas:
+            bodegas_raras.add(bodega)
+        hay = stock_por_bodega[bodega].get(codigo) or 0
+        try:
+            contado = float(l.get("contado"))
+        except (TypeError, ValueError):
+            sin_ficha.append({"bodega": bodega, "codigo": codigo,
+                              "contado": l.get("contado")})
+            continue
+        salida.append({"bodega": bodega, "codigo": codigo,
+                       "descripcion": prod["descripcion"], "unidad": prod["unidad"],
+                       "hay": hay, "contado": contado,
+                       "diferencia": round(contado - hay, 3)})
+
+    por_bodega = {}
+    for x in salida:
+        d = por_bodega.setdefault(x["bodega"], {"bodega": x["bodega"], "lineas": 0,
+                                                "suben": 0, "bajan": 0, "iguales": 0,
+                                                "desconocida": x["bodega"] in bodegas_raras})
+        d["lineas"] += 1
+        if x["diferencia"] > 0:
+            d["suben"] += 1
+        elif x["diferencia"] < 0:
+            d["bajan"] += 1
+        else:
+            d["iguales"] += 1
+    return {"lineas": salida, "sin_ficha": sin_ficha,
+            "bodegas": sorted(por_bodega.values(), key=lambda x: x["bodega"])}
+
+
+def aplicar_conteo(conn, lineas, fecha=None, observaciones="", usuario=None):
+    """Aplica un conteo físico: un AJUSTE INVENTARIO por bodega. Devuelve el resumen.
+
+    UNO POR BODEGA y no uno solo con todo adentro: un ajuste es de una bodega —es lo que
+    decide de qué inventario sale— y además así cada bodega queda con su documento, su
+    número y su diferencia, que es como se revisa después. Mezclados, «el ajuste del 3 de
+    diciembre» sería una cosa de nueve bodegas que nadie puede revisar por separado.
+
+    LO QUE NO CAMBIA NO SE ANOTA, que es lo que hace esto legible: de 1.400 productos
+    contados, los que coinciden con el sistema no son noticia. `registrar` ya lo hace.
+    """
+    por_bodega = {}
+    for l in lineas:
+        bodega = normalizar_texto(l.get("bodega")).upper()
+        if not bodega:
+            continue
+        por_bodega.setdefault(bodega, []).append(
+            {"codigo": l.get("codigo"), "contado": l.get("contado")})
+
+    documentos, avisos, fallos = [], [], []
+    for bodega, suyas in sorted(por_bodega.items()):
+        try:
+            doc, avs = registrar(
+                conn, "AJUSTE INVENTARIO", bodega, suyas, fecha=fecha,
+                observaciones=(observaciones
+                               or "Conteo físico importado desde Excel").strip(),
+                usuario=usuario)
+        except ValueError as e:
+            # UNA BODEGA QUE FALLA NO TUMBA A LAS DEMÁS. Con todo en una transacción, un
+            # código mal escrito en la última hoja tiraría el conteo entero y habría que
+            # volver a empezar.
+            fallos.append({"bodega": bodega, "motivo": str(e), "lineas": len(suyas)})
+            continue
+        avisos.extend(avs)
+        if doc:
+            documentos.append({"bodega": bodega, "numero": doc["numero"],
+                               "id": doc["id"], "lineas": len(doc.get("lineas") or [])})
+    return {"documentos": documentos, "avisos": avisos, "fallos": fallos,
+            "bodegas": len(por_bodega)}
+
+
+def proveedores(conn, incluir_inactivos=False):
+    """Los proveedores para elegir en una ficha o en una orden.
+
+    `COALESCE(activo, 1)` y no `activo = 1`, por precaución y no por un caso visto: hoy la
+    columna es NOT NULL DEFAULT 1 y no puede estar en nulo. Pero en SQL `NULL = 1` no es
+    falso sino NULL, así que el día que alguien agregue la columna a una tabla que ya
+    existe —que es como se agregan todas aquí— las filas de entonces desaparecerían de
+    esta lista sin dar ningún error. Un proveedor que no se puede elegir y tampoco se
+    explica es peor que uno que no está: quien lo busca cree que no lo cargó nunca y lo
+    crea otra vez, con el nombre un poco distinto. Y el nombre es la llave.
+    """
+    donde = "" if incluir_inactivos else "WHERE COALESCE(activo, 1) = 1"
+    return [dict(r) for r in conn.execute(
+        "SELECT id, nombre, correo, nombre_contacto, contacto, condicion, dias_credito, "
+        "dias_pedido, dias_entrega, COALESCE(activo, 1) AS activo "
+        f"FROM pv_proveedor {donde} ORDER BY nombre")]
+
+
+def guardar_proveedor(conn, datos):
+    """Crea un proveedor o corrige su ficha. Devuelve la ficha.
+
+    NO HABÍA NINGUNA FORMA DE CREAR UNO. Los 37 que hay entraron con la hoja, y uno nuevo
+    obligaba a abrir el Excel e importar el archivo entero. En la ficha de un producto eso
+    se nota enseguida: hay que elegir el proveedor de una lista donde no está, y no queda
+    nada que hacer sin salir de la pantalla.
+    """
+    nombre = normalizar_texto(datos.get("nombre"))
+    if not nombre:
+        raise ValueError("Falta el nombre del proveedor.")
+    prov_id = datos.get("id")
+    choque = conn.execute("SELECT id FROM pv_proveedor WHERE nombre = ?",
+                          (nombre,)).fetchone()
+    if choque and str(choque["id"]) != str(prov_id or ""):
+        if prov_id:
+            raise ValueError(f"Ya hay otro proveedor llamado «{nombre}».")
+        # CREAR UNO QUE YA EXISTE NO ES UN ERROR: es el que se estaba buscando. Dar error
+        # obligaría a cerrar, buscarlo en la lista y volver — y el nombre es la llave, así
+        # que duplicarlo no es una opción.
+        prov_id = choque["id"]
+
+    campos = {
+        "nombre": nombre,
+        "correo": normalizar_texto(datos.get("correo")) or None,
+        "nombre_contacto": normalizar_texto(datos.get("nombre_contacto")) or None,
+        "contacto": normalizar_texto(datos.get("contacto")) or None,
+        "condicion": normalizar_texto(datos.get("condicion")) or None,
+        "dias_credito": (int(datos["dias_credito"])
+                         if str(datos.get("dias_credito") or "").strip().isdigit()
+                         else None),
+        "activo": 1 if datos.get("activo", 1) else 0,
+        # Igual que en el producto: tocarlo aquí lo pasa a ser de la aplicación, y la
+        # próxima importación deja de pisarlo.
+        "origen": ORIGEN_APP,
+    }
+    if prov_id:
+        conn.execute(
+            """UPDATE pv_proveedor SET nombre = :nombre, correo = :correo,
+                   nombre_contacto = :nombre_contacto, contacto = :contacto,
+                   condicion = :condicion, dias_credito = :dias_credito,
+                   activo = :activo, origen = :origen
+                 WHERE id = :id""", dict(campos, id=prov_id))
+    else:
+        cur = conn.execute(
+            """INSERT INTO pv_proveedor (nombre, correo, nombre_contacto, contacto,
+                   condicion, dias_credito, activo, origen)
+               VALUES (:nombre, :correo, :nombre_contacto, :contacto, :condicion,
+                   :dias_credito, :activo, :origen)""", campos)
+        prov_id = cur.lastrowid
+    conn.commit()
+    return dict(conn.execute(
+        "SELECT id, nombre, correo, condicion, dias_credito, "
+        "COALESCE(activo, 1) AS activo FROM pv_proveedor WHERE id = ?",
+        (prov_id,)).fetchone())
 
 
 def borrar_producto(conn, codigo):
@@ -475,13 +663,53 @@ def borrar_producto(conn, codigo):
             "detalle": f"«{p['descripcion']}» se borró del catálogo."}
 
 
+def _numero_de(valor, codigo, que):
+    try:
+        return float(str(valor).replace(",", ".").strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"«{codigo}»: {que} no se entiende.")
+
+
+def _diferencia_de_ajuste(linea, codigo, hay):
+    """Cuánto cambia el stock esta línea de un ajuste. 0 si no cambia nada.
+
+    TRES FORMAS DE ESCRIBIR UN AJUSTE, porque son tres situaciones distintas y las tres
+    pasan en una bodega:
+
+      · `contado`  — «quedan doce». Es la de contar el estante, y la que había desde el
+        principio: quien cuenta tiene doce latas delante, no «menos tres», y pedirle que
+        reste es pedirle una cuenta que el sistema puede hacer.
+      · `quitar`   — «sacá tres». Es la de corregir sin recontar: se rompieron tres y no
+        hace falta volver a contar el estante entero. Sin esto no había forma de bajar un
+        producto que está en cero, porque no existe un contado menor que cero.
+      · `agregar`  — «entraron tres» por la misma razón, al revés.
+
+    LA RESTA LA HACE EL SERVIDOR, no la pantalla: con la cuenta hecha en los dos sitios,
+    el día que una cambie habría dos respuestas distintas para «cuánto hay».
+    """
+    for clave, señal in (("quitar", -1), ("agregar", 1)):
+        bruto = linea.get(clave)
+        if bruto not in (None, ""):
+            cuanto = _numero_de(bruto, codigo, f"lo que se {clave[:-1]}a")
+            if cuanto < 0:
+                raise ValueError(
+                    f"«{codigo}»: para {clave} se escribe un número positivo. "
+                    "Si querés lo contrario, usá el otro modo.")
+            return round(señal * cuanto, 3)
+    contado = _numero_de(linea.get("contado"), codigo, "la cantidad contada")
+    if contado < 0:
+        raise ValueError(f"«{codigo}»: no se puede contar menos que cero.")
+    return round(contado - hay, 3)
+
+
 def registrar(conn, tipo, departamento, lineas, fecha=None, observaciones="",
               usuario=None, solicitado_por=""):
     """Anota un movimiento de bodega. Devuelve (documento, avisos).
 
     `lineas` es [{'codigo', 'cantidad'}] para una salida o una merma —la cantidad es lo
-    que SALE, en positivo— y [{'codigo', 'contado'}] para un ajuste, donde `contado` es
-    lo que se contó físicamente y el sistema calcula la diferencia.
+    que SALE, en positivo—. Para un ajuste se puede escribir `contado` (lo que se contó
+    físicamente, y el sistema calcula la diferencia), `quitar` o `agregar` (cuánto cambia
+    el stock, sin recontar). Ver `_diferencia_de_ajuste`.
 
     EL AJUSTE SE ESCRIBE COMO LO QUE SE CONTÓ, no como la diferencia. Quien cuenta la
     bodega tiene delante doce latas, no «menos tres»: pedirle que reste es pedirle que
@@ -523,16 +751,16 @@ def registrar(conn, tipo, departamento, lineas, fecha=None, observaciones="",
                 f"El código «{codigo}» no está en el catálogo. Revisalo, o agregá el "
                 "producto antes de moverlo.")
         if es_ajuste:
-            try:
-                contado = float(linea.get("contado"))
-            except (TypeError, ValueError):
-                raise ValueError(f"«{codigo}»: la cantidad contada no se entiende.")
-            if contado < 0:
-                raise ValueError(f"«{codigo}»: no se puede contar menos que cero.")
-            diferencia = round(contado - (actual.get(codigo) or 0), 3)
+            diferencia = _diferencia_de_ajuste(linea, codigo, actual.get(codigo) or 0)
             if not diferencia:
                 continue          # lo contado coincide: no hay nada que anotar
             cantidad, signo = abs(diferencia), (ENTRA if diferencia > 0 else SALE)
+            queda = round((actual.get(codigo) or 0) + diferencia, 3)
+            if queda < 0:
+                avisos.append(
+                    f"{prod['descripcion']} ({codigo}): quitando {cantidad:g}, "
+                    f"{departamento} queda en {queda:g}. Falta registrar un ingreso, o "
+                    "lo que se saca está de más.")
         else:
             try:
                 cantidad = float(linea.get("cantidad"))

@@ -1485,9 +1485,10 @@ def proveeduria_compras(estado: str = None, desde: str = None, hasta: str = None
                        "puedo": auth.puede(user, pv.PERMISO_DE_CADA_PASO[p],
                                            escribir=True)}
                       for p in pv.PASOS],
-            "proveedores": [dict(r) for r in conn.execute(
-                "SELECT id, nombre, condicion, dias_credito, dias_pedido, dias_entrega "
-                "FROM pv_proveedor WHERE activo = 1 ORDER BY nombre")],
+            # POR LA MISMA FUNCIÓN QUE LA FICHA DE UN PRODUCTO. Escrita dos veces, una de
+            # las dos listas se queda sin el proveedor que la otra sí enseña — y «activo
+            # = 1» ya dejaba fuera, sin error, a las filas con el activo en nulo.
+            "proveedores": pv.proveedores(conn),
             "cuentas": [dict(r) for r in conn.execute(
                 "SELECT id, codigo FROM pv_cuenta ORDER BY codigo")],
             "config": pv.cargar_config(),
@@ -1951,9 +1952,27 @@ def proveeduria_ficha_producto(codigo: str = "",
             "bodegas": columna("departamento"),
             "areas": columna("area"),
             "unidades": columna("unidad"),
-            "proveedores": [dict(r) for r in conn.execute(
-                "SELECT id, nombre FROM pv_proveedor WHERE activo = 1 ORDER BY nombre")],
+            "proveedores": pv.proveedores(conn),
         }
+    finally:
+        conn.close()
+
+
+@app.post("/api/proveeduria/proveedores")
+def proveeduria_guardar_proveedor(payload: dict,
+                                  user: dict = Depends(exige("proveeduria",
+                                                             escribir=True))):
+    """Crea un proveedor o corrige su ficha.
+
+    NO HABÍA NINGUNA FORMA DE CREAR UNO: los 37 que hay entraron con la hoja. En la ficha
+    de un producto eso se nota enseguida — hay que elegir de una lista donde no está.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        return {"status": "ok", "proveedor": pv.guardar_proveedor(conn, payload)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
 
@@ -1989,6 +2008,64 @@ def proveeduria_borrar_producto(codigo: str,
     conn = get_connection()
     try:
         return {"status": "ok", "resultado": pv.borrar_producto(conn, codigo)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/proveeduria/conteo/leer")
+async def proveeduria_leer_conteo(file: UploadFile = File(...),
+                                  user: dict = Depends(exige("proveeduria",
+                                                             escribir=True))):
+    """Lee un Excel de conteo físico y dice QUÉ CAMBIARÍA. No escribe nada.
+
+    DOS PASOS A PROPÓSITO. Un archivo que pone el inventario al día lo reescribe entero, y
+    un conteo se pasa a Excel de noche: la columna equivocada, una bodega mal escrita o el
+    archivo del mes pasado dejan la bodega en cualquier cosa, y la forma de enterarse
+    sería encontrarla vacía. Primero se enseña qué va a pasar; aplicar es otro botón.
+    """
+    import proveeduria as pv
+    import proveeduria_excel as pvx
+    datos_crudos = await file.read()
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(datos_crudos)
+        ruta = tmp.name
+    conn = get_connection()
+    try:
+        leido = pvx.leer_conteo(ruta)
+        return {"status": "ok", **leido,
+                **pv.revisar_conteo(conn, leido["lineas"])}
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No se pudo leer el archivo: {e}. ¿Es el Excel del conteo?")
+    finally:
+        conn.close()
+        try:
+            os.remove(ruta)
+        except OSError:
+            pass
+
+
+@app.post("/api/proveeduria/conteo/aplicar")
+def proveeduria_aplicar_conteo(payload: dict,
+                               user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Aplica el conteo ya revisado: un ajuste de inventario por bodega.
+
+    Recibe las líneas que la pantalla acaba de enseñar, no el archivo otra vez: lo que se
+    aplica tiene que ser exactamente lo que alguien miró y aprobó.
+    """
+    import proveeduria as pv
+    lineas = payload.get("lineas") or []
+    if not lineas:
+        raise HTTPException(status_code=400, detail="No hay ninguna línea que aplicar.")
+    conn = get_connection()
+    try:
+        return {"status": "ok", **pv.aplicar_conteo(
+            conn, lineas, fecha=payload.get("fecha"),
+            observaciones=payload.get("observaciones") or "",
+            usuario=user.get("usuario"))}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:

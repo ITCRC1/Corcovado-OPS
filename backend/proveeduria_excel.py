@@ -216,6 +216,125 @@ def leer(ruta):
             "movimientos": movimientos, "niveles": niveles, "rechazos": rechazos}
 
 
+# ---------------------------------------------------------------------------
+# El conteo físico: subir lo que se contó en bodega para poner el inventario al día
+# ---------------------------------------------------------------------------
+# NO ES LA MISMA IMPORTACIÓN QUE LA HOJA. Aquella reemplaza el catálogo y el historial;
+# ésta no toca ni una ficha: entra como un AJUSTE INVENTARIO más, con su documento, su
+# fecha y su diferencia por línea. O sea que se puede ver después quién puso el inventario
+# en ese número y contra qué, igual que si se hubiera contado a mano en la pantalla.
+#
+# SE LEE EL ARCHIVO COMO VENGA. Un conteo se hace en papel y se pasa a Excel a las once de
+# la noche: pedirle a quien lo hizo que además acomode las columnas en un orden exacto es
+# conseguir que el archivo no se suba. Se buscan los encabezados por lo que dicen, y la
+# bodega se saca del nombre de la pestaña cuando no hay una columna que la diga.
+
+# Lo que puede decir cada encabezado. En minúsculas y sin acentos, y basta con que lo
+# CONTENGA: la hoja de un conteo dice «CODIGO», «Código del producto» o «cod.».
+_ENCABEZADOS = {
+    "codigo": ("codigo", "cod.", "cod ", "sku", "articulo", "artículo"),
+    "cantidad": ("contado", "conteo", "cantidad", "fisico", "físico", "existencia",
+                 "stock", "hay", "total"),
+    "bodega": ("bodega", "departamento", "depto", "area", "área", "almacen", "almacén"),
+}
+
+
+def _sin_acentos(texto):
+    pares = (("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u"), ("ñ", "n"))
+    t = str(texto or "").strip().lower()
+    for de, a in pares:
+        t = t.replace(de, a)
+    return t
+
+
+def _buscar_encabezados(fila):
+    """{campo: índice} de la fila que parece el encabezado, o {} si no lo parece."""
+    hallado = {}
+    for i, celda in enumerate(fila):
+        texto = _sin_acentos(celda)
+        if not texto:
+            continue
+        for campo, señales in _ENCABEZADOS.items():
+            if campo in hallado:
+                continue
+            if any(_sin_acentos(s) in texto for s in señales):
+                hallado[campo] = i
+                break
+    # Sin código y cantidad no es un encabezado de conteo, es una fila cualquiera.
+    return hallado if "codigo" in hallado and "cantidad" in hallado else {}
+
+
+def leer_conteo(ruta):
+    """Lee un Excel de conteo físico. Devuelve {'lineas', 'rechazos', 'hojas'}.
+
+    Acepta las dos formas en que se escribe un conteo, porque las dos existen: una
+    pestaña por bodega —y entonces la bodega es el nombre de la pestaña— o una sola hoja
+    con una columna que la diga. Si están las dos, manda la columna: es más específica.
+
+    NO SE INVENTA NADA Y NO SE PIERDE NADA, igual que la otra importación: la fila que no
+    se entiende vuelve en `rechazos` con su motivo, en vez de desaparecer.
+    """
+    from openpyxl import load_workbook
+    wb = load_workbook(ruta, data_only=True, read_only=True)
+    lineas, rechazos, hojas = [], [], []
+    try:
+        for ws in wb.worksheets:
+            cols, encabezado_en = {}, None
+            filas = list(_celdas(ws))
+            for n, fila in filas[:15]:          # el encabezado no está más abajo
+                cols = _buscar_encabezados(fila)
+                if cols:
+                    encabezado_en = n
+                    break
+            if not cols:
+                hojas.append({"hoja": ws.title, "lineas": 0,
+                              "motivo": "no se encontró una columna de código y otra de "
+                                        "cantidad contada"})
+                continue
+            # LA BODEGA DEL NOMBRE DE LA PESTAÑA: «INV_BAR» y «Bar» son la misma bodega,
+            # así que se le quita el prefijo y se compara en mayúsculas.
+            de_la_hoja = pv.normalizar_texto(ws.title).upper()
+            for prefijo in ("INV_", "INV ", "CONTEO_", "CONTEO "):
+                if de_la_hoja.startswith(prefijo):
+                    de_la_hoja = de_la_hoja[len(prefijo):]
+            de_la_hoja = de_la_hoja.replace("_", " ").strip()
+
+            cuantas = 0
+            for n, fila in filas:
+                if n <= encabezado_en:
+                    continue
+                codigo = pv.normalizar_codigo(_col(fila, cols["codigo"]))
+                bruto = _col(fila, cols["cantidad"])
+                bodega = pv.normalizar_texto(
+                    _col(fila, cols.get("bodega"))).upper() or de_la_hoja
+                if not codigo:
+                    continue                  # fila de total o separador
+                if bruto is None or str(bruto).strip() == "":
+                    rechazos.append({"hoja": ws.title, "fila": n, "codigo": codigo,
+                                     "motivo": "sin cantidad contada"})
+                    continue
+                try:
+                    contado = float(str(bruto).replace(",", ".").strip())
+                except (TypeError, ValueError):
+                    rechazos.append({"hoja": ws.title, "fila": n, "codigo": codigo,
+                                     "motivo": f"«{bruto}» no es un número"})
+                    continue
+                if contado < 0:
+                    rechazos.append({"hoja": ws.title, "fila": n, "codigo": codigo,
+                                     "motivo": "no se puede contar menos que cero"})
+                    continue
+                if not bodega:
+                    rechazos.append({"hoja": ws.title, "fila": n, "codigo": codigo,
+                                     "motivo": "no se sabe de qué bodega es"})
+                    continue
+                lineas.append({"bodega": bodega, "codigo": codigo, "contado": contado})
+                cuantas += 1
+            hojas.append({"hoja": ws.title, "lineas": cuantas, "motivo": ""})
+    finally:
+        wb.close()
+    return {"lineas": lineas, "rechazos": rechazos, "hojas": hojas}
+
+
 def excel_de_revisiones(revisiones):
     """Lo que hay que revisar, en un .xlsx para trabajarlo.
 
@@ -312,28 +431,49 @@ def cargar(conn, datos, usuario=None):
     cur.execute("DELETE FROM pv_movimiento WHERE documento_id IN "
                 "(SELECT id FROM pv_documento WHERE origen = ?)", (pv.ORIGEN_HOJA,))
     cur.execute("DELETE FROM pv_documento WHERE origen = ?", (pv.ORIGEN_HOJA,))
-    cur.execute("DELETE FROM pv_producto")
+    # SOLO LO DE LA HOJA, TAMBIÉN EN EL CATÁLOGO. Hasta que se pudieron crear productos y
+    # proveedores desde la pantalla, estas dos tablas se borraban enteras — y era
+    # correcto, porque la hoja era lo único que las escribía. Ahora no: borrarlas enteras
+    # se llevaría por delante el producto que alguien dio de alta, dejando sus movimientos
+    # colgados de un código sin ficha.
+    cur.execute("DELETE FROM pv_producto WHERE origen = ?", (pv.ORIGEN_HOJA,))
     cur.execute("DELETE FROM pv_cuenta")
-    cur.execute("DELETE FROM pv_proveedor")
+    cur.execute("DELETE FROM pv_proveedor WHERE origen = ?", (pv.ORIGEN_HOJA,))
+
+    # LO QUE SE QUEDÓ, para poder decirlo al final. Una fila de la hoja que no entra
+    # porque aquí ya hay una editada a mano no es un error, pero callarlo sería dejar a
+    # alguien creyendo que importó un precio que no importó.
+    fichas_conservadas = {"proveedores": 0, "productos": 0}
 
     ids_prov = {}
     for p in datos["proveedores"]:
+        # OR IGNORE: si ese nombre ya existe es porque alguien lo creó o lo corrigió desde
+        # la pantalla. MANDA LO QUE PUSO LA PERSONA — la hoja no sabe de ese cambio y lo
+        # pisaría en cada importación. Es la misma regla que ya tienen los niveles.
         cur.execute(
-            """INSERT INTO pv_proveedor (nombre, tipo_compra, contacto, correo,
-                   nombre_contacto, condicion, dias_credito, dias_pedido, dias_entrega)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
+            """INSERT OR IGNORE INTO pv_proveedor (nombre, tipo_compra, contacto, correo,
+                   nombre_contacto, condicion, dias_credito, dias_pedido, dias_entrega,
+                   origen)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (p["nombre"], p["tipo_compra"], p["contacto"], p["correo"],
              p["nombre_contacto"], p["condicion"], p["dias_credito"],
-             p["dias_pedido"], p["dias_entrega"]))
-        ids_prov[p["nombre"].upper()] = cur.lastrowid
+             p["dias_pedido"], p["dias_entrega"], pv.ORIGEN_HOJA))
+        if not cur.rowcount:
+            fichas_conservadas["proveedores"] += 1
+        fila = cur.execute("SELECT id FROM pv_proveedor WHERE nombre = ?",
+                           (p["nombre"],)).fetchone()
+        if fila:
+            ids_prov[p["nombre"].upper()] = fila[0]
 
     for p in datos["productos"]:
         cur.execute(
-            """INSERT INTO pv_producto (codigo, descripcion, unidad, departamento, area,
-                   valor_unitario, proveedor_id)
-               VALUES (?,?,?,?,?,?,?)""",
+            """INSERT OR IGNORE INTO pv_producto (codigo, descripcion, unidad,
+                   departamento, area, valor_unitario, proveedor_id, origen)
+               VALUES (?,?,?,?,?,?,?,?)""",
             (p["codigo"], p["descripcion"], p["unidad"], p["departamento"], p["area"],
-             p["valor_unitario"], ids_prov.get(p["proveedor"].upper())))
+             p["valor_unitario"], ids_prov.get(p["proveedor"].upper()), pv.ORIGEN_HOJA))
+        if not cur.rowcount:
+            fichas_conservadas["productos"] += 1
 
     # Los niveles se reemplazan enteros, como el resto de lo que manda la hoja. Se usa
     # OR REPLACE porque la misma (codigo, bodega) puede venir en dos pestañas si alguien
@@ -419,6 +559,11 @@ def cargar(conn, datos, usuario=None):
             "recibos_conservados": conservados,
             "recibos_previos": sum(len(v) for v in recibos.values()),
             "productos": len(datos["productos"]),
+            # LAS FICHAS QUE LA HOJA NO PISÓ porque aquí ya había una creada o corregida
+            # desde la pantalla. No es un error, pero callarlo dejaría a alguien creyendo
+            # que importó un precio que no importó.
+            "fichas_de_la_app": fichas_conservadas["productos"],
+            "proveedores_de_la_app": fichas_conservadas["proveedores"],
             "niveles": niveles_guardados,
             "niveles_repetidos": len(datos.get("niveles") or []) - niveles_guardados,
             "cuentas": len(datos["cuentas"]),

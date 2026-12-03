@@ -7338,12 +7338,165 @@ function pintarProveeduria() {
           Administrar:
           <button class="btn btn-primary" style="padding:2px 9px;font-size:11.5px;"
                   onclick="abrirProductoPv()">Nuevo producto</button>
+          <!-- DOS IMPORTACIONES DISTINTAS, y conviene que se noten distintas: «la hoja»
+               reemplaza el catálogo y el historial; «el conteo» no toca ni una ficha,
+               entra como un ajuste de inventario por bodega. -->
+          <label class="btn" style="padding:2px 9px;font-size:11.5px;cursor:pointer;margin:0;"
+                 title="Subir el conteo físico para poner las existencias al día">
+            Subir conteo físico
+            <input type="file" accept=".xlsx,.xlsm" style="display:none;"
+                   onchange="leerConteoPv(this)">
+          </label>
           <button class="btn" style="padding:2px 9px;font-size:11.5px;"
                   onclick="abrirImportarProveeduria()">Importar la hoja</button>
           <button class="btn" style="padding:2px 9px;font-size:11.5px;"
                   onclick="descargarRevisionesPv()">Bajar la lista por revisar</button>
         </p>` : ""}
     </div>`;
+}
+
+// ---------- El conteo físico: subir lo contado y poner el inventario al día ----------
+//
+// DOS PASOS: se lee el archivo y se enseña QUÉ CAMBIARÍA; aplicar es otro botón. Un
+// conteo se pasa a Excel de noche, y la columna equivocada o el archivo del mes pasado
+// dejan la bodega en cualquier cosa — la forma de enterarse sería encontrarla vacía.
+async function leerConteoPv(campo) {
+  const archivo = campo.files && campo.files[0];
+  campo.value = "";
+  if (!archivo) return;
+  avisar("Leyendo el conteo…");
+  const cuerpo = new FormData();
+  cuerpo.append("file", archivo, archivo.name);
+  const res = await fetchAuth(`${API}/api/proveeduria/conteo/leer`,
+                              { method: "POST", body: cuerpo });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo leer", true);
+    return;
+  }
+  const d = await res.json();
+  window._pvConteo = d;
+  pintarConteoPv(archivo.name);
+}
+
+function pintarConteoPv(nombre) {
+  const d = window._pvConteo || {};
+  const cambian = (d.lineas || []).filter(l => l.diferencia !== 0);
+  const suben = cambian.filter(l => l.diferencia > 0);
+  const bajan = cambian.filter(l => l.diferencia < 0);
+  const fondo = document.createElement("div");
+  fondo.className = "modal-fondo"; fondo.id = "modal-pv-conteo";
+  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:760px;">
+    <div class="modal-encabezado">
+      <div><p class="title">Conteo físico</p>
+        <p class="subtitle">${escaparHTML(nombre || "")} · nada se aplicó todavía</p></div>
+      <button class="btn" onclick="document.getElementById('modal-pv-conteo').remove()">Cerrar</button>
+    </div>
+    <div class="modal-cuerpo">
+      <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));">
+        <div class="stat"><p class="stat-label">Líneas leídas</p>
+          <p class="stat-value">${(d.lineas || []).length}</p></div>
+        <div class="stat"><p class="stat-label">Cambian</p>
+          <p class="stat-value">${cambian.length}</p>
+          <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">
+            ${suben.length} suben · ${bajan.length} bajan</p></div>
+        <div class="stat"><p class="stat-label">Sin ficha</p>
+          <p class="stat-value">${(d.sin_ficha || []).length}</p>
+          <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">no se aplican</p></div>
+        <div class="stat"><p class="stat-label">No se entendieron</p>
+          <p class="stat-value">${(d.rechazos || []).length}</p></div>
+      </div>
+
+      ${(d.bodegas || []).length ? `<table style="margin-top:12px;">
+        <tr><th>Bodega</th><th>Líneas</th><th>Suben</th><th>Bajan</th><th>Iguales</th></tr>
+        ${d.bodegas.map(b => `<tr>
+          <td>${escaparHTML(b.bodega)}${b.desconocida
+            ? ' <span class="badge" style="background:#E5A93B;color:#3A2B08;" title="Ninguna ficha ni movimiento usa esta bodega: puede estar mal escrita">bodega nueva</span>' : ""}</td>
+          <td>${b.lineas}</td><td>${b.suben}</td><td>${b.bajan}</td>
+          <td style="color:var(--muted);">${b.iguales}</td>
+        </tr>`).join("")}
+      </table>` : ""}
+
+      <!-- LO QUE NO SE VA A APLICAR, ANTES DE APLICAR. Un código sin ficha no se crea
+           solo: es casi siempre un código mal escrito, y darle ficha automáticamente
+           crearía un producto fantasma que a partir de ahí parece legítimo. -->
+      ${(d.sin_ficha || []).length ? `
+        <div style="background:var(--warn-bg);color:var(--warn-text);border-radius:8px;
+             padding:9px 11px;margin-top:12px;font-size:12px;">
+          <strong>${d.sin_ficha.length} código(s) no están en el catálogo</strong> y no se
+          van a aplicar: ${escaparHTML(d.sin_ficha.slice(0, 8).map(x => x.codigo).join(", "))}${
+            d.sin_ficha.length > 8 ? ` y ${d.sin_ficha.length - 8} más` : ""}.
+          <br>Si son productos de verdad, creálos con «Nuevo producto» y volvé a subir el
+          archivo. Si están mal escritos, corregilos en el Excel.
+        </div>` : ""}
+
+      ${cambian.length ? `
+        <p style="font-weight:600;margin:14px 0 4px;font-size:13px;">Lo que va a cambiar</p>
+        <div style="max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:8px;">
+          <table style="margin:0;">
+            <tr><th>Bodega</th><th>Producto</th><th>Hay</th><th>Contado</th><th>Dif.</th></tr>
+            ${cambian.slice(0, 300).map(l => `<tr>
+              <td style="font-size:11.5px;color:var(--muted);">${escaparHTML(l.bodega)}</td>
+              <td>${escaparHTML(l.descripcion)}
+                <span style="color:var(--muted);font-family:monospace;font-size:11px;">${escaparHTML(l.codigo)}</span></td>
+              <td>${l.hay}</td><td>${l.contado}</td>
+              <td style="font-weight:600;color:${l.diferencia > 0 ? "var(--ok-text, #2E7D32)" : "var(--warn-text)"};">
+                ${l.diferencia > 0 ? "+" : ""}${l.diferencia}</td>
+            </tr>`).join("")}
+          </table>
+        </div>
+        ${cambian.length > 300 ? `<p style="font-size:11.5px;color:var(--muted);margin:4px 0 0;">
+          Se enseñan las 300 primeras de ${cambian.length}. Se aplican todas.</p>` : ""}`
+        : `<p class="empty" style="padding:16px 0;">Lo contado coincide con lo que dice el
+           sistema: no hay nada que ajustar.</p>`}
+
+      <label style="font-size:12px;display:block;margin-top:12px;">Nota
+        <input id="pv-conteo-nota" placeholder="quién contó, qué día…"
+               style="font:inherit;font-size:12.5px;padding:4px 7px;width:100%;"></label>
+
+      <p style="margin:14px 0 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button class="btn btn-primary" ${cambian.length ? "" : "disabled"}
+          onclick="aplicarConteoPv()">Aplicar a ${(d.bodegas || []).length} bodega(s)</button>
+        <span style="font-size:11.5px;color:var(--muted);">
+          Entra como un ajuste de inventario por bodega, con su documento y su
+          diferencia. No toca ninguna ficha.</span>
+      </p>
+    </div></div>`;
+  document.body.appendChild(fondo);
+}
+
+async function aplicarConteoPv() {
+  const d = window._pvConteo || {};
+  // SOLO LO QUE CAMBIA Y SOLO LO QUE TIENE FICHA: es exactamente lo que se acaba de
+  // enseñar. Mandar lo demás sería aplicar algo que nadie miró.
+  const lineas = (d.lineas || []).filter(l => l.diferencia !== 0)
+    .map(l => ({ bodega: l.bodega, codigo: l.codigo, contado: l.contado }));
+  if (!lineas.length) { avisar("No hay nada que aplicar", true); return; }
+  if (!confirm(`Se van a ajustar ${lineas.length} producto(s) en `
+               + `${(d.bodegas || []).length} bodega(s).\n\n`
+               + "Queda un ajuste de inventario por bodega, con la diferencia de cada "
+               + "línea. ¿Aplicar?")) return;
+  avisar("Aplicando el conteo…");
+  const res = await fetchAuth(`${API}/api/proveeduria/conteo/aplicar`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      lineas,
+      observaciones: (document.getElementById("pv-conteo-nota") || {}).value || "",
+    }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo aplicar", true);
+    return;
+  }
+  const r = await res.json();
+  document.getElementById("modal-pv-conteo")?.remove();
+  avisar(`${(r.documentos || []).length} ajuste(s) registrados`);
+  // LO QUE FALLÓ Y LO QUE DEJÓ UNA BODEGA EN NEGATIVO SE DICE, no se calla: son las dos
+  // cosas que después aparecen como un inventario que nadie entiende.
+  const problemas = [...(r.fallos || []).map(f => `${f.bodega}: ${f.motivo}`),
+                     ...(r.avisos || [])];
+  if (problemas.length) avisarDeLaBodegaPv(problemas);
+  await loadProveeduria();
 }
 
 // ---------- La ficha de un producto: alta, corrección y baja ----------
@@ -7403,16 +7556,26 @@ async function abrirProductoPv(codigo) {
                  value="${f.valor_unitario != null ? (f.valor_unitario / 100) : ""}"
                  style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
         <label style="font-size:12px;">Proveedor
-          <select id="pv-p-prov" style="font:inherit;font-size:13px;padding:4px 7px;width:100%;">
-            <option value="">— sin proveedor —</option>
-            ${(d.proveedores || []).map(pr => `<option value="${pr.id}"${
-              pr.id === f.proveedor_id ? " selected" : ""}>${escaparHTML(pr.nombre)}</option>`).join("")}
-          </select></label>
+          <span style="display:flex;gap:5px;">
+            <select id="pv-p-prov" style="font:inherit;font-size:13px;padding:4px 7px;flex:1;min-width:0;">
+              <option value="">— sin proveedor —</option>
+              ${(d.proveedores || []).map(pr => `<option value="${pr.id}"${
+                pr.id === f.proveedor_id ? " selected" : ""}>${escaparHTML(pr.nombre)}</option>`).join("")}
+            </select>
+            <!-- CREARLO SIN SALIR DE AQUÍ. Es donde se descubre que falta: se abre la
+                 lista para elegirlo y no está. Mandando a otra pantalla, lo escrito en
+                 esta ficha se pierde. -->
+            <button class="btn" style="padding:2px 9px;" title="Crear un proveedor nuevo"
+              onclick="nuevoProveedorPv()">+</button>
+          </span></label>
       </div>
       <!-- EL PRECIO EN COLONES, no en céntimos. Dentro se guarda en enteros para que la
            suma de 1.400 productos cuadre, pero eso es asunto del sistema: quien escribe
            la ficha tiene la factura delante, y ahí dice colones. -->
       <p style="font-size:11.5px;color:var(--muted);margin:9px 0 0;">
+        ${!(d.proveedores || []).length ? `<span style="color:var(--warn-text);">
+          <strong>No hay ningún proveedor cargado todavía</strong>, por eso la lista solo
+          ofrece «sin proveedor». Creá uno con el <strong>+</strong> de al lado.</span><br>` : ""}
         Un producto sin precio se puede mover y contar igual, pero el pedido sugerido no
         va a poder decir cuánto cuesta y la orden de compra sale con ese renglón en blanco.
         ${codigo && d.movimientos ? `<br>Tiene <strong>${d.movimientos}</strong>
@@ -7428,6 +7591,44 @@ async function abrirProductoPv(codigo) {
       </p>
     </div></div>`;
   document.body.appendChild(fondo);
+}
+
+// CREAR UN PROVEEDOR SIN SALIR DE LA FICHA DEL PRODUCTO.
+//
+// Es donde se descubre que falta: se abre la lista para elegirlo y no está. Hasta ahora
+// los 37 que hay entraron con la hoja, así que uno nuevo obligaba a abrir el Excel e
+// importar el archivo entero — con la ficha a medio llenar, que se perdía.
+//
+// Se pide el NOMBRE y el CORREO y nada más. El correo porque es a donde le va a llegar la
+// orden de compra cuando se apruebe; el resto de la ficha —condición, días de crédito—
+// se corrige después y no hace falta para que el producto quede ligado.
+async function nuevoProveedorPv() {
+  const nombre = prompt("Nombre del proveedor:");
+  if (!nombre || !nombre.trim()) return;
+  const correo = prompt(
+    `Correo de ${nombre.trim()} (opcional).\n\n`
+    + "Es a donde se le va a mandar la orden de compra cuando se apruebe. "
+    + "Sin correo, la orden le llega solo a proveeduría.") || "";
+  const res = await fetchAuth(`${API}/api/proveeduria/proveedores`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nombre, correo }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo crear", true);
+    return;
+  }
+  const p = (await res.json()).proveedor;
+  // SE AGREGA A LA LISTA Y QUEDA ELEGIDO, sin recargar: lo escrito en la ficha sigue ahí.
+  const sel = document.getElementById("pv-p-prov");
+  if (sel) {
+    if (![...sel.options].some(o => o.value === String(p.id))) {
+      const op = document.createElement("option");
+      op.value = String(p.id); op.textContent = p.nombre;
+      sel.appendChild(op);
+    }
+    sel.value = String(p.id);
+  }
+  avisar(`${p.nombre} creado y elegido`);
 }
 
 async function guardarProductoPv(anterior) {
@@ -7738,30 +7939,76 @@ function pintarLineasPv() {
     <p class="empty" style="padding:12px 0;">Todavía no agregaste productos.
       <small>Buscalos arriba y tocá «Agregar».</small></p>` : `
     <table style="margin-top:10px;">
-      <tr><th>Producto</th><th>En bodega</th><th>${etiqueta}</th><th></th></tr>
+      <tr><th>Producto</th><th>En bodega</th>${esAjuste ? "<th>Qué hago</th>" : ""}
+        <th>${etiqueta}</th><th></th></tr>
       ${m.lineas.map(l => `<tr>
         <td>${escaparHTML(l.descripcion)}
           <span style="color:var(--muted);font-family:monospace;font-size:11px;">${escaparHTML(l.codigo)}</span></td>
         <td style="color:var(--muted);">${l.stock} ${escaparHTML(l.unidad || "")}</td>
+        <!-- TRES FORMAS DE AJUSTAR, porque son tres situaciones de bodega distintas.
+             «Contado» es contar el estante; «Quitar» y «Agregar» son corregir sin
+             recontar —se rompieron tres, no hace falta volver a contar todo—. Sin esto
+             no había forma de bajar un producto que está en CERO, porque no existe un
+             contado menor que cero. -->
+        ${esAjuste ? `<td><select
+            onchange="modoLineaPv('${escaparAtributo(l.codigo)}', this.value)"
+            style="font:inherit;font-size:12px;padding:2px 4px;">
+            <option value="contado"${l.modo === "quitar" || l.modo === "agregar" ? "" : " selected"}>Quedan…</option>
+            <option value="quitar"${l.modo === "quitar" ? " selected" : ""}>Quitar…</option>
+            <option value="agregar"${l.modo === "agregar" ? " selected" : ""}>Agregar…</option>
+          </select></td>` : ""}
         <td><input inputmode="decimal" value="${escaparAtributo(l.valor)}"
               onchange="valorLineaPv('${escaparAtributo(l.codigo)}', this.value)"
               style="width:84px;text-align:right;font-size:13px;padding:3px 6px;"></td>
-        <td><button class="btn" style="padding:2px 8px;font-size:11px;"
-              onclick="quitarLineaPv('${escaparAtributo(l.codigo)}')">Quitar</button></td>
+        <!-- «×» Y NO «Quitar»: al lado de un ajuste que ahora SÍ puede quitar stock, un
+             botón llamado «Quitar» que solo saca el renglón de la lista es una trampa. -->
+        <td><button class="btn" style="padding:2px 9px;font-size:12px;"
+              title="Sacar este producto de la lista"
+              onclick="quitarLineaPv('${escaparAtributo(l.codigo)}')">×</button></td>
       </tr>`).join("")}
     </table>
     ${esAjuste ? `<p style="font-size:11.5px;color:var(--muted);margin:6px 0 0;">
-      Escribí lo que contaste, no la diferencia. Lo que coincida con el sistema no se
-      anota.</p>` : ""}`;
+      <strong>Quedan…</strong> es lo que contaste en el estante; el sistema saca la
+      diferencia y lo que coincida no se anota.
+      <strong>Quitar…</strong> y <strong>Agregar…</strong> son para corregir sin volver a
+      contar: escribís cuánto cambia, no el total.</p>` : ""}`;
+}
+
+// Descartar una orden sugerida que no se va a pedir, sin abrirla.
+//
+// Va sin abrir la orden a propósito: la decisión de descartarla ya se tomó mirando la
+// lista —proveedor, bodega, líneas y total están ahí— y obligar a abrirla para encontrar
+// el botón de borrar sería tres clics para no hacer nada.
+async function descartarSugeridaPv(id, numero, proveedor) {
+  if (!confirm(`Se descarta la orden ${numero} para ${proveedor || "sin proveedor"}.\n\n`
+               + "Nunca se mandó, así que no hay que avisarle a nadie. "
+               + "Se borra entera.\n\n¿Descartarla?")) return;
+  const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}`, { method: "DELETE" });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo descartar", true);
+    return;
+  }
+  avisar(`Orden ${numero} descartada`);
+  await loadProveeduria();
+  volverAPintarPv();
+}
+
+// Qué se hace con este renglón del ajuste: contar, quitar o agregar. Lo manda la pantalla
+// como una palabra y la CUENTA la hace el servidor: ver proveeduria._diferencia_de_ajuste.
+function modoLineaPv(codigo, modo) {
+  const l = (window._pvMov.lineas || []).find(x => x.codigo === codigo);
+  if (l) l.modo = modo;
 }
 
 async function guardarMovimientoPv() {
   const m = window._pvMov;
   const esAjuste = m.tipo === "AJUSTE INVENTARIO";
-  const campo = esAjuste ? "contado" : "cantidad";
   const lineas = m.lineas
     .filter(l => String(l.valor).trim() !== "")
-    .map(l => ({ codigo: l.codigo, [campo]: l.valor }));
+    .map(l => ({ codigo: l.codigo,
+                 [esAjuste ? (l.modo === "quitar" ? "quitar"
+                            : l.modo === "agregar" ? "agregar" : "contado")
+                           : "cantidad"]: l.valor }));
   if (!lineas.length) { avisar("Poné la cantidad de al menos un producto", true); return; }
   const res = await fetchAuth(`${API}/api/proveeduria/movimiento`, {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -8083,8 +8330,18 @@ function pintarSugeridoPv() {
               : pvColones(o.total) + (o.lineas_sin_precio
                  ? ` <span style="color:var(--muted);font-size:11px;">(faltan ${
                      o.lineas_sin_precio})</span>` : "")}</td>
-            <td><button class="btn btn-primary" style="padding:2px 9px;font-size:11.5px;"
-                  onclick="abrirOrdenPv(${o.id})">Revisar y aprobar</button></td>
+            <td style="white-space:nowrap;">
+              <button class="btn btn-primary" style="padding:2px 9px;font-size:11.5px;"
+                onclick="abrirOrdenPv(${o.id})">Revisar y aprobar</button>
+              <!-- DESCARTAR LA SUGERENCIA QUE NO SE VA A PEDIR. Nunca salió —el proveedor
+                   no la tiene— así que se borra entera sin dejar nada colgando. Sin esto,
+                   la única salida era aprobarla (y mandarle al proveedor algo que nadie
+                   quería) o dejarla para siempre en la lista de pendientes, donde infla
+                   el «en camino» de la bodega y hace que no se pida lo que sí falta. -->
+              <button class="btn" style="padding:2px 9px;font-size:11.5px;color:var(--warn-text);"
+                title="No se va a pedir: se borra la orden"
+                onclick="descartarSugeridaPv(${o.id}, '${escaparAtributo(o.numero || "")}', '${escaparAtributo(o.proveedor || "")}')"
+                >Descartar</button></td>
           </tr>`).join("")}
         </table>
       </div>` : ""}
