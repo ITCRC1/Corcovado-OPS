@@ -2168,8 +2168,19 @@ def la_pantalla_abre_en_el_dia_y_deja_llegar_a_lo_pendiente(c):
     with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()
 
-    c.cierto('window._pvFiltroCompras = { vista: "dia"' in pantalla,
+    c.cierto('window._pvFiltroCompras = {\n  vista: "dia"' in pantalla,
              "la lista abre en el dia")
+    # CADA VISTA CON SUS PROPIAS FECHAS. Lo pidio el lodge: «un filtro de fechas propio
+    # de ese boton sin que afecte el principal». Con un solo juego, acotar «Esperando
+    # mercaderia» a una semana cambiaba tambien el dia que se estaba mirando.
+    for campo in ("pend_desde", "pend_hasta", "pend_todas",
+                  "todas_desde", "todas_hasta", "todas_todas"):
+        c.cierto(campo in pantalla, f"«Esperando» y «Todas» llevan su {campo}")
+    sub = pantalla[pantalla.find("function rangoPropioPv("):]
+    sub = sub[:sub.find("\n}")]
+    c.cierto("pend" in sub and "todas" in sub, "y se escriben por separado")
+    c.cierto("f.fecha" not in sub and "f.desde" not in sub,
+             "sin tocar las fechas del filtro principal, que es lo que se pidio")
     i = pantalla.find("function pintarComprasPv(")
     lista = pantalla[i:pantalla.find("async function descargarOrdenPv(", i)]
     c.cierto(i > 0 and "verComprasPv({vista:'dia', fecha:this.value})" in lista,
@@ -2218,11 +2229,20 @@ def la_pantalla_abre_en_el_dia_y_deja_llegar_a_lo_pendiente(c):
 
     # Y una orden recien creada tiene que SALIR en la lista. Con el filtro puesto en otro
     # dia, crearla dejaba un aviso de «orden creada» y una lista donde no estaba.
-    for crear in ("guardarNuevaCompraPv", "generarOrdenesPv"):
-        i = pantalla.find(f"function {crear}(")
-        cuerpo = pantalla[i:pantalla.find("\n}", pantalla.find("verComprasPv(", i))]
-        c.cierto(i > 0 and 'verComprasPv({ vista: "dia"' in cuerpo,
-                 f"{crear} deja la lista en el dia de la orden nueva")
+    i = pantalla.find("function guardarNuevaCompraPv(")
+    cuerpo = pantalla[i:pantalla.find("\n}", pantalla.find("verComprasPv(", i))]
+    c.cierto(i > 0 and 'verComprasPv({ vista: "dia"' in cuerpo,
+             "guardarNuevaCompraPv deja la lista en el dia de la orden nueva")
+    # GENERAR EN LOTE SE QUEDA EN «QUE PEDIR», que es otra cosa: ahi es donde ahora
+    # aparecen para aprobarlas. Saltando a la pestaña de ordenes, las recien generadas
+    # quedaban mezcladas con las 493 de la hoja y el paso siguiente -- revisarlas --
+    # empezaba buscandolas.
+    i = pantalla.find("async function generarOrdenesPv(")
+    gen = pantalla[i:pantalla.find("\n}\n", i)]
+    c.cierto(i > 0 and "verSugeridoPv(" in gen,
+             "generarOrdenesPv se queda en «Que pedir», donde se aprueban")
+    c.cierto("verComprasPv(" not in gen,
+             "y ya no salta a la pestaña de ordenes")
 
 
 # ---------------------------------------------------------------------------
@@ -3107,9 +3127,32 @@ def la_pantalla_genera_en_lote_pero_no_manda_nada(c):
     gen = pantalla[pantalla.find("async function generarOrdenesPv("):
                    pantalla.find("// ---------- Órdenes de compra ----------")]
     c.cierto("compras/lote" in gen, "contra el endpoint de lote")
-    c.cierto("quedan SOLICITADAS" in gen,
+    c.cierto("esperando aprobación" in gen and "nadie las mandó todavía" in gen,
              "y le dice a quien lo aprieta que nadie las mando")
     c.cierto("d.fallos" in gen, "lo que no salio se dice, con su motivo")
+
+    # Y APARECEN AHI MISMO PARA APROBARLAS. Lo pidio el lodge: «en que pedir debe
+    # aparecer la orden de compra por sugerencia para la aprobacion». Sin esto, una orden
+    # generada y olvidada se quedaba meses en «solicitada» sin que nadie lo notara: el
+    # sitio donde mirarla era otra pantalla, mezclada con las 493 de la hoja.
+    ver = pantalla[pantalla.find("async function verSugeridoPv("):]
+    ver = ver[:ver.find("\n}")]
+    c.cierto("estado=Solicitado" in ver,
+             "«Que pedir» pide las ordenes que nadie aprobo")
+    c.cierto("_pvPorAprobar" in ver, "y las guarda para pintarlas")
+    pin = pantalla[pantalla.find("function pintarSugeridoPv("):
+                   pantalla.find("async function generarOrdenesPv(")]
+    c.cierto("esperando aprobación" in pin, "las enseña con su cartel")
+    c.cierto("Revisar y aprobar" in pin, "y el boton para abrirlas")
+    c.cierto("abrirOrdenPv(" in pin,
+             "que abre la orden entera: aprobar sin verla no es aprobar")
+    # Y APROBAR NO ECHA DE LA LISTA. Se aprueba una tanda, y recargar siempre la pestaña
+    # de ordenes obligaba a volver a «Que pedir» despues de cada una.
+    c.cierto("function volverAPintarPv(" in pantalla, "se vuelve a la lista de donde se salio")
+    vol = pantalla[pantalla.find("function volverAPintarPv("):]
+    vol = vol[:vol.find("\n}")]
+    c.cierto('_pvVista === "sugerido"' in vol and "verSugeridoPv(" in vol,
+             "y si se estaba en «Que pedir», ahi se queda")
 
     # EL BOTON QUE NO EXISTE, y no puede aparecer por descuido: mandar en lote es lo
     # unico de esta pantalla que no se puede deshacer desde aqui.
@@ -3280,6 +3323,132 @@ def la_orden_generada_por_error_se_puede_borrar(c):
     # aqui no le avisa a nadie— y es justo lo que no se ve mirando la lista.
     c.cierto("Enviada por correo" in fn, "y mira si ya se le mando al proveedor")
     c.cierto("hay que llamarlo" in fn, "para decir que eso hay que resolverlo por telefono")
+    # SIN ESTO LA SIGUIENTE PRUEBA NO PUEDE EMPEZAR: base_limpia borra el archivo, y en
+    # Windows no se borra un archivo con una conexion abierta. No se noto mientras la
+    # prueba de al lado no abria base.
+    conn.close()
+
+
+def el_catalogo_se_edita_desde_la_pantalla(c):
+    """LO PIDIO EL LODGE: «una opcion en existencias para todos los departamentos para
+    agregar, editar o eliminar productos, precios, departamentos, codigos, unidad».
+
+    HASTA AHORA EL CATALOGO SOLO ENTRABA POR LA HOJA. Un producto nuevo obligaba a abrir
+    el Excel, agregarlo e importar el archivo entero -- o sea que en la practica no se
+    agregaba, y la salida se registraba contra un codigo parecido. Es la misma razon por
+    la que `registrar` se niega a crear la ficha sola: lo que faltaba no era inventar el
+    producto, era poder crearlo a proposito."""
+    conn, _, _ = _importar()
+    import main
+    import proveeduria as pv
+
+    # ALTA.
+    ficha, avisos = pv.guardar_producto(conn, {
+        "codigo": "cafe-01", "descripcion": "Café en grano", "unidad": "kg",
+        "departamento": "f&b", "area": "cocina", "precio": "8500.50"})
+    c.igual(ficha["codigo"], "CAFE-01", "el codigo se guarda normalizado")
+    c.igual(ficha["departamento"], "F&B", "y la bodega en mayusculas, como el resto")
+    # EL PRECIO EN CENTIMOS ENTEROS: con decimales en coma flotante, la suma de la
+    # inversion de 1.400 productos no cuadra con la de cada uno.
+    c.igual(ficha["valor_unitario"], 850050, "el precio entra en centimos enteros")
+
+    # SIN DESCRIPCION NO SE CREA: un codigo suelto no lo reconoce nadie.
+    for malo, trozo in (({"codigo": "X1"}, "descripción"),
+                        ({"descripcion": "Sin codigo"}, "código")):
+        try:
+            pv.guardar_producto(conn, malo)
+            c.cierto(False, f"deberia faltar: {trozo}")
+        except ValueError as e:
+            c.cierto(trozo in str(e), f"se pide la {trozo}")
+
+    # NO SE CREA UN DUPLICADO EN SILENCIO, y se dice cual es el que ya estaba: casi
+    # siempre el producto existia y se estaba por partir el stock en dos mitades.
+    try:
+        pv.guardar_producto(conn, {"codigo": "ARSU", "descripcion": "Otro arroz"})
+        c.cierto(False, "no deberia dejar duplicar un codigo")
+    except ValueError as e:
+        c.cierto("Arroz Sushi" in str(e), "dice cual es el producto que ya tenia ese codigo")
+
+    # EDICION.
+    ficha, _ = pv.guardar_producto(conn, {
+        "codigo_anterior": "CAFE-01", "codigo": "CAFE-01",
+        "descripcion": "Café en grano premium", "unidad": "KG",
+        "departamento": "BAR", "precio": "9000"})
+    c.igual(ficha["descripcion"], "Café en grano premium", "se corrige la descripcion")
+    c.igual(ficha["departamento"], "BAR", "y la bodega")
+    c.igual(pv.cuantas_fichas(conn) if hasattr(pv, "cuantas_fichas") else
+            conn.execute("SELECT COUNT(*) FROM pv_producto WHERE codigo LIKE 'CAFE%'")
+            .fetchone()[0], 1, "sin crear una segunda ficha")
+
+    # RENOMBRAR ARRASTRA EL HISTORIAL. El codigo se guarda COMO TEXTO en cada movimiento:
+    # cambiarlo solo en la ficha dejaria el stock colgado de un codigo sin ficha. Ese
+    # problema ya existe y esta medido -- 68 codigos huerfanos en la hoja del lodge -- y
+    # no hay que fabricar mas.
+    pv.registrar(conn, "ORDEN INTERNA", "F&B", [{"codigo": "ARSU", "cantidad": 2}],
+                 usuario="pruebas")
+    antes = _stock(pv.existencias(conn, departamento="F&B"))["ARSU"]
+    _, avisos = pv.guardar_producto(conn, {
+        "codigo_anterior": "ARSU", "codigo": "ARROZ-SUSHI",
+        "descripcion": "Arroz Sushi", "unidad": "KG", "departamento": "F&B"})
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_movimiento WHERE codigo = 'ARSU'")
+            .fetchone()[0], 0, "no queda ningun movimiento con el codigo viejo")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARROZ-SUSHI"], antes,
+            "y el stock sigue siendo el mismo, ahora bajo el codigo nuevo")
+    c.cierto(any("ARROZ-SUSHI" in a for a in avisos),
+             "y se avisa de que el historial se movio, en vez de hacerlo en silencio")
+
+    # BAJA. CON HISTORIAL NO SE BORRA, SE DESACTIVA: los movimientos guardan el codigo
+    # como texto, asi que borrar la ficha no borra el stock, lo deja sin nombre.
+    r = pv.borrar_producto(conn, "ARROZ-SUSHI")
+    c.cierto(not r["borrado"], "la que tiene movimientos no se borra")
+    c.cierto(r["movimientos"] > 0 and "desactiv" in r["detalle"],
+             "se desactiva, y se dice por que")
+    c.igual(conn.execute("SELECT activo FROM pv_producto WHERE codigo = 'ARROZ-SUSHI'")
+            .fetchone()[0], 0, "queda inactiva")
+    c.cierto(conn.execute("SELECT COUNT(*) FROM pv_movimiento WHERE codigo='ARROZ-SUSHI'")
+             .fetchone()[0] > 0, "y sus movimientos siguen ahi, con nombre")
+
+    # SIN HISTORIAL SI SE BORRA ENTERA: es el caso real de esto, el producto que se acaba
+    # de crear con el codigo mal escrito.
+    pv.guardar_producto(conn, {"codigo": "TYPO-9", "descripcion": "Se escribio mal"})
+    r = pv.borrar_producto(conn, "TYPO-9")
+    c.cierto(r["borrado"], "la que nunca se movio se borra entera")
+    c.igual(pv._producto(conn, "TYPO-9"), None, "y deja de existir")
+
+    # LOS ENDPOINTS, con las listas que la pantalla necesita para llenar el formulario.
+    # Despues de cerrar la conexion de la prueba: main abre la suya, y las dos sobre el
+    # mismo archivo se estorban en Windows.
+    conn.close()
+    d = main.proveeduria_ficha_producto(codigo="CAFE-01", user=USUARIO)
+    c.igual(d["producto"]["descripcion"], "Café en grano premium", "la ficha se lee")
+    c.igual(d["movimientos"], 0, "con cuantos movimientos tiene, que decide si se borra")
+    c.cierto("BAR" in d["bodegas"], "y las bodegas que de verdad se usan")
+    c.cierto(len(d["unidades"]) > 0, "las unidades tambien")
+    # Salen de lo cargado y no escritas a mano en el navegador: el dia que el lodge
+    # estrene una bodega habria que tocar el codigo para poder elegirla.
+    c.cierto("proveedores" in d, "y los proveedores, para poder ligarlo")
+
+    # Y LA PANTALLA, desde Existencias, que es donde se descubre el problema.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function abrirProductoPv(" in pantalla, "la ficha se abre desde la pantalla")
+    c.cierto("Nuevo producto" in pantalla, "con su boton de alta")
+    c.cierto('onclick="abrirProductoPv(\'${escaparAtributo(f.codigo)}\')"' in pantalla,
+             "y uno por fila para corregirla")
+    fn = pantalla[pantalla.find("async function abrirProductoPv("):
+                  pantalla.find("async function guardarProductoPv(")]
+    for campo in ("pv-p-codigo", "pv-p-desc", "pv-p-unidad", "pv-p-depto", "pv-p-area",
+                  "pv-p-precio", "pv-p-prov"):
+        c.cierto(campo in fn, f"el formulario lleva {campo}")
+    # EL PRECIO SE ENSEÑA EN COLONES aunque por dentro sean centimos: quien escribe la
+    # ficha tiene la factura delante, y ahi dice colones.
+    c.cierto("f.valor_unitario / 100" in fn, "el precio se enseña en colones")
+    bor = pantalla[pantalla.find("async function borrarProductoPv("):]
+    bor = bor[:bor.find("\n}")]
+    c.cierto("if (!confirm(" in bor, "borrar pregunta antes")
+    c.cierto("movimientos" in bor and "se desactiva" in bor,
+             "y la pregunta dice lo que va a pasar de verdad, que no es lo mismo segun "
+             "el historial")
 
 
 def la_factura_se_fotografia_con_la_camara(c):
@@ -3642,6 +3811,7 @@ PRUEBAS = [
     el_correo_lo_manda_el_script_y_nadie_mas,
     el_script_de_google_manda_la_orden_con_el_pdf_adjunto,
     la_orden_generada_por_error_se_puede_borrar,
+    el_catalogo_se_edita_desde_la_pantalla,
     la_factura_se_fotografia_con_la_camara,
 ]
 

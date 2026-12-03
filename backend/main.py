@@ -1921,6 +1921,80 @@ def proveeduria_correo_rehacer(user: dict = Depends(exige("usuarios", escribir=T
         conn.close()
 
 
+@app.get("/api/proveeduria/productos")
+def proveeduria_ficha_producto(codigo: str = "",
+                               user: dict = Depends(exige("proveeduria"))):
+    """La ficha de un producto y las listas para llenarla, en una sola llamada.
+
+    Las listas van aquí y no se escriben en la pantalla porque son del lodge, no del
+    programa: las bodegas, las áreas y las unidades que de verdad se usan salen de lo que
+    ya hay cargado. Escritas a mano en el navegador, el día que el lodge estrene una
+    bodega habría que tocar el código para poder elegirla.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        ficha = pv._producto(conn, codigo) if codigo else None
+        if codigo and not ficha:
+            raise HTTPException(status_code=404, detail="Ese producto no existe")
+        usos = conn.execute("SELECT COUNT(*) FROM pv_movimiento WHERE codigo = ?",
+                            (pv.normalizar_codigo(codigo),)).fetchone()[0] if codigo else 0
+        def columna(nombre):
+            return [r[0] for r in conn.execute(
+                f"SELECT DISTINCT {nombre} FROM pv_producto "
+                f"WHERE {nombre} IS NOT NULL AND {nombre} != '' ORDER BY {nombre}")]
+        return {
+            "producto": dict(ficha) if ficha else None,
+            # CUÁNTOS MOVIMIENTOS TIENE: es lo que decide si borrarlo lo borra o lo
+            # desactiva, y la pantalla tiene que poder decirlo ANTES de preguntar.
+            "movimientos": usos,
+            "bodegas": columna("departamento"),
+            "areas": columna("area"),
+            "unidades": columna("unidad"),
+            "proveedores": [dict(r) for r in conn.execute(
+                "SELECT id, nombre FROM pv_proveedor WHERE activo = 1 ORDER BY nombre")],
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/proveeduria/productos")
+def proveeduria_guardar_producto(payload: dict,
+                                 user: dict = Depends(exige("proveeduria",
+                                                            escribir=True))):
+    """Crea un producto del catálogo o corrige su ficha.
+
+    HASTA AHORA EL CATÁLOGO SOLO ENTRABA POR LA HOJA: un producto nuevo obligaba a abrir
+    el Excel, agregarlo e importar el archivo entero. En la práctica eso quiere decir que
+    no se agregaba, y la salida se registraba contra un código parecido.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        ficha, avisos = pv.guardar_producto(conn, payload, usuario=user.get("usuario"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok", "producto": ficha, "avisos": avisos}
+
+
+@app.delete("/api/proveeduria/productos/{codigo}")
+def proveeduria_borrar_producto(codigo: str,
+                                user: dict = Depends(exige("proveeduria",
+                                                           escribir=True))):
+    """Da de baja un producto: lo borra si nunca se movió, lo desactiva si ya tiene
+    historial. Ver `pv.borrar_producto` para por qué no es lo mismo."""
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        return {"status": "ok", "resultado": pv.borrar_producto(conn, codigo)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
 @app.post("/api/proveeduria/importar")
 async def proveeduria_importar(file: UploadFile = File(...),
                                user: dict = Depends(exige("proveeduria",

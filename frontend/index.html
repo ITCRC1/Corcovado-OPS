@@ -7289,7 +7289,7 @@ function pintarProveeduria() {
         <tr><th>Código</th><th>Producto</th>${esGeneral ? "<th>Depto.</th>" : ""}
           <th>Unidad</th><th>Entró</th><th>Salió</th><th>Stock</th>
           ${!esGeneral ? "<th>Mín.</th><th>Máx.</th>" : ""}
-          <th>Valor unit.</th><th>Inversión</th></tr>
+          <th>Valor unit.</th><th>Inversión</th>${puede ? "<th></th>" : ""}</tr>
         ${d.filas.map(f => `<tr${f.stock < 0 ? ' class="fila-sale"' : ""}>
           <td style="font-family:monospace;font-size:11.5px;">${escaparHTML(f.codigo)}</td>
           <td>${escaparHTML(f.descripcion || "")}
@@ -7316,6 +7316,15 @@ function pintarProveeduria() {
           <td>${f.inversion === null
                 ? '<span style="font-size:11px;color:var(--muted);" title="El producto no tiene precio en la hoja">sin precio</span>'
                 : pvColones(f.inversion)}</td>
+          <!-- CORREGIR LA FICHA DESDE DONDE SE VE EL PROBLEMA. Quien mira el inventario
+               es quien descubre que a un producto le falta el precio, que la unidad dice
+               «UNIDAD» cuando se compra por caja, o que el código está mal escrito. En
+               otra pantalla no se corregiría nunca. -->
+          ${puede ? `<td style="white-space:nowrap;">
+            <button class="btn" style="padding:1px 7px;font-size:11px;"
+              title="Corregir la ficha de este producto"
+              onclick="abrirProductoPv('${escaparAtributo(f.codigo)}')">Editar</button>
+          </td>` : ""}
         </tr>`).join("")}
       </table>`}`}
 
@@ -7327,12 +7336,144 @@ function pintarProveeduria() {
                   display:flex;gap:8px;flex-wrap:wrap;align-items:center;
                   font-size:11.5px;color:var(--muted);">
           Administrar:
+          <button class="btn btn-primary" style="padding:2px 9px;font-size:11.5px;"
+                  onclick="abrirProductoPv()">Nuevo producto</button>
           <button class="btn" style="padding:2px 9px;font-size:11.5px;"
                   onclick="abrirImportarProveeduria()">Importar la hoja</button>
           <button class="btn" style="padding:2px 9px;font-size:11.5px;"
                   onclick="descargarRevisionesPv()">Bajar la lista por revisar</button>
         </p>` : ""}
     </div>`;
+}
+
+// ---------- La ficha de un producto: alta, corrección y baja ----------
+//
+// HASTA AHORA EL CATÁLOGO SOLO ENTRABA POR LA HOJA. Un producto nuevo obligaba a abrir el
+// Excel, agregarlo e importar el archivo entero — o sea que en la práctica no se agregaba,
+// y la salida se registraba contra un código parecido.
+//
+// Se abre DESDE EXISTENCIAS, que es donde se descubre el problema: quien mira el
+// inventario es quien ve que a un producto le falta el precio, que la unidad dice
+// «UNIDAD» cuando se compra por caja, o que el código está mal escrito.
+async function abrirProductoPv(codigo) {
+  const p = new URLSearchParams();
+  if (codigo) p.set("codigo", codigo);
+  const res = await fetchAuth(`${API}/api/proveeduria/productos?${p}`);
+  if (!res.ok) { avisar("No se pudo abrir la ficha", true); return; }
+  const d = await res.json();
+  const f = d.producto || {};
+  const lista = (id, valores) => `<datalist id="${id}">${
+    (valores || []).map(v => `<option value="${escaparAtributo(v)}">`).join("")}</datalist>`;
+
+  const fondo = document.createElement("div");
+  fondo.className = "modal-fondo"; fondo.id = "modal-pv-producto";
+  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:560px;">
+    <div class="modal-encabezado">
+      <div><p class="title">${codigo ? "Ficha del producto" : "Nuevo producto"}</p>
+        <p class="subtitle">${codigo
+          ? escaparHTML(f.descripcion || "") + " · " + escaparHTML(f.codigo || "")
+          : "Se agrega al catálogo. Desde ahí se puede mover, pedir y contar."}</p></div>
+      <button class="btn" onclick="document.getElementById('modal-pv-producto').remove()">Cerrar</button>
+    </div>
+    <div class="modal-cuerpo">
+      ${lista("pv-l-bodegas", d.bodegas)}${lista("pv-l-areas", d.areas)}${lista("pv-l-unidades", d.unidades)}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:9px;">
+        <label style="font-size:12px;">Código
+          <input id="pv-p-codigo" value="${escaparAtributo(f.codigo || "")}"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+        <label style="font-size:12px;">Unidad
+          <input id="pv-p-unidad" list="pv-l-unidades" value="${escaparAtributo(f.unidad || "")}"
+                 placeholder="KG, UNIDAD, CAJA…"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+      </div>
+      <label style="font-size:12px;display:block;margin-top:9px;">Descripción
+        <input id="pv-p-desc" value="${escaparAtributo(f.descripcion || "")}"
+               style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:9px;margin-top:9px;">
+        <label style="font-size:12px;">Bodega
+          <input id="pv-p-depto" list="pv-l-bodegas" value="${escaparAtributo(f.departamento || "")}"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+        <label style="font-size:12px;">Área
+          <input id="pv-p-area" list="pv-l-areas" value="${escaparAtributo(f.area || "")}"
+                 placeholder="COCINA, BAR…"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+        <label style="font-size:12px;">Precio unitario (₡)
+          <input id="pv-p-precio" inputmode="decimal"
+                 value="${f.valor_unitario != null ? (f.valor_unitario / 100) : ""}"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+        <label style="font-size:12px;">Proveedor
+          <select id="pv-p-prov" style="font:inherit;font-size:13px;padding:4px 7px;width:100%;">
+            <option value="">— sin proveedor —</option>
+            ${(d.proveedores || []).map(pr => `<option value="${pr.id}"${
+              pr.id === f.proveedor_id ? " selected" : ""}>${escaparHTML(pr.nombre)}</option>`).join("")}
+          </select></label>
+      </div>
+      <!-- EL PRECIO EN COLONES, no en céntimos. Dentro se guarda en enteros para que la
+           suma de 1.400 productos cuadre, pero eso es asunto del sistema: quien escribe
+           la ficha tiene la factura delante, y ahí dice colones. -->
+      <p style="font-size:11.5px;color:var(--muted);margin:9px 0 0;">
+        Un producto sin precio se puede mover y contar igual, pero el pedido sugerido no
+        va a poder decir cuánto cuesta y la orden de compra sale con ese renglón en blanco.
+        ${codigo && d.movimientos ? `<br>Tiene <strong>${d.movimientos}</strong>
+          movimiento(s) en el historial: si le cambiás el código, se cambia también en
+          ellos para que el stock no quede colgado del viejo.` : ""}
+      </p>
+      <p style="margin:14px 0 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button class="btn btn-primary" onclick="guardarProductoPv('${escaparAtributo(codigo || "")}')">
+          ${codigo ? "Guardar cambios" : "Crear producto"}</button>
+        ${codigo ? `<button class="btn" style="margin-left:auto;color:var(--warn-text);"
+          onclick="borrarProductoPv('${escaparAtributo(codigo)}', ${d.movimientos || 0})"
+          >${d.movimientos ? "Desactivar" : "Borrar"}</button>` : ""}
+      </p>
+    </div></div>`;
+  document.body.appendChild(fondo);
+}
+
+async function guardarProductoPv(anterior) {
+  const val = (x) => (document.getElementById(x) || {}).value || "";
+  const res = await fetchAuth(`${API}/api/proveeduria/productos`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      codigo_anterior: anterior, codigo: val("pv-p-codigo"),
+      descripcion: val("pv-p-desc"), unidad: val("pv-p-unidad"),
+      departamento: val("pv-p-depto"), area: val("pv-p-area"),
+      precio: val("pv-p-precio"), proveedor_id: val("pv-p-prov") || null,
+    }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo guardar", true);
+    return;
+  }
+  const d = await res.json();
+  document.getElementById("modal-pv-producto")?.remove();
+  avisar(`${escaparHTML(d.producto.descripcion)} guardado`);
+  // LOS AVISOS SE DICEN, no se callan: el renombre que arrastró el historial y el
+  // producto que quedó sin precio son los dos cosas que se descubren tarde.
+  if ((d.avisos || []).length) avisarDeLaBodegaPv(d.avisos);
+  await loadProveeduria();
+}
+
+async function borrarProductoPv(codigo, movimientos) {
+  // LA PREGUNTA DICE QUÉ VA A PASAR DE VERDAD, que no es lo mismo según el historial:
+  // con movimientos no se borra —dejaría ese stock sin nombre— sino que se desactiva.
+  const texto = movimientos
+    ? `«${codigo}» tiene ${movimientos} movimiento(s) en el historial, así que NO se `
+      + "borra: se desactiva. Deja de ofrecerse para movimientos nuevos y todo lo viejo "
+      + "se sigue leyendo.\n\n¿Desactivarlo?"
+    : `Se va a borrar «${codigo}» del catálogo. Nunca se movió, así que no queda nada `
+      + "colgando.\n\n¿Borrarlo?";
+  if (!confirm(texto)) return;
+  const res = await fetchAuth(`${API}/api/proveeduria/productos/${encodeURIComponent(codigo)}`,
+                              { method: "DELETE" });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo borrar", true);
+    return;
+  }
+  const d = await res.json();
+  document.getElementById("modal-pv-producto")?.remove();
+  avisar(d.resultado.detalle);
+  await loadProveeduria();
 }
 
 // QUÉ SE ESTÁ MIRANDO. Una sola variable, y la pestaña marcada sale de ella: antes cada
@@ -7866,6 +8007,16 @@ async function verSugeridoPv(dias) {
   if (!res.ok) { avisar("No se pudo calcular el pedido", true); return; }
   window._pvSug = await res.json();
   window._pvSug.dias = dias || 7;
+  // LAS QUE YA SE GENERARON Y NADIE APROBÓ, aquí mismo. Lo pidió el lodge: «en qué pedir
+  // debe aparecer la orden de compra por sugerencia para la aprobación». Antes la
+  // pantalla saltaba a la pestaña de órdenes al generarlas, y aprobar quedaba en otra
+  // pantalla, mezclado con las 493 de la hoja — o sea, una orden generada y olvidada se
+  // quedaba meses en «solicitada» sin que nadie lo notara.
+  try {
+    const r2 = await fetchAuth(
+      `${API}/api/proveeduria/compras?estado=Solicitado&limite=200`);
+    window._pvPorAprobar = r2.ok ? (await r2.json()).ordenes || [] : [];
+  } catch (e) { window._pvPorAprobar = []; }
   caja.dataset.vista = "sugerido";
   pintarSugeridoPv();
 }
@@ -7901,9 +8052,42 @@ function pintarSugeridoPv() {
   const huerfanos = grupos.filter(g => !g.proveedor_id);
   window._pvGrupos = grupos;
 
+  // LO QUE YA SE GENERÓ Y ESPERA APROBACIÓN, ARRIBA DEL TODO. Es el paso siguiente de
+  // esta misma pantalla: se generan abajo y se aprueban aquí. Arriba y no abajo porque
+  // una orden sin aprobar es trabajo detenido —el proveedor no la tiene— y lo detenido
+  // se mira antes que lo que todavía no empezó.
+  const porAprobar = window._pvPorAprobar || [];
+
   caja.innerHTML = `<div class="detail-panel" style="margin-top:12px;">
     <p style="font-weight:600;margin:0 0 2px;">Qué pedir
       ${window._pvDepto ? "· " + escaparHTML(window._pvDepto) : "· todas las bodegas"}</p>
+
+    ${porAprobar.length ? `
+      <div style="border:1px solid var(--border);border-left:3px solid var(--warn-text);
+           border-radius:8px;padding:9px 11px;margin:8px 0 12px;background:var(--bg);">
+        <p style="font-weight:600;margin:0 0 2px;font-size:13px;">
+          ${porAprobar.length} orden(es) generadas, esperando aprobación</p>
+        <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px;">
+          Ninguna salió todavía. Abrí cada una, revisá las cantidades y aprobala: ahí es
+          cuando se le manda al proveedor por correo, con el PDF adjunto.</p>
+        <table style="margin:0;">
+          <tr><th>Nº</th><th>Proveedor</th><th>Bodega</th><th>Líneas</th><th>Total</th>
+            <th></th></tr>
+          ${porAprobar.map(o => `<tr>
+            <td style="font-family:monospace;">${escaparHTML(o.numero || "")}</td>
+            <td>${escaparHTML(o.proveedor || "sin proveedor")}</td>
+            <td>${escaparHTML(o.departamento || "")}</td>
+            <td>${o.lineas_total || 0}</td>
+            <td style="white-space:nowrap;">${o.lineas_sin_precio >= o.lineas_total
+              ? '<span style="color:var(--muted);">sin precios</span>'
+              : pvColones(o.total) + (o.lineas_sin_precio
+                 ? ` <span style="color:var(--muted);font-size:11px;">(faltan ${
+                     o.lineas_sin_precio})</span>` : "")}</td>
+            <td><button class="btn btn-primary" style="padding:2px 9px;font-size:11.5px;"
+                  onclick="abrirOrdenPv(${o.id})">Revisar y aprobar</button></td>
+          </tr>`).join("")}
+        </table>
+      </div>` : ""}
 
     <!-- LA OCUPACIÓN, A LA VISTA Y CON SUS FECHAS. Es el dato del que cuelga todo lo
          demás: si quien mira no ve con qué ocupación se calculó, el número de abajo es
@@ -8047,15 +8231,12 @@ async function generarOrdenesPv() {
     avisarDeLaBodegaPv(d.fallos.map(
       f => `${f.proveedor || "?"} · ${f.departamento || "?"}: ${f.motivo}`));
   }
-  avisar(`${(d.creadas || []).length} orden(es) generadas · quedan SOLICITADAS`
+  avisar(`${(d.creadas || []).length} orden(es) generadas · esperando aprobación`
          + ", nadie las mandó todavía");
-  // Se cambia de pestaña EN SERIO: la de órdenes queda marcada. Dejando solo el panel,
-  // la pantalla enseñaría las órdenes con «Qué pedir» marcado arriba.
-  window._pvVista = "compras";
-  pintarProveeduria();
-  // Y EN EL DÍA DE LAS ÓRDENES NUEVAS, que es donde hay que ir a revisarlas: el paso
-  // siguiente es abrir cada una y decidir si se manda.
-  verComprasPv({ vista: "dia", fecha: hoyISO() });
+  // SE QUEDA EN «QUÉ PEDIR», que es donde ahora aparecen para aprobarlas. Antes saltaba a
+  // la pestaña de órdenes, y ahí las recién generadas quedaban mezcladas con las 493 de
+  // la hoja: el paso siguiente —revisarlas y aprobarlas— empezaba buscándolas.
+  verSugeridoPv(s.dias || 7);
 }
 
 // ---------- Órdenes de compra ----------
@@ -8078,7 +8259,22 @@ window._pvNueva = { proveedor: "", depto: "", lineas: [], buscado: "", resultado
 // mismas palabras que Reservas, Agenda y el Resumen: quien los usa todos los días no
 // tiene por qué aprender un control nuevo porque cambió de pantalla. El rango por
 // defecto es el mes en curso, como allá.
-window._pvFiltroCompras = { vista: "dia", fecha: "", desde: "", hasta: "" };
+// CADA VISTA LLEVA SUS PROPIAS FECHAS. Lo pidió el lodge: «un filtro de fechas propio de
+// ese botón sin que afecte el principal». Son tres preguntas distintas —«qué pedí este
+// día», «qué estoy esperando» y «qué se pidió en todo este tiempo»— y con un solo juego
+// de fechas, mirar una desordenaba las otras dos: se iba a «Esperando mercadería», se
+// acotaba a una semana, y al volver a «Del día» la lista ya no era la de ese día.
+//
+// 'todas' en cada vista quiere decir SIN acotar por fecha. Importa en «Esperando
+// mercadería»: una orden se pide un día y llega otro, así que el día de hoy casi nunca
+// contiene la orden que hay que recibir. Por eso, cuando el día filtrado no tiene
+// ninguna pero hay pendientes en otras fechas, la pantalla lo dice y lleva hasta ellas,
+// en vez de enseñar un vacío que se lee como «no hay nada que recibir».
+window._pvFiltroCompras = {
+  vista: "dia", fecha: "", desde: "", hasta: "",
+  pend_desde: "", pend_hasta: "", pend_todas: false,
+  todas_desde: "", todas_hasta: "", todas_todas: true,
+};
 
 async function verComprasPv(cambio) {
   const caja = document.getElementById("pv-movimientos");
@@ -8093,16 +8289,48 @@ async function verComprasPv(cambio) {
   if (!f.fecha) f.fecha = hoyISO();
   if (!f.desde) f.desde = inicioMesISO();
   if (!f.hasta) f.hasta = finMesISO();
+  // Las de «Esperando mercadería» arrancan en el día de hoy, que es lo que pidió el
+  // lodge; las de «Todas» arrancan en el mes, pero esa vista abre sin acotar.
+  if (!f.pend_desde) f.pend_desde = hoyISO();
+  if (!f.pend_hasta) f.pend_hasta = hoyISO();
+  if (!f.todas_desde) f.todas_desde = inicioMesISO();
+  if (!f.todas_hasta) f.todas_hasta = finMesISO();
+
   const p = new URLSearchParams();
   if (f.vista === "dia") { p.set("desde", f.fecha); p.set("hasta", f.fecha); }
   else { p.set("limite", "300"); }
   if (f.vista === "rango") { p.set("desde", f.desde); p.set("hasta", f.hasta); }
-  if (f.vista === "pendientes") p.set("pendientes", "true");
+  if (f.vista === "pendientes") {
+    p.set("pendientes", "true");
+    if (!f.pend_todas) { p.set("desde", f.pend_desde); p.set("hasta", f.pend_hasta); }
+  }
+  if (f.vista === "todas" && !f.todas_todas) {
+    p.set("desde", f.todas_desde); p.set("hasta", f.todas_hasta);
+  }
   const res = await fetchAuth(`${API}/api/proveeduria/compras?${p}`);
   if (!res.ok) { avisar("No se pudieron cargar las órdenes", true); return; }
   window._pvCompras = await res.json();
   caja.dataset.vista = "compras";
   pintarComprasPv();
+}
+
+// Las fechas propias de «Esperando mercadería» y de «Todas». Escriben SOLO sus campos,
+// que es lo que hace que mirar una no desordene las otras vistas.
+function rangoPropioPv(vista, que) {
+  const f = window._pvFiltroCompras;
+  const pre = vista === "pendientes" ? "pend" : "todas";
+  if (que === "todas") {
+    f[`${pre}_todas`] = true;
+  } else if (que === "hoy") {
+    f[`${pre}_todas`] = false;
+    f[`${pre}_desde`] = hoyISO();
+    f[`${pre}_hasta`] = hoyISO();
+  } else {
+    f[`${pre}_todas`] = false;
+    f[`${pre}_desde`] = (document.getElementById("pv-sub-desde") || {}).value || hoyISO();
+    f[`${pre}_hasta`] = (document.getElementById("pv-sub-hasta") || {}).value || hoyISO();
+  }
+  verComprasPv({ vista });
 }
 
 function estadoCompraPv(o) {
@@ -8158,11 +8386,31 @@ function pintarComprasPv() {
       <button class="btn${f.vista === "rango" ? " btn-primary" : ""}"
         onclick="${verRango}">Ver rango</button>
     </div>
-    <div class="filterbar" style="margin:6px 0 10px;">
+    <div class="filterbar" style="margin:6px 0 ${
+        f.vista === "pendientes" || f.vista === "todas" ? "6px" : "10px"};">
       ${boton("dia", "Del día")}
       ${boton("pendientes", "Esperando mercadería", c.pendientes || 0)}
       ${boton("todas", "Todas", c.total || 0)}
     </div>
+
+    <!-- LAS FECHAS DE ESTA VISTA, aparte de las de arriba. Lo pidió el lodge: acotar lo
+         que se está esperando no tiene por qué mover el día que se estaba mirando. -->
+    ${f.vista === "pendientes" || f.vista === "todas" ? `
+      <div class="filterbar" style="margin:0 0 10px;background:var(--bg);
+           border-radius:8px;padding:6px 8px;">
+        <span style="color:var(--muted);font-size:11.5px;">
+          Fechas de «${f.vista === "pendientes" ? "Esperando mercadería" : "Todas"}»:</span>
+        <input type="date" id="pv-sub-desde" value="${escaparAtributo(
+          f.vista === "pendientes" ? f.pend_desde : f.todas_desde)}">
+        <input type="date" id="pv-sub-hasta" value="${escaparAtributo(
+          f.vista === "pendientes" ? f.pend_hasta : f.todas_hasta)}">
+        <button class="btn${(f.vista === "pendientes" ? !f.pend_todas : !f.todas_todas)
+          ? " btn-primary" : ""}" onclick="rangoPropioPv('${f.vista}')">Ver rango</button>
+        <button class="btn" onclick="rangoPropioPv('${f.vista}', 'hoy')">Hoy</button>
+        <button class="btn${(f.vista === "pendientes" ? f.pend_todas : f.todas_todas)
+          ? " btn-primary" : ""}" onclick="rangoPropioPv('${f.vista}', 'todas')"
+          title="Sin acotar por fecha">Todas las fechas</button>
+      </div>` : ""}
 
     ${d.hay_mas ? `<p style="font-size:11.5px;color:var(--warn-text);
         background:var(--warn-bg);border-radius:8px;padding:7px 10px;margin:0 0 10px;">
@@ -8175,7 +8423,19 @@ function pintarComprasPv() {
         : f.vista === "rango"
         ? `No hay órdenes entre el ${escaparHTML(f.desde)} y el ${escaparHTML(f.hasta)}.`
         : f.vista === "pendientes"
-        ? "Ninguna orden está esperando mercadería: todo lo pedido está recibido."
+        ? (!f.pend_todas && c.pendientes
+           // EL VACÍO QUE MIENTE. Una orden se pide un día y llega otro, así que acotar
+           // «Esperando mercadería» a un día deja casi siempre la lista vacía — y un
+           // vacío se lee como «no hay nada que recibir». Si las hay en otras fechas, se
+           // dice cuántas y se lleva hasta ellas.
+           ? `Ninguna de esas fechas, pero hay <strong>${c.pendientes}</strong> esperando
+              mercadería en otras. <a href="#" onclick="event.preventDefault();
+              rangoPropioPv('pendientes','todas')">Ver todas las fechas</a>.`
+           : "Ninguna orden está esperando mercadería: todo lo pedido está recibido.")
+        : f.vista === "todas" && !f.todas_todas
+        ? `No hay órdenes entre el ${escaparHTML(f.todas_desde)} y el
+           ${escaparHTML(f.todas_hasta)}. <a href="#" onclick="event.preventDefault();
+           rangoPropioPv('todas','todas')">Ver todas las fechas</a>.`
         : "Todavía no hay órdenes de compra."}
       <small>${(f.vista === "dia" || f.vista === "rango") && c.ultima_fecha
         ? `La última orden es del <a href="#" onclick="event.preventDefault();
@@ -8514,9 +8774,7 @@ async function borrarOrdenPv(id) {
   document.getElementById("modal-pv-orden")?.remove();
   avisar(`Orden ${d.borrada.numero} borrada`);
   await loadProveeduria();
-  const caja = document.getElementById("pv-movimientos");
-  if (caja) caja.innerHTML = "";
-  verComprasPv();
+  volverAPintarPv();
 }
 
 // CERRAR EL FALTANTE DE UNA ORDEN: con la nota del proveedor, o asumiéndolo.
@@ -8739,11 +8997,20 @@ async function marcarPedidaPv(id) {
   if (!res.ok) { avisar("No se pudo marcar", true); return; }
   avisar("Aprobada · sale por correo en los próximos minutos");
   document.getElementById("modal-pv-orden")?.remove();
-  // Se marca la vista como cerrada para que `verComprasPv` la vuelva a pedir en vez de
-  // alternarla: llamarla dos veces seguidas la dejaba abierta por casualidad.
+  volverAPintarPv();
+}
+
+// DEVUELVE A QUIEN APROBÓ A LA LISTA DE LA QUE SALIÓ. Se aprueba desde dos sitios —«Qué
+// pedir», donde esperan las recién generadas, y «Órdenes de compra»— y recargar siempre
+// la de órdenes sacaba de su lista a quien estaba aprobando una tanda: tenía que volver
+// a «Qué pedir» después de cada una.
+function volverAPintarPv() {
   const caja = document.getElementById("pv-movimientos");
+  // La vista se marca cerrada para que la función la vuelva a pedir en vez de alternarla:
+  // llamarla dos veces seguidas la dejaba abierta por casualidad.
   if (caja) caja.dataset.vista = "";
-  verComprasPv();
+  if (window._pvVista === "sugerido") verSugeridoPv((window._pvSug || {}).dias || 7);
+  else verComprasPv();
 }
 
 async function darPasoPv(id, paso) {

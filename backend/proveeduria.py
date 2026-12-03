@@ -358,6 +358,123 @@ def _producto(conn, codigo):
         (normalizar_codigo(codigo),)).fetchone()
 
 
+# ---------------------------------------------------------------------------
+# El catálogo: dar de alta, corregir y dar de baja productos
+# ---------------------------------------------------------------------------
+# HASTA AHORA EL CATÁLOGO SOLO ENTRABA POR LA HOJA. Un producto nuevo obligaba a abrir el
+# Excel, agregarlo e importar otra vez el archivo entero — o sea que en la práctica no se
+# agregaba, y la salida se registraba contra un código parecido. Es la misma razón por la
+# que `registrar` se niega a crear la ficha sola: lo que hacía falta no era inventar el
+# producto, era poder crearlo a propósito.
+
+def guardar_producto(conn, datos, usuario=None):
+    """Crea un producto o corrige su ficha. Devuelve (ficha, avisos).
+
+    `datos` lleva codigo, descripcion, unidad, departamento, area, precio y proveedor_id.
+    Con `codigo_anterior` distinto del código, renombra.
+
+    RENOMBRAR ARRASTRA EL HISTORIAL. El código del producto se guarda COMO TEXTO en cada
+    movimiento y en cada nivel de bodega, no como una referencia: cambiarlo solo en la
+    ficha dejaría el stock colgado del código viejo, que ya no tiene ficha. Ese problema
+    existe y está medido —68 códigos de movimiento sin ficha en la hoja del lodge—, y no
+    hay que fabricar más.
+    """
+    codigo = normalizar_codigo(datos.get("codigo"))
+    if not codigo:
+        raise ValueError("Falta el código del producto.")
+    descripcion = normalizar_texto(datos.get("descripcion"))
+    if not descripcion:
+        raise ValueError("Falta la descripción: un código suelto no lo reconoce nadie.")
+
+    anterior = normalizar_codigo(datos.get("codigo_anterior"))
+    actual = _producto(conn, anterior) if anterior else None
+    if anterior and not actual:
+        raise ValueError(f"No existe ningún producto con el código «{anterior}».")
+
+    # El código es único. Si choca con OTRO producto, se dice cuál: casi siempre es que
+    # el producto ya existía y se estaba por crear un duplicado.
+    choque = _producto(conn, codigo)
+    if choque and (not actual or choque["id"] != actual["id"]):
+        raise ValueError(
+            f"Ya hay un producto con el código «{codigo}»: {choque['descripcion']}. "
+            "Usá ese, o poné otro código.")
+
+    campos = {
+        "codigo": codigo,
+        "descripcion": descripcion,
+        "unidad": normalizar_texto(datos.get("unidad")).upper() or None,
+        "departamento": normalizar_texto(datos.get("departamento")).upper() or None,
+        "area": normalizar_texto(datos.get("area")).upper() or None,
+        "valor_unitario": centimos(datos.get("precio")),
+        "proveedor_id": datos.get("proveedor_id") or None,
+        "activo": 1 if datos.get("activo", 1) else 0,
+    }
+
+    avisos = []
+    if actual:
+        conn.execute(
+            """UPDATE pv_producto SET codigo = :codigo, descripcion = :descripcion,
+                   unidad = :unidad, departamento = :departamento, area = :area,
+                   valor_unitario = :valor_unitario, proveedor_id = :proveedor_id,
+                   activo = :activo
+                 WHERE id = :id""", dict(campos, id=actual["id"]))
+        if codigo != anterior:
+            movidos = conn.execute(
+                "UPDATE pv_movimiento SET codigo = ? WHERE codigo = ?",
+                (codigo, anterior)).rowcount
+            conn.execute("UPDATE pv_nivel SET codigo = ? WHERE codigo = ?",
+                         (codigo, anterior))
+            avisos.append(
+                f"El código pasó de «{anterior}» a «{codigo}» y se cambió también en "
+                f"{movidos} movimiento(s), para que el stock no quede colgado del viejo.")
+    else:
+        conn.execute(
+            """INSERT INTO pv_producto (codigo, descripcion, unidad, departamento, area,
+                   valor_unitario, proveedor_id, activo)
+               VALUES (:codigo, :descripcion, :unidad, :departamento, :area,
+                   :valor_unitario, :proveedor_id, :activo)""", campos)
+    conn.commit()
+    if not campos["valor_unitario"]:
+        avisos.append("Queda sin precio. El pedido sugerido no va a poder decir cuánto "
+                      "cuesta, y la orden de compra va a salir con ese renglón en blanco.")
+    return dict(_producto(conn, codigo)), avisos
+
+
+def borrar_producto(conn, codigo):
+    """Da de baja un producto. Devuelve qué se hizo con él.
+
+    CON HISTORIAL NO SE BORRA, SE DESACTIVA, y no es una media tinta: los movimientos
+    guardan el código como texto, así que borrar la ficha no borra el stock — lo deja sin
+    nombre. Una salida de hace tres meses pasaría a decir un código y nada más, y el
+    inventario seguiría contándola. Desactivado, deja de ofrecerse para movimientos
+    nuevos y todo lo viejo se sigue leyendo.
+
+    Sin historial sí se borra entero: ahí no hay nada que dejar huérfano, y es el caso
+    real de esto — el producto que se acaba de crear con el código mal escrito.
+    """
+    codigo = normalizar_codigo(codigo)
+    p = _producto(conn, codigo)
+    if not p:
+        raise ValueError(f"No existe ningún producto con el código «{codigo}».")
+    usos = conn.execute("SELECT COUNT(*) FROM pv_movimiento WHERE codigo = ?",
+                        (codigo,)).fetchone()[0]
+    if usos:
+        conn.execute("UPDATE pv_producto SET activo = 0 WHERE id = ?", (p["id"],))
+        conn.commit()
+        return {"codigo": codigo, "descripcion": p["descripcion"], "borrado": False,
+                "movimientos": usos,
+                "detalle": (f"«{p['descripcion']}» tiene {usos} movimiento(s) en el "
+                            "historial, así que se desactivó en vez de borrarse: borrar "
+                            "la ficha dejaría ese stock sin nombre. Ya no se ofrece para "
+                            "movimientos nuevos.")}
+    conn.execute("DELETE FROM pv_nivel WHERE codigo = ?", (codigo,))
+    conn.execute("DELETE FROM pv_producto WHERE id = ?", (p["id"],))
+    conn.commit()
+    return {"codigo": codigo, "descripcion": p["descripcion"], "borrado": True,
+            "movimientos": 0,
+            "detalle": f"«{p['descripcion']}» se borró del catálogo."}
+
+
 def registrar(conn, tipo, departamento, lineas, fecha=None, observaciones="",
               usuario=None, solicitado_por=""):
     """Anota un movimiento de bodega. Devuelve (documento, avisos).
