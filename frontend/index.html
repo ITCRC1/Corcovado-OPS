@@ -9012,15 +9012,38 @@ async function abrirOrdenPv(id) {
               La nota la emite el proveedor; acá se anota cuál fue y se aplica el rebajo.
               Si no va a haber nota, se puede cerrar asumiéndolo — pero hay que decir
               por qué.</p>
+            <!-- SE ACREDITA EN CANTIDADES, NO EN PLATA. Lo pidió el lodge. Quien reclama
+                 tiene delante tres sacos que no llegaron, no ₡9.600: escribir la plata
+                 obliga a multiplicar a mano, que es donde se equivoca cualquiera y nadie
+                 lo revisa después. Y así queda escrito QUÉ se acreditó, que es lo que el
+                 proveedor va a discutir. El monto lo calcula el servidor; acá solo se
+                 adelanta para que se vea mientras se escribe. -->
+            <table style="margin:0 0 8px;">
+              <tr><th>Producto</th><th>Pedido</th><th>Llegó</th><th>Faltó</th>
+                <th>A acreditar</th><th>Precio</th><th>Monto</th></tr>
+              ${(o.lineas || []).filter(l => l.diferencia).map(l => `<tr>
+                <td>${escaparHTML(l.descripcion || l.codigo)}
+                  <span style="color:var(--muted);font-family:monospace;font-size:11px;">${escaparHTML(l.codigo)}</span></td>
+                <td style="color:var(--muted);">${l.cantidad}</td>
+                <td style="color:var(--muted);">${l.cantidad_recibida ?? "—"}</td>
+                <td style="color:var(--warn-text);font-weight:600;">${l.diferencia}</td>
+                <td><input class="pv-cr-cant" inputmode="decimal"
+                      data-linea="${l.id}" data-precio="${l.valor_unitario ?? ""}"
+                      value="${l.diferencia}" onchange="totalCreditoPv()"
+                      oninput="totalCreditoPv()"
+                      style="width:76px;text-align:right;font-size:13px;padding:3px 6px;"></td>
+                <td style="color:var(--muted);">${l.valor_unitario === null
+                  ? '<span style="color:var(--warn-text);">sin precio</span>'
+                  : pvColones(l.valor_unitario)}</td>
+                <td class="pv-cr-linea" style="text-align:right;"></td>
+              </tr>`).join("")}
+            </table>
+            <p id="pv-cr-total" style="text-align:right;font-weight:600;margin:0 0 8px;"></p>
             <p style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin:0;">
               <!-- 'pv-cr-' y no 'pv-nc-': ese prefijo ya es el de «nueva compra» y las
                    dos ventanas hablan de cosas distintas. -->
               <label style="font-size:12px;">Nº de nota
                 <input id="pv-cr-num" style="font:inherit;font-size:12.5px;padding:4px 8px;width:120px;"></label>
-              <label style="font-size:12px;">Monto
-                <input id="pv-cr-monto" inputmode="decimal"
-                       placeholder="${(o.faltante_valor / 100).toFixed(2)}"
-                       style="font:inherit;font-size:12.5px;padding:4px 8px;width:110px;text-align:right;"></label>
               <label style="font-size:12px;flex:1;min-width:160px;">Motivo
                 <input id="pv-cr-motivo" placeholder="solo si se asume sin nota"
                        style="font:inherit;font-size:12.5px;padding:4px 8px;width:100%;"></label>
@@ -9082,6 +9105,9 @@ async function abrirOrdenPv(id) {
     </div></div>`;
   document.body.appendChild(fondo);
   resumirRecibirPv();
+  // Los montos de la nota de crédito arrancan calculados: las cantidades vienen
+  // precargadas con lo que faltó, así que el total ya se puede leer sin tocar nada.
+  totalCreditoPv();
 }
 
 // BORRAR UNA ORDEN GENERADA POR ERROR.
@@ -9113,13 +9139,51 @@ async function borrarOrdenPv(id) {
   volverAPintarPv();
 }
 
+// El monto mientras se escribe. ES UN ADELANTO, no la cuenta: la buena la hace el
+// servidor con el precio de cada línea. Hecha en los dos sitios, el día que una cambiara
+// habría dos respuestas para cuánto se le debe al proveedor — y la que se guarda es la
+// del servidor, así que la pantalla estaría mintiendo sin que nadie lo notara.
+function totalCreditoPv() {
+  let total = 0, sinPrecio = 0;
+  document.querySelectorAll(".pv-cr-cant").forEach(campo => {
+    const cantidad = parseFloat((campo.value || "").replace(",", ".")) || 0;
+    const precio = campo.dataset.precio === "" ? null : parseFloat(campo.dataset.precio);
+    const celda = campo.closest("tr").querySelector(".pv-cr-linea");
+    if (precio === null) {
+      if (cantidad > 0) sinPrecio++;
+      if (celda) celda.textContent = "—";
+      return;
+    }
+    const monto = Math.round(precio * cantidad);
+    total += monto;
+    if (celda) celda.textContent = cantidad ? pvColones(monto) : "";
+  });
+  const donde = document.getElementById("pv-cr-total");
+  if (donde) {
+    donde.innerHTML = `Se acreditan ${pvColones(total)}`
+      + (sinPrecio ? ` <span style="font-weight:400;color:var(--warn-text);
+           font-size:11.5px;">· ${sinPrecio} línea(s) sin precio no se pueden
+           acreditar</span>` : "");
+  }
+}
+
 // CERRAR EL FALTANTE DE UNA ORDEN: con la nota del proveedor, o asumiéndolo.
 async function registrarCreditoPv(id, tipo) {
   const val = (x) => (document.getElementById(x) || {}).value || "";
+  // LAS CANTIDADES, NO EL MONTO. El monto lo saca el servidor multiplicando por el
+  // precio de cada línea, que es donde vive el precio.
+  const lineas = [...document.querySelectorAll(".pv-cr-cant")]
+    .map(campo => ({ id: parseInt(campo.dataset.linea, 10),
+                     cantidad: (campo.value || "").replace(",", ".") }))
+    .filter(l => parseFloat(l.cantidad) > 0);
+  if (!lineas.length) {
+    avisar("Poné cuánto se acredita de al menos un producto", true);
+    return;
+  }
   const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}/credito`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ tipo, numero: val("pv-cr-num"),
-                           monto: val("pv-cr-monto"), motivo: val("pv-cr-motivo") }),
+                           lineas, motivo: val("pv-cr-motivo") }),
   });
   if (!res.ok) {
     avisar((await res.json().catch(() => ({}))).detail || "No se pudo registrar", true);

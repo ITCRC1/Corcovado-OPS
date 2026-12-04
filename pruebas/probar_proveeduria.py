@@ -3353,6 +3353,108 @@ def _excel_de_conteo(hojas):
     return buf
 
 
+def la_nota_de_credito_se_escribe_en_cantidades(c):
+    """LO PIDIO EL LODGE: «a la hora de ejecutar una nota de credito es mejor colocar la
+    cantidad faltante o rechazada en cantidades, no en montos; el monto debe aparecer
+    despues, segun el precio».
+
+    QUIEN RECLAMA TIENE DELANTE TRES SACOS QUE NO LLEGARON, no ₡9.600. Escribir la plata
+    directamente obliga a hacer una multiplicacion a mano -- que es donde se equivoca
+    cualquiera y nadie lo revisa despues-- y deja una nota que seis meses mas tarde no se
+    puede discutir con el proveedor, porque no dice de que era.
+
+    LA MULTIPLICACION LA HACE EL SERVIDOR. Hecha tambien en el navegador, el dia que una
+    cambiara habria dos respuestas para cuanto se le debe al proveedor, y la que se
+    guarda es la del servidor: la pantalla estaria mintiendo sin que nadie lo notara."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    # Una orden de 10 sacos a ₡3.200 de la que llegan 7.
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 10, "precio": "3200"}],
+                              usuario="bodega")
+    pv.marcar_pedida(conn, o["id"])
+    linea = pv.orden(conn, o["id"])["lineas"][0]
+    pv.avanzar_paso(conn, o["id"], "Recibido",
+                    lineas=[{"id": linea["id"], "cantidad": 7}], usuario="bodega")
+    d = pv.orden(conn, o["id"])
+    c.igual(d["lineas"][0]["diferencia"], 3, "faltaron 3")
+
+    # SE ACREDITA EN CANTIDADES y el monto sale del precio: 3 x 3.200 = 9.600.
+    d2 = pv.registrar_credito(conn, o["id"], tipo="NOTA", numero="NC-1",
+                              lineas=[{"id": linea["id"], "cantidad": 3}],
+                              usuario="proveeduria")
+    c.igual(d2["acreditado"], 960000, "el monto sale de multiplicar por el precio")
+    c.igual(d2["total_a_pagar"], 3200 * 100 * 10 - 960000,
+            "y se rebaja de lo que hay que pagar")
+
+    # Y QUEDA ESCRITO QUE SE ACREDITO, no solo cuanto: es lo que el proveedor va a
+    # discutir, y una nota por «₡9.600» no se puede revisar seis meses despues.
+    paso = [p for p in d2["pasos"] if p["paso"] == "Nota de crédito"][0]
+    c.igual(len(paso["lineas"]), 1, "la nota deja su desglose")
+    c.igual(paso["lineas"][0]["codigo"], "ARSU", "con el producto")
+    c.igual(paso["lineas"][0]["cantidad"], 3, "y la cantidad acreditada")
+
+    # NO SE ACREDITA MAS DE LO QUE SE PIDIO: seria una nota por mercaderia que nunca
+    # estuvo en la orden.
+    o2 = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                               [{"codigo": "ARSU", "cantidad": 5, "precio": "3200"}],
+                               usuario="bodega")
+    l2 = pv.orden(conn, o2["id"])["lineas"][0]
+    pv.avanzar_paso(conn, o2["id"], "Recibido",
+                    lineas=[{"id": l2["id"], "cantidad": 1}], usuario="bodega")
+    try:
+        pv.registrar_credito(conn, o2["id"], tipo="NOTA",
+                             lineas=[{"id": l2["id"], "cantidad": 9}], usuario="x")
+        c.cierto(False, "no deberia dejar acreditar mas de lo pedido")
+    except ValueError as e:
+        c.cierto("más de lo que se pidió" in str(e), "se explica por que no")
+
+    # UNA LINEA DE OTRA ORDEN TAMPOCO: el monto saldria de un precio que no es el de esta.
+    try:
+        pv.registrar_credito(conn, o2["id"], tipo="NOTA",
+                             lineas=[{"id": linea["id"], "cantidad": 1}], usuario="x")
+        c.cierto(False, "una linea de otra orden no deberia entrar")
+    except ValueError as e:
+        c.cierto("no es de esta orden" in str(e), "se dice que no es de esta orden")
+
+    # SIN PRECIO NO SE INVENTA UNO: la nota saldria corta y nadie lo notaria.
+    o3 = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                               [{"codigo": "ARSU", "cantidad": 4}], usuario="bodega")
+    conn.execute("UPDATE pv_movimiento SET valor_unitario = NULL WHERE documento_id = ?",
+                 (o3["id"],))
+    conn.commit()
+    l3 = pv.orden(conn, o3["id"])["lineas"][0]
+    pv.avanzar_paso(conn, o3["id"], "Recibido",
+                    lineas=[{"id": l3["id"], "cantidad": 1}], usuario="bodega")
+    try:
+        pv.registrar_credito(conn, o3["id"], tipo="NOTA",
+                             lineas=[{"id": l3["id"], "cantidad": 3}], usuario="x")
+        c.cierto(False, "sin precio no se deberia poder sacar el monto")
+    except ValueError as e:
+        c.cierto("no tienen precio" in str(e), "se dice que falta el precio")
+    conn.close()
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("pv-cr-monto" not in pantalla,
+             "la pantalla ya no pide un monto escrito a mano")
+    c.cierto('class="pv-cr-cant"' in pantalla, "pide la cantidad por producto")
+    c.cierto("A acreditar" in pantalla, "con su columna")
+    c.cierto('value="${l.diferencia}"' in pantalla,
+             "precargada con lo que falto, que es el caso normal")
+    fn = pantalla[pantalla.find("async function registrarCreditoPv("):]
+    fn = fn[:fn.find("\nasync function")]
+    c.cierto("lineas," in fn, "y manda las cantidades")
+    # NO MANDA PLATA. La cuenta la hace el servidor con el precio de cada linea, que es
+    # donde vive el precio.
+    c.cierto('val("pv-cr-monto")' not in fn and "monto:" not in fn,
+             "no manda ningun monto: la cuenta la hace el servidor")
+    # Y EL ADELANTO DE LA PANTALLA ES SOLO ESO, un adelanto para ver mientras se escribe.
+    c.cierto("function totalCreditoPv(" in pantalla,
+             "la pantalla adelanta el monto mientras se escribe")
+
+
 def la_cuenta_se_busca_escribiendo(c):
     """LO PIDIO EL LODGE: «en la parte donde despliega las cuentas a elegir aplica la
     funcion de busqueda con solo escribir las letras del nombre».
@@ -4460,6 +4562,7 @@ PRUEBAS = [
     reimportar_la_hoja_no_se_lleva_lo_creado_aqui,
     el_ajuste_tambien_sabe_quitar_y_agregar,
     el_conteo_fisico_se_sube_desde_un_excel,
+    la_nota_de_credito_se_escribe_en_cantidades,
     la_cuenta_se_busca_escribiendo,
     el_estado_de_la_orden_cambia_con_el_avance,
     el_paso_de_facturada_ya_no_existe,

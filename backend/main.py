@@ -1674,6 +1674,9 @@ def proveeduria_registrar_credito(doc_id: int, payload: dict,
             numero=payload.get("numero"),
             fecha=(payload.get("fecha") or "").strip() or None,
             monto=payload.get("monto"),
+            # QUÉ SE ACREDITA Y CUÁNTO, en cantidades. Lo pidió el lodge: el monto sale
+            # de multiplicar por el precio, y lo hace el servidor.
+            lineas=payload.get("lineas"),
             motivo=payload.get("motivo") or "",
             usuario=user.get("usuario"))
     except ValueError as e:

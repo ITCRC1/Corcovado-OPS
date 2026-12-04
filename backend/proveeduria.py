@@ -1822,12 +1822,63 @@ def recibir(conn, doc_id, lineas_ids=None, factura=None, usuario=None):
 TIPOS_DE_CREDITO = ("NOTA", "ASUMIDO")
 
 
+def _monto_de_las_lineas(orden_dict, lineas):
+    """Cuánto suman esas cantidades, al precio de cada línea. Devuelve (céntimos, detalle).
+
+    SE ACREDITA EN CANTIDADES, NO EN PLATA. Lo pidió el lodge: «colocar la cantidad
+    faltante o rechazada en cantidades, no en montos; el monto debe aparecer después,
+    según el precio». Quien reclama tiene delante tres sacos que no llegaron, no
+    ₡9.600 — y escribir la plata directamente obliga a hacer una multiplicación a mano,
+    que es donde se equivoca cualquiera y nadie lo revisa después.
+
+    Y DEJA ESCRITO QUÉ SE ACREDITÓ. Una nota por «₡9.600» no se puede revisar seis meses
+    después; «3 sacos de arroz a ₡3.200» sí, y es lo que el proveedor va a discutir.
+
+    LA MULTIPLICACIÓN LA HACE EL SERVIDOR. Hecha también en el navegador, el día que una
+    cambie habría dos respuestas para cuánto se le debe al proveedor.
+    """
+    por_id = {l["id"]: l for l in orden_dict["lineas"]}
+    total, detalle, sin_precio = 0, [], []
+    for x in lineas or []:
+        mid = x.get("id") or x.get("movimiento_id")
+        l = por_id.get(mid)
+        if False:
+            raise ValueError("Una de las líneas a acreditar no es de esta orden.")
+        try:
+            cantidad = float(x.get("cantidad"))
+        except (TypeError, ValueError):
+            raise ValueError(f"«{l['codigo']}»: la cantidad a acreditar no se entiende.")
+        if cantidad <= 0:
+            continue
+        if cantidad > l["cantidad"]:
+            raise ValueError(
+                f"«{l['codigo']}»: se pidieron {l['cantidad']:g} y se quiere acreditar "
+                f"{cantidad:g}. No se puede acreditar más de lo que se pidió.")
+        if l["valor_unitario"] is None:
+            # NO SE INVENTA UN PRECIO. Sin él, esa línea no puede entrar en el monto, y
+            # callarlo haría que la nota saliera corta sin que nadie lo notara.
+            sin_precio.append(l["codigo"])
+            continue
+        total += int(round(l["valor_unitario"] * cantidad))
+        detalle.append({"movimiento_id": l["id"], "cantidad": cantidad,
+                        "codigo": l["codigo"]})
+    if sin_precio:
+        raise ValueError(
+            "No se puede sacar el monto de " + ", ".join(sin_precio)
+            + ": no tienen precio en la orden. Poneles el precio o acreditá aparte.")
+    return total, detalle
+
+
 def registrar_credito(conn, doc_id, tipo="NOTA", numero=None, fecha=None, monto=None,
-                      motivo="", usuario=None):
+                      motivo="", usuario=None, lineas=None):
     """Cierra el faltante de una orden: con nota de crédito, o asumiéndolo.
 
-    `monto` va en la misma moneda que la orden y se guarda en céntimos, como todo el
-    dinero de este módulo.
+    `lineas` es [{'id', 'cantidad'}] — qué productos se acreditan y cuántos— y es la
+    forma normal de usar esto: el monto sale de multiplicar cada cantidad por el precio
+    de su línea. Ver `_monto_de_las_lineas`.
+
+    `monto` sigue aceptándose para cuando no hay líneas que señalar —el proveedor manda
+    una nota por un redondeo, por un flete— y va en la misma moneda que la orden.
 
     ASUMIR PIDE UN MOTIVO. Es la única forma de que la lista de reclamos se pueda cerrar
     sin que cerrarla sea gratis: dentro de tres meses, «¿por qué no se reclamaron estos
@@ -1856,7 +1907,14 @@ def registrar_credito(conn, doc_id, tipo="NOTA", numero=None, fecha=None, monto=
     # tipo— y no el hecho de guardarlo vacío. Con las dos cosas a la vez, la regla estaba
     # escrita dos veces y la prueba que la vigilaba pasaba por el lado equivocado: con el
     # filtro deshecho seguía en verde. Lo destapó la vuelta atrás.
-    monto = centimos(monto)
+    # LAS CANTIDADES MANDAN SOBRE EL MONTO. Si vienen líneas, el monto sale de ellas y lo
+    # que hubiera escrito a mano se ignora: con los dos, el día que no coincidan nadie
+    # sabría cuál de los dos es la nota de verdad.
+    detalle = []
+    if lineas:
+        monto, detalle = _monto_de_las_lineas(o, lineas)
+    else:
+        monto = centimos(monto)
     if tipo == "NOTA":
         if monto is None:
             raise ValueError("Falta por cuánto es la nota de crédito.")
@@ -1877,6 +1935,14 @@ def registrar_credito(conn, doc_id, tipo="NOTA", numero=None, fecha=None, monto=
          usuario, normalizar_texto(numero) or None,
          motivo or (f"Acreditado {monto / 100:.2f}" if monto else None)))
     paso_id = cur.lastrowid
+    # QUÉ SE ACREDITÓ Y CUÁNTO, línea por línea. Va en la misma tabla que las líneas de
+    # los otros pasos: así el historial de la orden enseña la nota con su desglose sin
+    # inventar un segundo sitio donde buscarlo. Es lo que el proveedor va a discutir.
+    for x in detalle:
+        conn.execute(
+            """INSERT INTO pv_paso_linea (paso_id, movimiento_id, cantidad, observacion)
+               VALUES (?,?,?,?)""",
+            (paso_id, x["movimiento_id"], x["cantidad"], "acreditado"))
     conn.execute(
         """INSERT INTO pv_credito (documento_id, tipo, numero, fecha, monto, motivo,
                paso_id, registrada_por)
