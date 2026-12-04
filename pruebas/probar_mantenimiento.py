@@ -248,6 +248,82 @@ def lo_viejo_sin_resolver_no_se_hunde_en_la_lista(c):
     conn.close()
 
 
+def se_puede_ir_a_buscar_por_fecha_sin_perder_lo_viejo(c):
+    """LO PIDIO EL LODGE: «filtros de fechas para el boton de mantenimiento, con el fin
+    de ver los reportes anteriores o futuros».
+
+    Y LA PANTALLA ABRE SIN FILTRO DE FECHA, al reves que el resto de la aplicacion. Es
+    deliberado: en Reservas o en Agenda abrir en el dia de hoy es lo correcto, porque lo
+    que pasa hoy es el trabajo de hoy. Aca no -- un reporte de hace tres semanas sin
+    resolver es JUSTAMENTE el que hay que ver hoy, y abrir filtrado por hoy esconderia lo
+    unico que importa detras de un filtro que nadie recordaria que esta puesto.
+
+    El filtro existe para ir a BUSCAR algo concreto, no para decidir que se ve al
+    entrar."""
+    conn, mt = _base()
+
+    hace_un_mes = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
+    en_una_semana = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
+    viejo = mt.crear(conn, {"descripcion": "De hace un mes", "area": "Bar",
+                            "fecha": hace_un_mes})
+    hoy = mt.crear(conn, {"descripcion": "De hoy", "area": "Spa"})
+    # FUTURO: la fecha la escribe quien reporta, asi que puede ser de adelante -- un
+    # mantenimiento programado, o alguien que se equivoco al escribirla. En los dos casos
+    # tiene que poder encontrarse.
+    futuro = mt.crear(conn, {"descripcion": "Programado", "area": "Piscina",
+                             "fecha": en_una_semana})
+
+    c.igual(len(mt.listar(conn)), 3, "sin filtro se ven los tres")
+
+    def ids(**kw):
+        return sorted(r["id"] for r in mt.listar(conn, **kw))
+
+    c.igual(ids(desde=hace_un_mes, hasta=hace_un_mes), [viejo["id"]],
+            "acotando a un dia sale solo el de ese dia")
+    c.igual(ids(desde=datetime.date.today().isoformat()),
+            sorted([hoy["id"], futuro["id"]]), "de hoy en adelante, los dos de adelante")
+    c.igual(ids(hasta=datetime.date.today().isoformat()),
+            sorted([viejo["id"], hoy["id"]]), "hasta hoy, los dos de atras")
+    c.igual(ids(desde=en_una_semana, hasta=en_una_semana), [futuro["id"]],
+            "y los futuros tambien se encuentran")
+    c.igual(ids(desde=hace_un_mes, hasta=en_una_semana), sorted(
+        [viejo["id"], hoy["id"], futuro["id"]]), "un rango que los cubre, los tres")
+
+    # EL FILTRO DE FECHA Y EL DE ESTADO SE COMBINAN: «¿que quedo sin resolver en
+    # noviembre?» es la pregunta que de verdad se hace.
+    mt.avanzar(conn, hoy["id"], "Resuelto", nota="listo", usuario="x")
+    c.igual(ids(estado="Resuelto"), [hoy["id"]], "se puede filtrar por estado")
+    c.igual(ids(estado="Reportado", desde=hace_un_mes, hasta=hace_un_mes),
+            [viejo["id"]], "y por los dos a la vez")
+    conn.close()
+
+    # LA PANTALLA: los mismos controles que Reservas y la Agenda, pero arrancando sin
+    # acotar.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto('window._mtFechas = { modo: "todas"' in pantalla,
+             "la pantalla abre SIN filtro de fecha, que es lo contrario de las demas")
+    carga = pantalla[pantalla.find("async function loadMantenimiento("):]
+    carga = carga[:carga.find("\n}")]
+    c.cierto('f.modo === "dia"' in carga and 'f.modo === "rango"' in carga,
+             "y sabe acotar por dia y por rango")
+    c.cierto("p.set(\"desde\"" in carga and "p.set(\"hasta\"" in carga,
+             "mandandoselo al servidor, que es quien acota")
+    # DENTRO DE LA PANTALLA DE MANTENIMIENTO Y NO EN CUALQUIER PARTE: «Todas las fechas»
+    # tambien es un boton de proveeduria, asi que buscarlo en el archivo entero pasaba
+    # igual con el de aqui borrado.
+    pin = pantalla[pantalla.find("function pintarMantenimiento("):
+                   pantalla.find("function copiarEnlaceMt(")]
+    c.cierto("Todas las fechas" in pin, "y se puede volver a verlo todo")
+    c.cierto("loadMantenimiento(undefined, {modo:'todas'})" in pin,
+             "con su boton, que quita el filtro de verdad")
+    c.cierto("function rangoMt(" in pantalla, "el rango se lee al apretar el boton")
+    # EL VACIO QUE MIENTE: una fecha sin reportes se lee igual que «no hay reportes», y
+    # son cosas muy distintas cuando hay doce abiertos en otras fechas.
+    c.cierto("abierto(s) en otras fechas" in pantalla,
+             "y un dia vacio dice cuantos hay fuera del filtro, en vez de parecer que no hay")
+
+
 def la_foto_se_guarda_treinta_dias_despues_de_cerrar(c):
     """LO PIDIO EL LODGE, con el numero puesto despues de ver lo que costaba cada opcion.
 
@@ -436,6 +512,7 @@ PRUEBAS = [
     el_enlace_publico_solo_abre_lo_que_tiene_que_abrir,
     el_seguimiento_es_lo_que_el_formulario_no_podia_hacer,
     lo_viejo_sin_resolver_no_se_hunde_en_la_lista,
+    se_puede_ir_a_buscar_por_fecha_sin_perder_lo_viejo,
     la_foto_se_guarda_treinta_dias_despues_de_cerrar,
     un_reporte_cargado_por_error_se_puede_borrar,
     las_sugerencias_salen_de_lo_que_ya_se_uso,

@@ -7187,18 +7187,50 @@ function pvColones(centimos) {
 // escribía a mano, o sea que casi nunca estaba al día.
 window._mtFiltro = "abiertos";
 
-async function loadMantenimiento(estado) {
+// LAS FECHAS ARRANCAN EN «TODAS» Y NO EN HOY, al revés que el resto de la aplicación.
+//
+// Es deliberado y es lo contrario de lo que haría la costumbre. En Reservas o en Agenda,
+// abrir en el día de hoy es lo correcto: lo que pasa hoy es el trabajo de hoy. Acá no —
+// un reporte de hace tres semanas sin resolver es JUSTAMENTE el que hay que ver hoy, y
+// una pantalla que abriera filtrada por la fecha de hoy escondería lo único que importa
+// detrás de un filtro que nadie recordaría que está puesto.
+//
+// El filtro existe para ir a buscar algo concreto («¿qué se reportó en noviembre?»), no
+// para decidir qué se ve al entrar.
+window._mtFechas = { modo: "todas", fecha: "", desde: "", hasta: "" };
+
+async function loadMantenimiento(estado, fechas) {
   setActive(16);
   if (estado !== undefined) window._mtFiltro = estado;
+  const f = window._mtFechas;
+  Object.assign(f, fechas || {});
+  if (!f.fecha) f.fecha = hoyISO();
+  if (!f.desde) f.desde = inicioMesISO();
+  if (!f.hasta) f.hasta = finMesISO();
+
   const p = new URLSearchParams();
   // «abiertos» no es un estado del servidor: es «todo lo que no está resuelto», que es
   // con lo que se trabaja. Se filtra aquí para no inventar un estado que no existe.
   if (window._mtFiltro && window._mtFiltro !== "abiertos" && window._mtFiltro !== "todos")
     p.set("estado", window._mtFiltro);
+  if (f.modo === "dia") { p.set("desde", f.fecha); p.set("hasta", f.fecha); }
+  if (f.modo === "rango") { p.set("desde", f.desde); p.set("hasta", f.hasta); }
+
   const res = await fetchAuth(`${API}/api/mantenimiento?${p}`);
   if (!res.ok) { avisar("No se pudo cargar Mantenimiento", true); return; }
   window._mtData = await res.json();
   pintarMantenimiento();
+}
+
+// El rango se lee de los dos campos EN EL MOMENTO de apretar «Ver rango», no al escribir:
+// es como lo hacen Reservas, la Agenda y las órdenes de compra, y es lo que deja escribir
+// las dos fechas y después mirar, en vez de que la lista salte al cambiar la primera.
+function rangoMt() {
+  loadMantenimiento(undefined, {
+    modo: "rango",
+    desde: (document.getElementById("mt-desde") || {}).value || hoyISO(),
+    hasta: (document.getElementById("mt-hasta") || {}).value || hoyISO(),
+  });
 }
 
 function colorSeveridadMt(n) {
@@ -7213,6 +7245,7 @@ function pintarMantenimiento() {
   const c = d.conteo || {};
   const puede = puedeEscribir("mantenimiento");
   const filtro = window._mtFiltro;
+  const fe = window._mtFechas;
   const lista = (d.reportes || []).filter(
     r => filtro !== "abiertos" || r.estado !== "Resuelto");
 
@@ -7247,15 +7280,50 @@ function pintarMantenimiento() {
           <p class="stat-value">${(c.por_estado || {})["Resuelto"] || 0}</p></div>
       </div>
 
-      <div class="filterbar" style="margin:12px 0;">
+      <div class="filterbar" style="margin:12px 0 6px;">
         ${boton("abiertos", "Abiertos", c.abiertos || 0)}
         ${(d.estados || []).map(e => boton(e, e, (c.por_estado || {})[e] || 0)).join("")}
         ${boton("todos", "Todos")}
       </div>
 
+      <!-- LAS FECHAS, con los mismos controles que Reservas y la Agenda: quien los usa
+           todos los días no tiene por qué aprender un control nuevo porque cambió de
+           pantalla. La diferencia es cuál viene puesto — ver window._mtFechas. -->
+      <div class="filterbar" style="margin:0 0 12px;">
+        <button class="btn${fe.modo === "todas" ? " btn-primary" : ""}"
+          onclick="loadMantenimiento(undefined, {modo:'todas'})"
+          title="Sin acotar por fecha: lo viejo sin resolver también se ve">
+          Todas las fechas</button>
+        <span style="color:var(--muted);">o un día:</span>
+        <button class="btn" onclick="loadMantenimiento(undefined, {modo:'dia',
+          fecha: shiftDate('${escaparAtributo(fe.fecha)}', -1)})">‹</button>
+        <input type="date" value="${escaparAtributo(fe.fecha)}"
+               onchange="loadMantenimiento(undefined, {modo:'dia', fecha:this.value})">
+        <button class="btn" onclick="loadMantenimiento(undefined, {modo:'dia',
+          fecha: shiftDate('${escaparAtributo(fe.fecha)}', 1)})">›</button>
+        <button class="btn${fe.modo === "dia" ? " btn-primary" : ""}"
+          onclick="loadMantenimiento(undefined, {modo:'dia', fecha: hoyISO()})">Hoy</button>
+        <span style="color:var(--muted);">o rango:</span>
+        <input type="date" id="mt-desde" value="${escaparAtributo(fe.desde)}">
+        <input type="date" id="mt-hasta" value="${escaparAtributo(fe.hasta)}">
+        <button class="btn${fe.modo === "rango" ? " btn-primary" : ""}"
+          onclick="rangoMt()">Ver rango</button>
+      </div>
+
       ${!lista.length ? `<p class="empty" style="padding:26px 0;">
-        ${filtro === "abiertos" ? "No hay reportes abiertos. Todo resuelto."
-          : "No hay reportes con ese filtro."}</p>` : `
+        ${fe.modo === "dia" ? `No hay reportes del ${escaparHTML(fe.fecha)}.`
+          : fe.modo === "rango" ? `No hay reportes entre el ${escaparHTML(fe.desde)} y el
+             ${escaparHTML(fe.hasta)}.`
+          : filtro === "abiertos" ? "No hay reportes abiertos. Todo resuelto."
+          : "No hay reportes con ese filtro."}
+        <!-- EL VACÍO QUE MIENTE. Una fecha sin reportes se lee igual que «no hay
+             reportes», y las dos cosas son muy distintas cuando hay doce abiertos en
+             otras fechas. Se dice cuántos y se lleva hasta ellos. -->
+        ${fe.modo !== "todas" && (c.abiertos || 0) ? `<small>Hay
+          <strong>${c.abiertos}</strong> abierto(s) en otras fechas.
+          <a href="#" onclick="event.preventDefault();
+             loadMantenimiento(undefined, {modo:'todas'})">Ver todas las fechas</a>.</small>`
+          : ""}</p>` : `
       <table>
         <tr><th>Nº</th><th>Qué pasa</th><th>Dónde</th><th>Prioridad</th><th>Sev.</th>
           <th>Reportó</th><th>Días</th><th>Estado</th><th></th></tr>
