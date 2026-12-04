@@ -1842,7 +1842,7 @@ def _monto_de_las_lineas(orden_dict, lineas):
     for x in lineas or []:
         mid = x.get("id") or x.get("movimiento_id")
         l = por_id.get(mid)
-        if False:
+        if not l:
             raise ValueError("Una de las líneas a acreditar no es de esta orden.")
         try:
             cantidad = float(x.get("cantidad"))
