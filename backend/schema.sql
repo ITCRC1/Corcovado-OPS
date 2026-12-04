@@ -640,6 +640,72 @@ CREATE TABLE IF NOT EXISTS sistema_meta (
     valor TEXT
 );
 
+-- ============================================================
+-- MANTENIMIENTO: los reportes de fallas del hotel
+-- ============================================================
+--
+-- REEMPLAZA UN FORMULARIO DE GOOGLE. Los campos son los MISMOS que ya tenia ese
+-- formulario, a proposito: la gente que reporta no tiene que aprender nada nuevo, y los
+-- reportes viejos de la hoja se pueden traer sin inventar correspondencias.
+--
+-- QUIEN REPORTA NO NECESITA CUENTA. Se entra por un enlace o un QR pegado en cada area,
+-- igual que la pagina de lavanderia: el mucamo que encuentra una fuga reporta desde su
+-- telefono. El seguimiento y el cierre si viven dentro de la aplicacion, con permiso.
+CREATE TABLE IF NOT EXISTS mant_reporte (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Lo que contesta quien reporta. Los nombres siguen las preguntas del formulario.
+    reportado_por TEXT,               -- «¿Cual es su nombre?»
+    fecha TEXT NOT NULL,              -- «Fecha de la solicitud»
+    hora TEXT,                        -- «Hora aproximada en que se detecto»
+    prioridad TEXT,                   -- «Prioridad de la solicitud»
+    area TEXT,                        -- «¿En que area o ubicacion se presenta?»
+    ubicacion TEXT,                   -- cabina/habitacion o ubicacion exacta
+    naturaleza TEXT,                  -- «¿Cual es la naturaleza del problema o falla?»
+    descripcion TEXT,                 -- que sucede, cuando empezo, cual es el impacto
+    severidad INTEGER,                -- 1 minimo/estetico .. 5 grave/inoperable
+    -- Y lo que pasa despues, que es lo que el formulario no podia llevar.
+    estado TEXT NOT NULL DEFAULT 'Reportado',
+    resolucion TEXT,                  -- que se hizo, al cerrarlo
+    creado_en TEXT DEFAULT (datetime('now')),
+    cerrado_en TEXT,
+    cerrado_por TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mant_estado ON mant_reporte(estado);
+CREATE INDEX IF NOT EXISTS idx_mant_fecha ON mant_reporte(fecha);
+
+-- EL HISTORIAL: quien movio el reporte y cuando. Sin esto, «¿desde cuando esta en
+-- proceso?» no tiene respuesta, y es la pregunta que se hace cuando algo lleva tres
+-- semanas sin arreglarse.
+CREATE TABLE IF NOT EXISTS mant_paso (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reporte_id INTEGER NOT NULL REFERENCES mant_reporte(id) ON DELETE CASCADE,
+    estado TEXT NOT NULL,
+    nota TEXT,
+    usuario TEXT,
+    fecha TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mant_paso_rep ON mant_paso(reporte_id);
+
+-- LAS FOTOS DEL PROBLEMA. Se guardan con el mismo mecanismo que los pasaportes y las
+-- pruebas de proveeduria (archivos.py), asi que no hay una tercera copia de las
+-- comprobaciones de «esto es de verdad una imagen».
+--
+-- SE BORRAN AL CERRAR EL REPORTE. Lo pidio el lodge, para que el volumen no crezca sin
+-- limite: un reporte con tres fotos son unos 2 MB, y cien reportes al mes son 200 MB al
+-- año. La fila se queda con el nombre de lo que hubo, para que el historial no mienta
+-- diciendo que nunca hubo foto.
+CREATE TABLE IF NOT EXISTS mant_foto (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reporte_id INTEGER NOT NULL REFERENCES mant_reporte(id) ON DELETE CASCADE,
+    archivo TEXT,                     -- ruta relativa; NULL cuando ya se borro
+    bytes INTEGER,
+    titulo TEXT,
+    subido_por TEXT,
+    subido_en TEXT DEFAULT (datetime('now')),
+    borrada_en TEXT                   -- cuando se borro el archivo del disco
+);
+CREATE INDEX IF NOT EXISTS idx_mant_foto_rep ON mant_foto(reporte_id);
+
 -- Alertas de cambios de último momento
 CREATE TABLE IF NOT EXISTS alerta (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

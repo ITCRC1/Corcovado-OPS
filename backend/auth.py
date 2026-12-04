@@ -228,6 +228,14 @@ PANTALLAS = [
     # Proveeduría: el inventario. Va al final por lo mismo que Housekeeping —el menú
     # resuelve la pantalla por POSICIÓN— y además porque se está construyendo: ver POR_ROL.
     ("proveeduria", "Proveeduría"),
+    # Mantenimiento: los reportes de fallas del hotel. Va al final por lo mismo que las
+    # dos de arriba —el menú resuelve la pantalla por POSICIÓN— y porque quien arregla
+    # cosas no necesita ver reservas ni inventario.
+    #
+    # QUIEN REPORTA NO NECESITA ESTE PERMISO NI NINGUNO: se reporta por un enlace o un QR
+    # público, como la lavandería. Este permiso es para SEGUIR y CERRAR, que es trabajo
+    # de quien arregla.
+    ("mantenimiento", "Mantenimiento"),
     # PASAPORTES NO ES UNA PANTALLA: es solo un permiso, y por eso va al final de todo.
     #
     # Las fotos se toman desde la columna de Reservas y se enseñan desde un botón de la

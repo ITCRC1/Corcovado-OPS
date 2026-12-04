@@ -3342,6 +3342,208 @@ def descargar_respaldo(user: dict = Depends(exige("usuarios"))):
         background=BackgroundTask(shutil.rmtree, carpeta, ignore_errors=True))
 
 
+# ---------------------------------------------------------------------------
+# Mantenimiento: los reportes de fallas del hotel
+# ---------------------------------------------------------------------------
+# DOS PUERTAS Y SON DISTINTAS A PROPÓSITO. Reportar se hace por un enlace o un QR, sin
+# cuenta: el mucamo que encuentra una fuga a las once de la noche no tiene usuario, y
+# exigirle uno consigue que la fuga no exista para nadie. Seguir y cerrar sí pide permiso,
+# porque es trabajo de quien arregla y porque cerrar un reporte es afirmar algo.
+
+@app.get("/api/mantenimiento")
+def mantenimiento_listar(estado: str = None, desde: str = None, hasta: str = None,
+                         user: dict = Depends(exige("mantenimiento"))):
+    """Los reportes, con su estado, sus fotos y cuántos días llevan abiertos."""
+    import mantenimiento as mt
+    conn = get_connection()
+    try:
+        # LAS FOTOS VENCIDAS SE BORRAN AL MIRAR LA PANTALLA. No hace falta un proceso
+        # aparte para algo que puede esperar a que alguien abra esto.
+        mt.limpiar_fotos_viejas(conn)
+        return {
+            "reportes": mt.listar(conn, estado=estado, desde=desde, hasta=hasta),
+            "conteo": mt.conteo(conn),
+            "estados": list(mt.ESTADOS),
+            "sugerencias": mt.sugerencias(conn),
+            "dias_que_se_guarda_la_foto": mt.DIAS_QUE_SE_GUARDA_LA_FOTO,
+            # El enlace público, para pegarlo en un QR. Lo ve quien administra la
+            # pantalla, que es quien lo reparte.
+            "enlace": f"/mantenimiento/{mt.token()}",
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/mantenimiento")
+def mantenimiento_crear(payload: dict,
+                        user: dict = Depends(exige("mantenimiento", escribir=True))):
+    """Un reporte hecho desde dentro de la aplicación."""
+    import mantenimiento as mt
+    conn = get_connection()
+    try:
+        return {"status": "ok",
+                "reporte": mt.crear(conn, payload, usuario=user.get("usuario"))}
+    except mt.ReporteInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/mantenimiento/{reporte_id}/estado")
+def mantenimiento_avanzar(reporte_id: int, payload: dict,
+                          user: dict = Depends(exige("mantenimiento", escribir=True))):
+    """Mueve un reporte de estado. Cerrarlo pide decir qué se hizo."""
+    import mantenimiento as mt
+    conn = get_connection()
+    try:
+        reporte, avisos = mt.avanzar(conn, reporte_id, payload.get("estado"),
+                                     nota=payload.get("nota") or "",
+                                     usuario=user.get("usuario"))
+    except mt.ReporteInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok", "reporte": reporte, "avisos": avisos}
+
+
+@app.delete("/api/mantenimiento/{reporte_id}")
+def mantenimiento_borrar(reporte_id: int,
+                         user: dict = Depends(exige("mantenimiento", escribir=True))):
+    """Borra un reporte entero. Para el que se cargó por error o duplicado."""
+    import mantenimiento as mt
+    conn = get_connection()
+    try:
+        return {"status": "ok", "borrado": mt.borrar(conn, reporte_id)}
+    except mt.ReporteInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+async def _guardar_foto_mant(reporte_id, file, titulo, quien):
+    """Lo que hacen las dos puertas de subir foto. En un solo sitio: si una validara
+    distinto de la otra, por una de las dos entrarían archivos que la otra rechaza."""
+    import mantenimiento as mt
+    datos = await file.read()
+    conn = get_connection()
+    try:
+        fila = mt.guardar_foto(conn, reporte_id, datos,
+                               titulo=titulo or getattr(file, "filename", None),
+                               quien=quien)
+    except mt.ReporteInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok", "foto_id": fila["id"]}
+
+
+@app.post("/api/mantenimiento/{reporte_id}/foto")
+async def mantenimiento_subir_foto(reporte_id: int, file: UploadFile = File(...),
+                                   titulo: str = Form(None),
+                                   user: dict = Depends(exige("mantenimiento",
+                                                              escribir=True))):
+    """Agrega una foto a un reporte desde dentro de la aplicación.
+
+    Es la de después: la foto del arreglo, o la que alguien saca al ir a ver el problema.
+    La del momento de reportar entra por la puerta pública.
+    """
+    return await _guardar_foto_mant(reporte_id, file, titulo, user.get("usuario"))
+
+
+@app.get("/api/mantenimiento/fotos/{foto_id}")
+def mantenimiento_ver_foto(foto_id: int,
+                           user: dict = Depends(exige("mantenimiento"))):
+    """La foto de un reporte. Solo para quien tiene la pantalla."""
+    from fastapi.responses import FileResponse
+
+    import mantenimiento as mt
+    conn = get_connection()
+    try:
+        fila = mt.fila_foto(conn, foto_id)
+    finally:
+        conn.close()
+    if not fila:
+        raise HTTPException(status_code=404, detail="Esa foto no existe")
+    ruta = mt.ruta_de(fila)
+    if not ruta:
+        # SE DISTINGUE DE «no existe»: una foto borrada por el plazo no es un error ni
+        # un enlace roto, y decirlo evita que alguien la busque.
+        raise HTTPException(
+            status_code=410,
+            detail="Esa foto ya se borró: las de un reporte cerrado se guardan "
+                   f"{mt.DIAS_QUE_SE_GUARDA_LA_FOTO} días.")
+    return FileResponse(ruta)
+
+
+@app.post("/api/mantenimiento/enlace/rehacer")
+def mantenimiento_rehacer_enlace(user: dict = Depends(exige("mantenimiento",
+                                                            escribir=True))):
+    """Cambia el enlace público. El anterior deja de abrir — y los QR impresos también."""
+    import mantenimiento as mt
+    return {"status": "ok", "enlace": f"/mantenimiento/{mt.rehacer_token()}"}
+
+
+# --- La puerta pública: sin cuenta, por el enlace ---
+
+@app.get("/api/mantenimiento/publico/campos")
+def mantenimiento_campos(token: str = ""):
+    """Qué ofrecer en cada campo del formulario público."""
+    import mantenimiento as mt
+    if not mt.token_valido(token):
+        raise HTTPException(status_code=404, detail="Enlace no válido")
+    conn = get_connection()
+    try:
+        return mt.sugerencias(conn)
+    finally:
+        conn.close()
+
+
+@app.post("/api/mantenimiento/publico")
+def mantenimiento_crear_publico(payload: dict, token: str = ""):
+    """Un reporte hecho desde el enlace público, sin cuenta."""
+    import mantenimiento as mt
+    if not mt.token_valido(token):
+        raise HTTPException(status_code=404, detail="Enlace no válido")
+    conn = get_connection()
+    try:
+        reporte = mt.crear(conn, payload)
+    except mt.ReporteInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return {"status": "ok", "id": reporte["id"], "reporte": reporte}
+
+
+@app.post("/api/mantenimiento/publico/{reporte_id}/foto")
+async def mantenimiento_foto_publica(reporte_id: int, file: UploadFile = File(...),
+                                     titulo: str = Form(None), token: str = ""):
+    """La foto que manda quien reporta, sin cuenta.
+
+    LA FOTO ES PARTE DE REPORTAR: quien ve el problema es quien lo fotografía, y casi
+    nunca tiene cuenta. Pedirle que la mande por otro lado es conseguir que el reporte
+    llegue sin foto — que es la mitad del reporte.
+    """
+    import mantenimiento as mt
+    if not mt.token_valido(token):
+        raise HTTPException(status_code=404, detail="Enlace no válido")
+    return await _guardar_foto_mant(reporte_id, file, titulo, None)
+
+
+# El import va AQUÍ y no más abajo con los otros: `response_class` se evalúa al declarar
+# el endpoint, o sea al importar el módulo, y ahí el nombre todavía no existía.
+from fastapi.responses import HTMLResponse  # noqa: E402
+
+
+@app.get("/mantenimiento/{token}", response_class=HTMLResponse)
+def pagina_mantenimiento(token: str):
+    """El formulario que abre el QR. Sin cuenta y sin menú: una sola pantalla."""
+    import mantenimiento as mt
+    if not mt.token_valido(token):
+        raise HTTPException(status_code=404, detail="Enlace no válido")
+    import mant_pagina
+    return HTMLResponse(mant_pagina.html(token))
+
+
 @app.get("/api/usuarios")
 def listar_usuarios(user: dict = Depends(exige("usuarios"))):
     conn = get_connection()

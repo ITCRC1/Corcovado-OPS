@@ -698,6 +698,10 @@
            construye no le aparece a nadie: su permiso no se reparte solo, se enciende
            usuario por usuario desde Usuarios (ver auth.NO_AUTOMATICAS). -->
       <button data-icono="📦" onclick="irAPantalla(15)"><span class="largo">Proveeduría</span><span class="corto">Bodega</span></button>
+      <!-- Mantenimiento: los reportes de fallas. Al final, por lo mismo que las dos de
+           arriba. Quien REPORTA no necesita este botón ni cuenta ninguna: se reporta por
+           un enlace o un QR público, como la lavandería. Esto es para seguir y cerrar. -->
+      <button data-icono="🔧" onclick="irAPantalla(16)"><span class="largo">Mantenimiento</span><span class="corto">Manten.</span></button>
       <!-- Pasaportes NO tiene botón aquí: no es una pantalla. Las fotos se toman desde
            la columna de Reservas y se enseñan desde un botón de la Agenda de tours, que
            son los dos sitios donde la gente ya está trabajando. 'pasaportes' existe solo
@@ -772,9 +776,12 @@ for (const p in DEFECTOS_FILTRO) FILTROS[p] = DEFECTOS_FILTRO[p]();
 // tienen filtro que reiniciar.
 // Proveeduría va con null: el inventario es el de HOY y no se mira por fecha — lo que
 // se pregunta es «cuánto hay», no «cuánto había el martes».
+// El null del final es Mantenimiento: no se filtra por día. Un reporte de hace tres
+// semanas sin resolver es justamente el que hay que ver hoy, así que abrir en «hoy»
+// escondería lo único que importa.
 const FILTRO_DE_PANTALLA = ["dashboard", "reservas", "agenda", "transporte", "sinac",
                             "amenidades", "restaurantes", "spa", "analitica", "resumen",
-                            null, null, null, "publicacion", "housekeeping", null];
+                            null, null, null, "publicacion", "housekeeping", null, null];
 
 async function irAPantalla(indice) {
   // Los grupos se releen al cambiar de pantalla: una importación de PDF nueva puede
@@ -1409,7 +1416,10 @@ const REFRESCO_MS = 6000;
 // Pantallas que conviene refrescar solas. Quedan fuera a propósito Analítica (informe
 // pesado que nadie mira en vivo) e Importar PDF, Usuarios y Catálogo, donde un
 // refresco borraría el archivo elegido o un formulario a medio llenar.
-const PANTALLAS_QUE_SE_REFRESCAN = [0, 1, 2, 3, 4, 5, 6, 7, 9, 13, 14];
+// El 16 es Mantenimiento: se refresca sola porque los reportes entran desde fuera de la
+// aplicación —por el enlace público— y quien tiene la pantalla abierta es justo quien
+// tiene que enterarse de que entró uno.
+const PANTALLAS_QUE_SE_REFRESCAN = [0, 1, 2, 3, 4, 5, 6, 7, 9, 13, 14, 16];
 let _versionDatos = null;
 let _refrescoTimer = null;
 
@@ -1418,7 +1428,7 @@ function cargadoresPantalla() {
   return [loadDashboard, loadReservas, loadAgenda, loadTransporte, loadEntradas,
           loadAmenidades, loadRestaurantes, loadSpa, loadAnalitica, loadResumenOperacion,
           loadImportarPDF, loadUsuarios, loadCatalogoAdmin, loadPublicacion,
-          loadHousekeeping, loadProveeduria];
+          loadHousekeeping, loadProveeduria, loadMantenimiento];
 }
 
 function iniciarRefrescoAutomatico() {
@@ -1596,7 +1606,7 @@ let PERMISOS = {};
 // comprobación que lo verifica (scratchpad/ver_pantallas.cjs).
 const CLAVE_PANTALLA = ["dashboard","reservas","agenda","transporte","sinac","amenidades",
   "restaurantes","spa","analitica","resumen","importar","usuarios","catalogo","publicacion",
-  "housekeeping","proveeduria"];
+  "housekeeping","proveeduria","mantenimiento"];
 // 'pasaportes' NO está en esta lista a propósito: es un permiso, no una pantalla, y no
 // tiene botón de menú. Se comprueba con puedeVer("pasaportes"), que lee los permisos que
 // manda el servidor y no depende de esta lista.
@@ -7167,6 +7177,334 @@ async function loadProveeduria(departamento, buscar) {
 function pvColones(centimos) {
   if (centimos === null || centimos === undefined) return "—";
   return "₡" + Math.round(centimos / 100).toLocaleString("es-ES");
+}
+
+// ========================= MANTENIMIENTO =========================
+//
+// LOS REPORTES ENTRAN DESDE FUERA. Quien reporta no tiene cuenta: entra por un QR pegado
+// en cada área. Esta pantalla es la otra mitad —seguir y cerrar— y es lo que el
+// formulario de Google no podía hacer: ahí el estado era una columna que alguien
+// escribía a mano, o sea que casi nunca estaba al día.
+window._mtFiltro = "abiertos";
+
+async function loadMantenimiento(estado) {
+  setActive(16);
+  if (estado !== undefined) window._mtFiltro = estado;
+  const p = new URLSearchParams();
+  // «abiertos» no es un estado del servidor: es «todo lo que no está resuelto», que es
+  // con lo que se trabaja. Se filtra aquí para no inventar un estado que no existe.
+  if (window._mtFiltro && window._mtFiltro !== "abiertos" && window._mtFiltro !== "todos")
+    p.set("estado", window._mtFiltro);
+  const res = await fetchAuth(`${API}/api/mantenimiento?${p}`);
+  if (!res.ok) { avisar("No se pudo cargar Mantenimiento", true); return; }
+  window._mtData = await res.json();
+  pintarMantenimiento();
+}
+
+function colorSeveridadMt(n) {
+  if (!n) return "";
+  if (n >= 4) return "background:#A8432F;color:#fff;";
+  if (n === 3) return "background:#E5A93B;color:#3A2B08;";
+  return "background:var(--bg);color:var(--muted);";
+}
+
+function pintarMantenimiento() {
+  const d = window._mtData || {};
+  const c = d.conteo || {};
+  const puede = puedeEscribir("mantenimiento");
+  const filtro = window._mtFiltro;
+  const lista = (d.reportes || []).filter(
+    r => filtro !== "abiertos" || r.estado !== "Resuelto");
+
+  const boton = (clave, texto, n) => `<button class="btn${
+      filtro === clave ? " btn-primary" : ""}"
+      onclick="loadMantenimiento('${clave}')">${texto}${
+      n !== undefined ? ` <span style="opacity:.75;">· ${n}</span>` : ""}</button>`;
+
+  document.getElementById("app").innerHTML = `
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <p class="title">Mantenimiento</p>
+          <p class="subtitle">Los reportes de fallas del hotel. Entran por el enlace
+            público; se siguen y se cierran acá.</p>
+        </div>
+        ${puede ? `<button class="btn btn-primary" onclick="abrirReporteMt()">
+          Nuevo reporte</button>` : ""}
+      </div>
+
+      <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">
+        <div class="stat"><p class="stat-label">Abiertos</p>
+          <p class="stat-value">${c.abiertos || 0}</p></div>
+        <div class="stat"><p class="stat-label">En proceso</p>
+          <p class="stat-value">${(c.por_estado || {})["En proceso"] || 0}</p></div>
+        <!-- LO VIEJO SIN RESOLVER, COMO CIFRA PROPIA. En una lista ordenada por fecha,
+             lo de hace tres semanas se hunde debajo de lo de esta mañana; acá salta. -->
+        <div class="stat"><p class="stat-label">Más de una semana</p>
+          <p class="stat-value" style="${(c.viejos || 0) ? "color:var(--warn-text);" : ""}">${c.viejos || 0}</p>
+          <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">sin resolver</p></div>
+        <div class="stat"><p class="stat-label">Resueltos</p>
+          <p class="stat-value">${(c.por_estado || {})["Resuelto"] || 0}</p></div>
+      </div>
+
+      <div class="filterbar" style="margin:12px 0;">
+        ${boton("abiertos", "Abiertos", c.abiertos || 0)}
+        ${(d.estados || []).map(e => boton(e, e, (c.por_estado || {})[e] || 0)).join("")}
+        ${boton("todos", "Todos")}
+      </div>
+
+      ${!lista.length ? `<p class="empty" style="padding:26px 0;">
+        ${filtro === "abiertos" ? "No hay reportes abiertos. Todo resuelto."
+          : "No hay reportes con ese filtro."}</p>` : `
+      <table>
+        <tr><th>Nº</th><th>Qué pasa</th><th>Dónde</th><th>Prioridad</th><th>Sev.</th>
+          <th>Reportó</th><th>Días</th><th>Estado</th><th></th></tr>
+        ${lista.map(r => `<tr>
+          <td style="font-family:monospace;font-size:11.5px;">${r.id}</td>
+          <td>${escaparHTML((r.descripcion || "").slice(0, 70))}${
+            (r.descripcion || "").length > 70 ? "…" : ""}
+            ${r.naturaleza ? `<br><span style="font-size:11px;color:var(--muted);">${escaparHTML(r.naturaleza)}</span>` : ""}
+            ${(r.fotos || []).some(f => f.esta)
+              ? ' <span class="badge badge-tour" style="font-size:10px;">📷</span>' : ""}</td>
+          <td style="font-size:12px;">${escaparHTML(r.area || "")}
+            ${r.ubicacion ? `<br><strong>${escaparHTML(r.ubicacion)}</strong>` : ""}</td>
+          <td style="font-size:11.5px;">${escaparHTML(r.prioridad || "—")}</td>
+          <td>${r.severidad
+            ? `<span class="badge" style="${colorSeveridadMt(r.severidad)}">${r.severidad}</span>`
+            : '<span style="color:var(--muted);">—</span>'}</td>
+          <td style="font-size:11.5px;">${escaparHTML(r.reportado_por || "—")}
+            <br><span style="color:var(--muted);">${escaparHTML(r.fecha || "")}</span></td>
+          <!-- LOS DÍAS ABIERTO, no solo la fecha: «hace 23 días» se lee de un vistazo y
+               «2026-11-11» hay que calcularlo. -->
+          <td>${r.dias_abierto === null || r.dias_abierto === undefined
+            ? '<span style="color:var(--muted);">—</span>'
+            : `<strong style="${r.dias_abierto >= 7 ? "color:var(--warn-text);" : ""}">${r.dias_abierto}</strong>`}</td>
+          <td><span class="badge${r.estado === "Resuelto" ? " badge-ok"
+            : r.estado === "En proceso" ? " badge-tour" : ""}">${escaparHTML(r.estado)}</span></td>
+          <td><button class="btn" style="padding:2px 9px;font-size:11.5px;"
+            onclick="verReporteMt(${r.id})">Abrir</button></td>
+        </tr>`).join("")}
+      </table>`}
+
+      <!-- EL ENLACE PÚBLICO, al pie: se reparte una vez y después no se toca. -->
+      ${puede ? `
+        <p style="margin:18px 0 0;padding-top:10px;border-top:1px solid var(--border);
+                  font-size:11.5px;color:var(--muted);">
+          <strong>Enlace para reportar</strong> — pegalo en un QR en cada área. Quien lo
+          abra puede reportar sin tener usuario.
+          <br><code id="mt-enlace" style="font-size:11.5px;">${escaparHTML(location.origin + (d.enlace || ""))}</code>
+          <button class="btn" style="padding:1px 8px;font-size:11px;margin-left:6px;"
+            onclick="copiarEnlaceMt()">Copiar</button>
+          <button class="btn" style="padding:1px 8px;font-size:11px;"
+            onclick="rehacerEnlaceMt()" title="El anterior deja de abrir, y los QR impresos también">
+            Cambiar</button>
+          <br>Las fotos de un reporte cerrado se guardan
+          <strong>${d.dias_que_se_guarda_la_foto} días</strong> y después se borran solas.
+        </p>` : ""}
+    </div>`;
+}
+
+function copiarEnlaceMt() {
+  const texto = (document.getElementById("mt-enlace") || {}).textContent || "";
+  navigator.clipboard.writeText(texto)
+    .then(() => avisar("Enlace copiado"))
+    .catch(() => avisar("Copialo a mano: " + texto, true));
+}
+
+async function rehacerEnlaceMt() {
+  if (!confirm("El enlace de ahora deja de abrir, y los QR que ya estén impresos "
+               + "dejan de servir.\n\n¿Cambiarlo?")) return;
+  const res = await fetchAuth(`${API}/api/mantenimiento/enlace/rehacer`,
+                              { method: "POST" });
+  if (!res.ok) { avisar("No se pudo cambiar", true); return; }
+  avisar("Enlace cambiado · hay que reimprimir los QR");
+  loadMantenimiento();
+}
+
+function verReporteMt(id) {
+  const r = (window._mtData.reportes || []).find(x => x.id === id);
+  if (!r) return;
+  const puede = puedeEscribir("mantenimiento");
+  const fondo = document.createElement("div");
+  fondo.className = "modal-fondo"; fondo.id = "modal-mt";
+  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:680px;">
+    <div class="modal-encabezado">
+      <div><p class="title">Reporte nº ${r.id}</p>
+        <p class="subtitle">${escaparHTML(r.area || "")}
+          ${r.ubicacion ? "· " + escaparHTML(r.ubicacion) : ""} ·
+          ${escaparHTML(r.fecha || "")} ${escaparHTML(r.hora || "")}</p></div>
+      <button class="btn" onclick="document.getElementById('modal-mt').remove()">Cerrar</button>
+    </div>
+    <div class="modal-cuerpo">
+      <p style="font-size:14px;white-space:pre-wrap;margin:0 0 10px;">${escaparHTML(r.descripcion || "")}</p>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">
+        Reportó <strong>${escaparHTML(r.reportado_por || "—")}</strong> ·
+        prioridad ${escaparHTML(r.prioridad || "—")} ·
+        severidad ${r.severidad || "—"} ·
+        naturaleza ${escaparHTML(r.naturaleza || "—")}</p>
+
+      ${(r.fotos || []).length ? `
+        <p style="font-weight:600;font-size:13px;margin:0 0 5px;">Fotos</p>
+        <p style="margin:0 0 12px;display:flex;gap:7px;flex-wrap:wrap;">
+          ${r.fotos.map(f => f.esta
+            ? `<button class="btn" style="padding:2px 9px;font-size:11.5px;"
+                 onclick="window.open('${API}/api/mantenimiento/fotos/${f.id}?token=' + encodeURIComponent(TOKEN), '_blank')"
+                 >Ver foto</button>`
+            // UNA FOTO BORRADA SE DICE, no desaparece: el historial no puede dar a
+            // entender que este reporte nunca tuvo foto.
+            : `<span style="font-size:11.5px;color:var(--muted);">foto borrada
+                 (${escaparHTML((f.borrada_en || "").slice(0, 10))})</span>`).join("")}
+        </p>` : `<p style="font-size:12px;color:var(--muted);margin:0 0 12px;">
+          Sin fotos.</p>`}
+
+      <p style="font-weight:600;font-size:13px;margin:0 0 5px;">Seguimiento</p>
+      <table style="margin:0 0 12px;">
+        <tr><th>Estado</th><th>Cuándo</th><th>Quién</th><th>Nota</th></tr>
+        ${(r.pasos || []).map(p => `<tr>
+          <td>${escaparHTML(p.estado)}</td>
+          <td style="font-size:11.5px;">${escaparHTML((p.fecha || "").slice(0, 16).replace("T", " "))}</td>
+          <td style="font-size:11.5px;">${escaparHTML(p.usuario || "—")}</td>
+          <td style="font-size:11.5px;">${escaparHTML(p.nota || "")}</td>
+        </tr>`).join("")}
+      </table>
+
+      ${puede && r.estado !== "Resuelto" ? `
+        <label style="font-size:12px;display:block;">Qué se hizo / nota
+          <input id="mt-nota" placeholder="obligatorio para cerrar"
+                 style="font:inherit;font-size:12.5px;padding:4px 8px;width:100%;"></label>
+        <p style="margin:10px 0 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          ${r.estado === "Reportado" ? `<button class="btn"
+            onclick="avanzarMt(${r.id}, 'En proceso')">Marcar en proceso</button>` : ""}
+          <button class="btn btn-primary" onclick="avanzarMt(${r.id}, 'Resuelto')">
+            Marcar resuelto</button>
+          <label class="btn" style="cursor:pointer;margin:0;">📷 Agregar foto
+            <input type="file" accept="image/*" capture="environment"
+                   style="display:none;" onchange="subirFotoMt(${r.id}, this)">
+          </label>
+          <button class="btn" style="margin-left:auto;color:var(--warn-text);"
+            onclick="borrarReporteMt(${r.id})">Borrar</button>
+        </p>` : ""}
+      ${r.estado === "Resuelto" ? `
+        <p style="font-size:12px;color:var(--muted);margin:0;">
+          Cerrado ${escaparHTML((r.cerrado_en || "").slice(0, 16).replace("T", " "))}
+          por ${escaparHTML(r.cerrado_por || "—")}.
+          ${r.resolucion ? `<br>${escaparHTML(r.resolucion)}` : ""}</p>` : ""}
+    </div></div>`;
+  document.body.appendChild(fondo);
+}
+
+async function avanzarMt(id, estado) {
+  const nota = (document.getElementById("mt-nota") || {}).value || "";
+  if (estado === "Resuelto" && !nota.trim()) {
+    // SE PIDE AQUÍ ADEMÁS DE EN EL SERVIDOR porque el servidor lo rechazaría con un
+    // error, y eso se lee como «la aplicación falló» en vez de «falta un dato».
+    avisar("Para cerrar hay que decir qué se hizo", true);
+    return;
+  }
+  const res = await fetchAuth(`${API}/api/mantenimiento/${id}/estado`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ estado, nota }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo", true);
+    return;
+  }
+  const d = await res.json();
+  document.getElementById("modal-mt")?.remove();
+  avisar(`Reporte ${id} · ${estado}`);
+  (d.avisos || []).forEach(a => avisar(a, false, "ajeno"));
+  loadMantenimiento();
+}
+
+async function subirFotoMt(id, campo) {
+  const archivo = campo.files && campo.files[0];
+  campo.value = "";
+  if (!archivo) return;
+  avisar("Subiendo…");
+  const cuerpo = new FormData();
+  cuerpo.append("file", await achicarFoto(archivo), archivo.name || "foto.jpg");
+  const res = await fetchAuth(`${API}/api/mantenimiento/${id}/foto`,
+                              { method: "POST", body: cuerpo });
+  if (!res.ok) { avisar("No se pudo subir la foto", true); return; }
+  avisar("Foto agregada");
+  document.getElementById("modal-mt")?.remove();
+  loadMantenimiento();
+}
+
+async function borrarReporteMt(id) {
+  if (!confirm(`Se borra el reporte ${id} entero, con sus fotos y su historial.\n\n`
+               + "Esto es para el que se cargó por error o está duplicado. "
+               + "Si el problema existió y se arregló, cerralo en vez de borrarlo: "
+               + "así queda qué se hizo.\n\n¿Borrarlo?")) return;
+  const res = await fetchAuth(`${API}/api/mantenimiento/${id}`, { method: "DELETE" });
+  if (!res.ok) { avisar("No se pudo borrar", true); return; }
+  document.getElementById("modal-mt")?.remove();
+  avisar(`Reporte ${id} borrado`);
+  loadMantenimiento();
+}
+
+function abrirReporteMt() {
+  const s = (window._mtData || {}).sugerencias || {};
+  const lista = (id, vals) => `<datalist id="${id}">${
+    (vals || []).map(v => `<option value="${escaparAtributo(v)}">`).join("")}</datalist>`;
+  const fondo = document.createElement("div");
+  fondo.className = "modal-fondo"; fondo.id = "modal-mt-nuevo";
+  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:560px;">
+    <div class="modal-encabezado">
+      <div><p class="title">Nuevo reporte</p>
+        <p class="subtitle">Lo mismo que el formulario público, desde adentro</p></div>
+      <button class="btn" onclick="document.getElementById('modal-mt-nuevo').remove()">Cerrar</button>
+    </div>
+    <div class="modal-cuerpo">
+      ${lista("mt-l-areas", s.areas)}${lista("mt-l-nat", s.naturalezas)}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:9px;">
+        <label style="font-size:12px;">Área
+          <input id="mt-n-area" list="mt-l-areas"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+        <label style="font-size:12px;">Cabina / ubicación exacta
+          <input id="mt-n-ubic" style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+        <label style="font-size:12px;">Naturaleza
+          <input id="mt-n-nat" list="mt-l-nat"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+        <label style="font-size:12px;">Prioridad
+          <select id="mt-n-pri" style="font:inherit;font-size:13px;padding:4px 7px;width:100%;">
+            ${(s.prioridades || []).map(p => `<option${p === "Media" ? " selected" : ""}>${escaparHTML(p)}</option>`).join("")}
+          </select></label>
+        <label style="font-size:12px;">Severidad (1–5)
+          <input id="mt-n-sev" inputmode="numeric"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+        <label style="font-size:12px;">Quién reporta
+          <input id="mt-n-quien" style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+      </div>
+      <label style="font-size:12px;display:block;margin-top:9px;">Qué pasa
+        <textarea id="mt-n-desc" rows="3" placeholder="¿Qué sucede? ¿Cuándo empezó? ¿Cuál es el impacto?"
+          style="font:inherit;font-size:13px;padding:5px 7px;width:100%;"></textarea></label>
+      <p style="margin:12px 0 0;">
+        <button class="btn btn-primary" onclick="guardarReporteMt()">Crear reporte</button>
+      </p>
+    </div></div>`;
+  document.body.appendChild(fondo);
+}
+
+async function guardarReporteMt() {
+  const v = (id) => (document.getElementById(id) || {}).value || "";
+  const res = await fetchAuth(`${API}/api/mantenimiento`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      area: v("mt-n-area"), ubicacion: v("mt-n-ubic"), naturaleza: v("mt-n-nat"),
+      prioridad: v("mt-n-pri"), severidad: v("mt-n-sev"),
+      reportado_por: v("mt-n-quien"), descripcion: v("mt-n-desc"),
+    }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo crear", true);
+    return;
+  }
+  document.getElementById("modal-mt-nuevo")?.remove();
+  avisar("Reporte creado");
+  loadMantenimiento();
 }
 
 function pintarProveeduria() {
