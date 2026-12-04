@@ -641,6 +641,47 @@ CREATE TABLE IF NOT EXISTS sistema_meta (
 );
 
 -- ============================================================
+-- COMBUSTIBLE: las boletas de solicitud del hotel
+-- ============================================================
+--
+-- REEMPLAZA UNA BOLETA DE PAPEL que se llena a mano y se firma con lapicero. Lo que el
+-- papel no puede hacer, y es la razon de traerla: sumar. Con las boletas en una carpeta,
+-- «cuanto diesel se pidio en noviembre» es contar a mano hoja por hoja, asi que no se
+-- cuenta nunca.
+--
+-- EL PDF NO SE GUARDA, SE GENERA. La boleta se arma desde estas filas cada vez que
+-- alguien la baja, igual que el PDF de una orden de compra. Guardar el archivo seria
+-- guardar dos veces lo mismo -- y el dia que se corrigiera una fila, el PDF guardado
+-- seguiria diciendo lo de antes.
+CREATE TABLE IF NOT EXISTS comb_boleta (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    numero INTEGER NOT NULL UNIQUE,   -- el consecutivo que se lee en el papel
+    fecha TEXT NOT NULL,
+    solicitado_por TEXT,              -- lo que en el papel es la firma
+    observaciones TEXT,
+    creado_por TEXT,                  -- el usuario del sistema, aparte de la firma
+    creado_en TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_comb_fecha ON comb_boleta(fecha);
+
+-- LOS RENGLONES. Van en su propia tabla y no en columnas de la boleta a proposito: el
+-- papel trae cuatro fijos, pero el lodge escribe otros a mano cuando hace falta (en la
+-- foto hay uno agregado con lapicero encima del primero). Con una columna por producto,
+-- agregar uno seria cambiar el esquema.
+--
+-- 'cantidad' es lo que se escribe en el rengl0n, con el nombre del producto al lado --
+-- «Diesel pichinga 20 gls» -- que es donde vive la medida. La suma por tipo se hace
+-- agrupando por ese nombre, que es como lo lee quien llena la boleta.
+CREATE TABLE IF NOT EXISTS comb_linea (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    boleta_id INTEGER NOT NULL REFERENCES comb_boleta(id) ON DELETE CASCADE,
+    producto TEXT NOT NULL,           -- «Diesel pichinga 20 gls»
+    cantidad REAL NOT NULL,
+    orden INTEGER NOT NULL DEFAULT 0  -- para que salgan como en el papel
+);
+CREATE INDEX IF NOT EXISTS idx_comb_linea_bol ON comb_linea(boleta_id);
+
+-- ============================================================
 -- MANTENIMIENTO: los reportes de fallas del hotel
 -- ============================================================
 --

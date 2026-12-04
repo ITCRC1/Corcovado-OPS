@@ -3343,6 +3343,99 @@ def descargar_respaldo(user: dict = Depends(exige("usuarios"))):
 
 
 # ---------------------------------------------------------------------------
+# Combustible: las boletas de solicitud
+# ---------------------------------------------------------------------------
+# VAN CON EL PERMISO DE TRANSPORTE y no con uno propio. Lo pidió el lodge así —«no quiero
+# que sea tan invasivo, más como una función adicional en ese tab»— y es correcto además
+# por tamaño: un permiso más es una casilla más que repartir en Usuarios, y quien pide
+# combustible es quien ya maneja el transporte.
+
+@app.get("/api/combustible")
+def combustible_listar(desde: str = None, hasta: str = None,
+                       user: dict = Depends(exige("transporte"))):
+    """Las boletas del período y cuánto se pidió de cada producto.
+
+    EL TOTAL ES LA RAZÓN DE DIGITALIZAR ESTO. Con las boletas en una carpeta, «cuánto
+    diésel se pidió en noviembre» es contar a mano hoja por hoja, así que no se cuenta
+    nunca — y entonces nadie sabe cuánto combustible entra al lodge.
+    """
+    import combustible as cb
+    conn = get_connection()
+    try:
+        resumen = cb.resumen(conn, desde=desde, hasta=hasta)
+        return {
+            "boletas": cb.listar(conn, desde=desde, hasta=hasta),
+            # 'totales' es por producto y 'resumen' lo junta en galones: lo que se
+            # escribe son PICHINGAS, y ocho de 18 no se pueden comparar con cinco de 20
+            # hasta pasarlas a la misma unidad.
+            "totales": resumen["productos"],
+            "resumen": resumen,
+            "productos": cb.productos(conn),
+            "renglones": list(cb.RENGLONES),
+            "siguiente": cb.siguiente_numero(conn),
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/combustible")
+def combustible_crear(payload: dict,
+                      user: dict = Depends(exige("transporte", escribir=True))):
+    """Crea una boleta. El PDF se baja aparte: no se guarda, se genera."""
+    import combustible as cb
+    conn = get_connection()
+    try:
+        return {"status": "ok", "boleta": cb.crear(conn, payload,
+                                                   usuario=user.get("usuario"))}
+    except cb.BoletaInvalida as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/combustible/{boleta_id}/pdf")
+def combustible_pdf(boleta_id: int, user: dict = Depends(exige("transporte"))):
+    """La boleta en PDF, para imprimirla y llevarla a la bomba.
+
+    SE GENERA CADA VEZ y no se guarda: guardar el archivo sería guardar dos veces lo
+    mismo, y el día que se corrigiera una fila el PDF guardado seguiría diciendo lo de
+    antes. Es lo mismo que hace la orden de compra.
+    """
+    import combustible as cb
+    import combustible_pdf as cbpdf
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        d = cb.boleta(conn, boleta_id)
+        if not d:
+            raise HTTPException(status_code=404, detail="Esa boleta no existe")
+        # La razón social sale de la configuración de proveeduría, que es donde ya vive:
+        # escribirla otra vez aquí haría que el día que cambie saliera distinta en la
+        # orden de compra y en la boleta.
+        buf = cbpdf.generar(d, pv.cargar_config())
+    finally:
+        conn.close()
+    return Response(
+        content=buf.getvalue(), media_type="application/pdf",
+        headers={"Content-Disposition":
+                 f'attachment; filename="Combustible_{d["numero"]}.pdf"'})
+
+
+@app.delete("/api/combustible/{boleta_id}")
+def combustible_borrar(boleta_id: int,
+                       user: dict = Depends(exige("transporte", escribir=True))):
+    """Borra una boleta creada por error. El número NO se reutiliza: ver cb.borrar."""
+    import combustible as cb
+    conn = get_connection()
+    try:
+        return {"status": "ok", "borrada": cb.borrar(conn, boleta_id)}
+    except cb.BoletaInvalida as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
 # Mantenimiento: los reportes de fallas del hotel
 # ---------------------------------------------------------------------------
 # DOS PUERTAS Y SON DISTINTAS A PROPÓSITO. Reportar se hace por un enlace o un QR, sin

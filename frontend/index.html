@@ -4480,8 +4480,261 @@ async function loadTransporte(fecha, desde, hasta) {
           ${p.falta_entrada ? bloquePendiente(p, "entrada", p.arr_date, p.punto_entrada_sin_confirmar) : ""}
           ${p.falta_salida ? bloquePendiente(p, "salida", p.dep_date, p.punto_salida_sin_confirmar) : ""}
         `).join("")}` : ""}
+
+      <!-- COMBUSTIBLE: una función adicional, no una pantalla dentro de la pantalla.
+           Lo pidió el lodge así —«no quiero que sea tan invasivo, más como una función
+           adicional en ese tab»— y va al pie y PLEGADA por eso: las entradas y salidas
+           del día son lo que se mira cada mañana, y una sección abierta encima de ellas
+           les quitaría el sitio aunque se use una vez al día. -->
+      <div style="margin-top:22px;padding-top:12px;border-top:1px solid var(--border);">
+        <p style="font-weight:600;font-size:14px;margin:0;display:flex;gap:8px;
+                  align-items:center;flex-wrap:wrap;">
+          ⛽ Combustible
+          <span style="font-weight:400;font-size:12px;color:var(--muted);">
+            boletas de solicitud</span>
+          <button class="btn" style="padding:2px 9px;font-size:12px;"
+            onclick="verCombustible()">Ver boletas</button>
+          ${puedeEscribir("transporte") ? `<button class="btn btn-primary"
+            style="padding:2px 9px;font-size:12px;" onclick="nuevaBoletaComb()">
+            Nueva boleta</button>` : ""}
+        </p>
+        <div id="comb-panel"></div>
+      </div>
     </div>
   `;
+}
+
+// ---------- Combustible: las boletas de solicitud ----------
+//
+// REEMPLAZA UNA BOLETA DE PAPEL que se llena a mano y se firma con lapicero. Lo que el
+// papel no puede hacer, y es la razón de traerla: SUMAR. Con las boletas en una carpeta,
+// «cuánto diésel se pidió en noviembre» es contar a mano hoja por hoja, así que no se
+// cuenta nunca — y entonces nadie sabe cuánto combustible entra al lodge.
+window._combFiltro = { desde: "", hasta: "" };
+
+async function verCombustible(fechas) {
+  const panel = document.getElementById("comb-panel");
+  if (!panel) return;
+  // El botón alterna: se abre para mirar y se cierra, porque esto no es lo que se mira
+  // todos los días en esta pantalla.
+  if (!fechas && panel.dataset.abierto === "si") {
+    panel.innerHTML = ""; panel.dataset.abierto = ""; return;
+  }
+  const f = window._combFiltro;
+  Object.assign(f, fechas || {});
+  if (!f.desde) f.desde = inicioMesISO();
+  if (!f.hasta) f.hasta = finMesISO();
+  const p = new URLSearchParams({ desde: f.desde, hasta: f.hasta });
+  const res = await fetchAuth(`${API}/api/combustible?${p}`);
+  if (!res.ok) { avisar("No se pudieron cargar las boletas", true); return; }
+  window._combData = await res.json();
+  panel.dataset.abierto = "si";
+  pintarCombustible();
+}
+
+function pintarCombustible() {
+  const d = window._combData || {};
+  const f = window._combFiltro;
+  const panel = document.getElementById("comb-panel");
+  const puede = puedeEscribir("transporte");
+
+  panel.innerHTML = `
+    <div class="detail-panel" style="margin-top:10px;">
+      <div class="filterbar" style="margin:0 0 10px;">
+        <span style="color:var(--muted);font-size:11.5px;">Del</span>
+        <input type="date" id="comb-desde" value="${escaparAtributo(f.desde)}">
+        <input type="date" id="comb-hasta" value="${escaparAtributo(f.hasta)}">
+        <button class="btn" onclick="verCombustible({
+          desde: document.getElementById('comb-desde').value,
+          hasta: document.getElementById('comb-hasta').value})">Ver</button>
+        <button class="btn" onclick="verCombustible({desde: inicioMesISO(),
+          hasta: finMesISO()})">Este mes</button>
+      </div>
+
+      <!-- LA SUMA POR TIPO, ARRIBA. Es la razón de digitalizar la boleta: en papel este
+           número no existe porque habría que contar hoja por hoja. -->
+      ${(d.totales || []).length ? `
+        <p style="font-weight:600;font-size:13px;margin:0 0 5px;">
+          Pedido entre el ${escaparHTML(f.desde)} y el ${escaparHTML(f.hasta)}
+          <span style="font-weight:400;color:var(--muted);">
+            · ${(d.resumen || {}).boletas || 0} boleta(s)</span></p>
+        <!-- LO QUE SE ESCRIBE SON PICHINGAS, no galones: el «8» de la boleta son ocho
+             pichingas de 18 galones. Por eso van las dos columnas — la cantidad es lo
+             que se escribió, y el galón es la única unidad en que los renglones se
+             pueden sumar entre sí. -->
+        <table style="margin:0 0 4px;">
+          <tr><th>Producto</th><th>Pichingas</th><th>Galones</th><th>Boletas</th></tr>
+          ${d.totales.map(t => `<tr>
+            <td>${escaparHTML(t.producto)}</td>
+            <td><strong>${t.cantidad}</strong></td>
+            <td>${t.galones === null
+              ? `<span style="color:var(--warn-text);font-size:11.5px;"
+                   title="El nombre del renglón no dice de cuántos galones es la pichinga"
+                   >sin medida</span>`
+              : `<strong>${t.galones}</strong>
+                 <span style="color:var(--muted);font-size:11px;">
+                   (${t.cantidad}×${t.galones_por_unidad})</span>`}</td>
+            <td style="color:var(--muted);">${t.boletas}</td>
+          </tr>`).join("")}
+          <tr style="border-top:2px solid var(--border);">
+            <td style="font-weight:600;">Total</td>
+            <td></td>
+            <td style="font-weight:600;">${(d.resumen || {}).galones || 0} gls</td>
+            <td></td>
+          </tr>
+        </table>
+        <!-- LO QUE NO ENTRA EN EL TOTAL SE DICE. Un renglón escrito a mano sin la medida
+             no se puede pasar a galones, y callarlo haría que el total pareciera
+             completo cuando no lo está. -->
+        ${((d.resumen || {}).sin_medida || []).length ? `
+          <p style="font-size:11.5px;color:var(--warn-text);margin:0 0 14px;">
+            No entran en el total: ${escaparHTML(d.resumen.sin_medida.join(", "))}
+            — el nombre no dice de cuántos galones es la pichinga. Escribilo
+            (por ejemplo «Diesel pichinga 20 gls») y se suma.</p>`
+          : `<div style="margin-bottom:14px;"></div>`}`
+        : `<p class="empty" style="padding:14px 0;">No se pidió combustible en esas
+           fechas.</p>`}
+
+      ${(d.boletas || []).length ? `
+        <p style="font-weight:600;font-size:13px;margin:0 0 5px;">Boletas</p>
+        <table>
+          <tr><th>Nº</th><th>Fecha</th><th>Qué se pidió</th><th>Solicitado por</th>
+            <th></th></tr>
+          ${d.boletas.map(b => `<tr>
+            <td style="font-family:monospace;">${b.numero}</td>
+            <td style="white-space:nowrap;">${escaparHTML(b.fecha || "")}</td>
+            <td style="font-size:12px;">${(b.lineas || []).map(
+              l => `${escaparHTML(l.producto)} <strong>${l.cantidad}</strong>`).join("<br>")}</td>
+            <td style="font-size:12px;">${escaparHTML(b.solicitado_por || "—")}</td>
+            <td style="white-space:nowrap;">
+              <button class="btn" style="padding:1px 8px;font-size:11px;"
+                onclick="bajarBoletaComb(${b.id}, ${b.numero})">PDF</button>
+              ${puede ? `<button class="btn" style="padding:1px 8px;font-size:11px;
+                 color:var(--warn-text);" onclick="borrarBoletaComb(${b.id}, ${b.numero})"
+                 >Borrar</button>` : ""}
+            </td>
+          </tr>`).join("")}
+        </table>` : ""}
+    </div>`;
+}
+
+// La boleta nueva. Los cuatro renglones del papel vienen puestos para que llenarla sea
+// escribir cuatro números — y se puede agregar otro, como el que en el papel aparece
+// escrito a mano con lapicero.
+function nuevaBoletaComb() {
+  const d = window._combData || {};
+  const renglones = (d.renglones || []).length ? d.renglones : [
+    "Diesel pichinga 20 gls", "Gasolina regular / pichinga 20 gls",
+    "Gasolina regular pichinga 18 gls", "Gasolina regular pichinga 15 gls"];
+  window._combLineas = renglones.map(p => ({ producto: p, cantidad: "" }));
+
+  const fondo = document.createElement("div");
+  fondo.className = "modal-fondo"; fondo.id = "modal-comb";
+  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:560px;">
+    <div class="modal-encabezado">
+      <div><p class="title">Solicitud de producto · Combustible hotel</p>
+        <p class="subtitle">Boleta nº ${d.siguiente || ""} · se baja en PDF para
+          imprimirla y firmarla</p></div>
+      <button class="btn" onclick="document.getElementById('modal-comb').remove()">Cerrar</button>
+    </div>
+    <div class="modal-cuerpo">
+      <datalist id="comb-l-prod">${(d.productos || []).map(
+        p => `<option value="${escaparAtributo(p)}">`).join("")}</datalist>
+      <div style="display:flex;gap:9px;flex-wrap:wrap;align-items:flex-end;">
+        <label style="font-size:12px;">Fecha
+          <input type="date" id="comb-fecha" value="${hoyISO()}"
+                 style="font:inherit;font-size:13px;padding:4px 7px;"></label>
+        <label style="font-size:12px;flex:1;min-width:180px;">Solicitado por
+          <input id="comb-quien" placeholder="nombre de quien pide"
+                 style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+      </div>
+      <div id="comb-lineas" style="margin-top:10px;"></div>
+      <button class="btn" style="padding:2px 9px;font-size:12px;margin-top:6px;"
+        onclick="agregarLineaComb()">+ Otro producto</button>
+      <label style="font-size:12px;display:block;margin-top:10px;">Observaciones
+        <input id="comb-obs" placeholder="opcional"
+               style="font:inherit;font-size:12.5px;padding:4px 7px;width:100%;"></label>
+      <p style="font-size:11.5px;color:var(--muted);margin:9px 0 0;">
+        Los renglones sin cantidad no entran en la boleta, igual que en el papel.</p>
+      <p style="margin:13px 0 0;">
+        <button class="btn btn-primary" onclick="guardarBoletaComb()">
+          Crear y bajar el PDF</button>
+      </p>
+    </div></div>`;
+  document.body.appendChild(fondo);
+  pintarLineasComb();
+}
+
+function pintarLineasComb() {
+  const caja = document.getElementById("comb-lineas");
+  if (!caja) return;
+  caja.innerHTML = `<table style="margin:0;">
+    <tr><th>Producto</th><th>Cantidad</th><th></th></tr>
+    ${window._combLineas.map((l, i) => `<tr>
+      <td><input list="comb-l-prod" value="${escaparAtributo(l.producto)}"
+            onchange="window._combLineas[${i}].producto = this.value"
+            style="font:inherit;font-size:12.5px;padding:3px 6px;width:100%;"></td>
+      <td><input inputmode="decimal" value="${escaparAtributo(l.cantidad)}"
+            onchange="window._combLineas[${i}].cantidad = this.value"
+            style="width:78px;text-align:right;font-size:13px;padding:3px 6px;"></td>
+      <td><button class="btn" style="padding:2px 8px;font-size:11px;"
+            title="Sacar este renglón" onclick="quitarLineaComb(${i})">×</button></td>
+    </tr>`).join("")}
+  </table>`;
+}
+
+function agregarLineaComb() {
+  window._combLineas.push({ producto: "", cantidad: "" });
+  pintarLineasComb();
+}
+
+function quitarLineaComb(i) {
+  window._combLineas.splice(i, 1);
+  pintarLineasComb();
+}
+
+async function guardarBoletaComb() {
+  const v = (id) => (document.getElementById(id) || {}).value || "";
+  const res = await fetchAuth(`${API}/api/combustible`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      fecha: v("comb-fecha"), solicitado_por: v("comb-quien"),
+      observaciones: v("comb-obs"), lineas: window._combLineas,
+    }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo crear", true);
+    return;
+  }
+  const b = (await res.json()).boleta;
+  document.getElementById("modal-comb")?.remove();
+  avisar(`Boleta ${b.numero} creada`);
+  // EL PDF SE BAJA SOLO al crearla: la boleta se hace para imprimirla y llevarla, así
+  // que dejarlo en otro botón significaría acordarse de dos pasos.
+  bajarBoletaComb(b.id, b.numero);
+  verCombustible({});
+}
+
+async function bajarBoletaComb(id, numero) {
+  const res = await fetchAuth(`${API}/api/combustible/${id}/pdf`);
+  if (!res.ok) { avisar("No se pudo generar el PDF", true); return; }
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `Combustible_${numero}.pdf`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+async function borrarBoletaComb(id, numero) {
+  if (!confirm(`Se borra la boleta ${numero}.\n\n`
+               + "El número NO se reutiliza: si ya la imprimiste y la entregaste, esa "
+               + "hoja sigue existiendo fuera del sistema.\n\n¿Borrarla?")) return;
+  const res = await fetchAuth(`${API}/api/combustible/${id}`, { method: "DELETE" });
+  if (!res.ok) { avisar("No se pudo borrar", true); return; }
+  avisar(`Boleta ${numero} borrada`);
+  verCombustible({});
 }
 
 // Un pendiente de la lista. Hay DOS motivos para estarlo y la casilla tiene que
