@@ -223,7 +223,7 @@ def _reservas_del_dia(conn, fecha, cache=None):
         # Solo se copia lo que este día usa. Los campos que se agregan abajo dependen de
         # la fecha, así que cada día necesita su propia copia y no se puede tocar la
         # plantilla compartida.
-        if llega == fecha:
+        if llega == fecha and not plantilla["viene_de"]:
             entradas.append(_del_dia(plantilla, fecha, "ENTRA"))
         elif sale == fecha and not plantilla["continua"]:
             salidas.append(_del_dia(plantilla, fecha, "SALE"))

@@ -2295,10 +2295,25 @@ async function responderCambioHabitacion(id, esCambio) {
     return;
   }
   const d = await res.json().catch(() => ({}));
-  avisar(esCambio
-    ? `Quedó como una sola estadía${d.itinerarios ? ` · ${d.itinerarios} itinerario(s) rehechos` : ""}`
-    : "Descartado: no se vuelve a preguntar por este par");
+  avisar(esCambio ? `Quedó como una sola estadía${_itinsRehechos(d)}`
+                  : "Descartado: no se vuelve a preguntar por este par");
+  avisarSiFaltaItinerario(d);
   loadReservas();
+}
+
+// El servidor manda CUÁNTOS itinerarios rehizo. Antes mandaba la lista entera y el
+// mensaje salía «[object Object] itinerario(s) rehechos»; y con cero rehechos salía
+// igual, porque una lista vacía en JavaScript es verdadera.
+function _itinsRehechos(d) {
+  const n = Number(d && d.itinerarios) || 0;
+  return n ? ` · ${n} itinerario(s) rehechos` : "";
+}
+
+// SI EL ITINERARIO NO SE PUDO REARMAR, la decisión igual quedó guardada. Se dice aparte
+// y en rojo: es trabajo pendiente para una persona, y mezclarlo con el «listo» de al
+// lado lo convierte en algo que nadie lee.
+function avisarSiFaltaItinerario(d) {
+  if (d && d.aviso) avisar(d.aviso, true);
 }
 
 async function deshacerCambioHabitacion(id) {
@@ -2313,7 +2328,8 @@ async function deshacerCambioHabitacion(id) {
     return;
   }
   const d = await res.json().catch(() => ({}));
-  avisar(`Separadas${d.itinerarios ? ` · ${d.itinerarios} itinerario(s) rehechos` : ""}`);
+  avisar(`Separadas${_itinsRehechos(d)}`);
+  avisarSiFaltaItinerario(d);
   loadReservas();
 }
 
@@ -2565,8 +2581,8 @@ async function guardarCambioHabitacion() {
   if (m) m.remove();
   const de = C.reserva.room_no, a = C.destino.room_no;
   window._cambioHab = null;
-  avisar(`Hab. ${de} → ${a}: queda como una sola estadía` +
-         (d.itinerarios ? ` · ${d.itinerarios} itinerario(s) rehechos` : ""));
+  avisar(`Hab. ${de} → ${a}: queda como una sola estadía` + _itinsRehechos(d));
+  avisarSiFaltaItinerario(d);
   loadReservas();
 }
 

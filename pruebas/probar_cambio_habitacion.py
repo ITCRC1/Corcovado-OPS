@@ -251,6 +251,54 @@ def la_nota_escrita_del_lado_equivocado_igual_sale_en_orden(c):
                     "y la fecha del cambio es la llegada de la que sigue")
 
 
+def una_pregunta_que_ya_no_se_puede_contestar_no_se_muestra(c):
+    """LO QUE REPORTO EL LODGE: «le doy si y no se quita de ahi».
+
+    Una nota que cita DOS reservas —«in house se pasan de treehouse a agujas rsvs
+    597482971 y 597484019»— produce dos sospechas con el mismo destino, y como mucho una
+    puede ser cierta. Al confirmar una, la otra se volvia imposible pero seguia en la
+    lista: recepcion la tocaba, el servidor contestaba «la reserva ya continua en la
+    otra», y la fila no se iba NUNCA.
+
+    Es el defecto contra el que esta escrito medio este modulo: un aviso que no se puede
+    cerrar enseña a no mirar los avisos.
+    """
+    import estadias as est
+    # Dos reservas que terminan el mismo dia y una tercera que empieza ese dia. La nota
+    # de la que entra cita a las dos, que es como lo escribe el lodge cuando se mudan
+    # dos cuartos juntos.
+    ayer = ddmmyy(HOY - datetime.timedelta(days=2))
+    hoy = ddmmyy(HOY)
+    lote = [reserva(A, "22", ayer, hoy, estado="EN CASA", nombre_principal="Murray/Kathleen"),
+            reserva(B, "21", ayer, hoy, estado="EN CASA", nombre_principal="Murray/Kathleen"),
+            reserva("770003", "19", hoy, ddmmyy(HOY + datetime.timedelta(days=3)),
+                    estado="POR INGRESAR", nombre_principal="Murray/Kathleen",
+                    punto_entrada_sin_confirmar=f"In house se pasan de treehouse a agujas rsvs {A} y {B}")]
+    with _base(lote) as conn:
+        pend = est.pendientes(conn)
+        c.igual(len(pend), 2,
+                "se proponen las dos: la nota no dice cual de los dos cuartos empalma")
+
+        est.confirmar(conn, pend[0]["id"], "pruebas")
+        conn.commit()
+        quedan = est.pendientes(conn)
+        c.igual(len(quedan), 0,
+                "al confirmar una, la otra deja de mostrarse: ya no se puede contestar")
+
+        # Y LO QUE SE DEJA DE MOSTRAR TIENE QUE PODER VOLVER. Si recepcion se equivoco de
+        # cuarto, deshacer la confirmacion devuelve las dos preguntas.
+        confirmados = est.confirmados(conn)
+        c.igual(len(confirmados), 1, "queda una confirmada")
+        if confirmados:
+            est.deshacer(conn, confirmados[0]["id"], "pruebas")
+            conn.commit()
+        c.igual(len(est.pendientes(conn)), 1,
+                "al deshacer vuelve la que habia quedado tapada")
+
+        # La que se contesto ya no se repregunta —se contesto— pero la otra si.
+        c.igual(len(est.confirmados(conn)), 0, "y no queda ninguna confirmada")
+
+
 def lo_descartado_no_se_vuelve_a_preguntar(c):
     """Subir el reporte otra vez no repite la pregunta. Una lista que se vuelve a llenar
     sola con lo mismo se deja de mirar — y entonces tampoco se mira lo que si importaba."""
@@ -339,6 +387,16 @@ def _rechaza(c, conn, anterior, siguiente, que):
     import estadias as est
     try:
         est.ligar(conn, anterior, siguiente, usuario="pruebas")
+        c.cierto(False, que)
+    except est.CambioInvalido:
+        c.cierto(True, que)
+
+
+def _rechaza_mover(c, conn, conf_no, room_no, que):
+    """Lo mismo para `mover`: la pantalla es una capa, el servidor es el que decide."""
+    import estadias as est
+    try:
+        est.mover(conn, conf_no, room_no, usuario="pruebas")
         c.cierto(False, que)
     except est.CambioInvalido:
         c.cierto(True, que)
@@ -721,6 +779,12 @@ def solo_se_ofrecen_los_cuartos_que_estan_libres(c):
                 "y se dice quien, para que se entienda por que no se puede")
         c.igual(porCuarto["06"]["estado"], "propia", "y en la 6 ya esta el huesped")
 
+        # Y NO ALCANZA CON NO OFRECERLA. La pantalla es una capa; la que tiene que decir
+        # que no es esta. Un pedido armado a mano, o una pantalla vieja en el celular de
+        # alguien, llega igual al servidor.
+        _rechaza_mover(c, conn, A, "12", "no se puede mover a un cuarto ocupado")
+        _rechaza_mover(c, conn, A, "06", "ni al cuarto donde el huesped ya esta")
+
 
 def un_cuarto_vendido_para_manana_no_esta_libre(c):
     """SE MIRA LA VENTANA ENTERA, no solo esta noche. Un cuarto libre hoy y vendido
@@ -897,6 +961,68 @@ def la_habitacion_deja_de_pedir_punto_de_embarque(c):
         c.igual(len(abiertas()), 0, "ni despues de otra sincronizacion de Opera")
 
 
+def la_habitacion_nueva_sale_en_casa_en_la_hoja_del_dia(c):
+    """LO QUE PIDIO EL LODGE: «si la 3 se pasa a la 5, la 3 no aparece como check out,
+    pero aparece la 5 como en casa».
+
+    Es el otro lado de la misma regla. Quitarle el viaje a las dos mitades estaba hecho;
+    lo que faltaba comprobar es que la habitacion no se CAIGA de la hoja — un huesped que
+    esta durmiendo en el lodge y no sale en ninguna lista es peor que uno contado dos
+    veces, porque al menos ese se ve.
+    """
+    import main
+    with _base(_mudanza(), confirmado=True) as conn:
+        d = main._datos_del_resumen(HOY.isoformat())
+
+        c.igual([r["room_no"] for r in d["ingresos"]], [],
+                "la habitacion nueva NO sale como ingreso: nadie llego al lodge")
+        c.igual([r["room_no"] for r in d["salidas"]], [],
+                "y la vieja no sale como salida: nadie se fue")
+
+        en_casa = [r["room_no"] for r in d["en_casa"]]
+        c.cierto("08" in en_casa, "la habitacion nueva SI sale como en casa")
+        c.cierto("06" not in en_casa,
+                 "y la vieja no, para no contar al mismo huesped dos veces")
+        c.igual(d["total_en_casa"], 1, "una sola habitacion alojada")
+        c.igual(d["pax_en_casa"], 2, "y la gente contada una vez")
+
+        # Y EL DIA ANTES manda la vieja, que es donde el huesped amanece.
+        ayer = main._datos_del_resumen((HOY - datetime.timedelta(days=1)).isoformat())
+        habs = [r["room_no"] for r in ayer["en_casa"]]
+        c.cierto("06" in habs and "08" not in habs,
+                 "el dia antes del cambio el huesped esta en la vieja")
+
+
+def el_cargador_no_pide_el_punto_de_una_mudanza_confirmada(c):
+    """La nota puede no decir nada de una mudanza y el cambio estar confirmado igual
+    —por el nombre y las fechas, o porque lo marco recepcion a mano—. Ahi ya no se esta
+    adivinando: hay una decision tomada, y pedir el punto de un viaje que no ocurre es
+    pedir algo que nadie puede contestar."""
+    import estadias as est
+    a, b = _mudanza()
+    # Texto que NO se parece a una mudanza: asi se prueba el camino de la decision y no
+    # el de la nota, que ya tiene su propia comprobacion en el cargador.
+    a["punto_salida_sin_confirmar"] = "Coordinar con el capitan"
+    b["punto_entrada_sin_confirmar"] = "Llegan por su cuenta"
+    with _base([a, b], confirmado=True) as conn:
+        c.igual(est.sin_viaje(conn, A), {"salida"},
+                "la que continua no tiene salida que confirmar")
+        c.igual(est.sin_viaje(conn, B), {"entrada"},
+                "y la que sigue no tiene entrada que confirmar")
+
+        cargar([a, b])
+        abiertas = conn.execute(
+            "SELECT COUNT(*) n FROM alerta WHERE tipo = 'TRANSPORTE_SIN_CONFIRMAR' "
+            "AND resuelto = 0").fetchone()["n"]
+        c.igual(abiertas, 0,
+                "y la carga de Opera no los vuelve a pedir ciclo tras ciclo")
+
+        # El de la OTRA punta sigue pidiendose: la llegada al lodge y la salida del lodge
+        # son viajes de verdad. Una regla que ademas los tapara dejaria al huesped sin bote.
+        c.igual(est.sin_viaje(conn, "no-existe"), set(),
+                "una reserva que no empalma con nada no se salta ningun lado")
+
+
 def el_aviso_de_la_pregunta_tambien_se_cierra_al_confirmar(c):
     import estadias as est
     with _base(_mudanza(dia_del_cambio=2)) as conn:
@@ -958,20 +1084,83 @@ def las_puertas_del_cambio_estan_cerradas(c):
                  f"{fn.__name__} contesta por que no se pudo, no un error pelado")
 
 
+def la_decision_se_guarda_aunque_el_itinerario_falle(c):
+    """LO QUE REPORTO EL LODGE, por el otro camino. Todo iba en UNA transaccion con el
+    commit al final: si rearmar el itinerario reventaba, la excepcion salia por el
+    `finally` sin commitear y SQLite revertia tambien la confirmacion. Recepcion tocaba
+    «Si», la fila no se iba, y el motivo era un problema de otra cosa.
+
+    Y hay con que reventar: en la base de verdad hay itinerarios editados a mano, con
+    filas que el sistema no escribio.
+    """
+    import main
+    import estadias as est
+
+    fuente = inspect.getsource(main.confirmar_cambio_habitacion)
+    antes = fuente.find("conn.commit()")
+    despues = fuente.find("_consecuencias_del_cambio(")
+    c.cierto(antes > 0 and despues > antes,
+             "la decision se commitea ANTES de tocar ningun itinerario")
+
+    helper = inspect.getsource(main._consecuencias_del_cambio)
+    c.cierto("rollback()" in helper,
+             "y si el itinerario falla se revierte solo esa parte")
+    c.cierto("return 0, (" in helper or "aviso" in helper,
+             "y se devuelve el motivo, en vez de tragarselo")
+
+    # El camino de verdad: se rompe el itinerario a proposito y la decision tiene que
+    # quedar igual. Se rompe con `filas_json` ilegible, que es exactamente lo que hace
+    # fallar el `json.loads` de _rehacer_itinerarios.
+    with _base(_mudanza()) as conn:
+        pend = est.pendientes(conn)
+        conn.execute(
+            """INSERT OR REPLACE INTO itinerario
+               (conf_no, nombre_bienvenida, filas_json, editado)
+               VALUES (?,?,?,1)""", (A, "Smith", "{esto no es json}"))
+        conn.commit()
+
+        hechos, aviso = main._consecuencias_del_cambio(conn, [A], "prueba")
+        c.igual(hechos, 0, "el itinerario no se pudo rearmar")
+        c.cierto(bool(aviso), "y se dice por que, con un texto para recepcion")
+
+        # La decision no se toco: es lo unico que importaba de esta prueba.
+        est.confirmar(conn, pend[0]["id"], "pruebas")
+        conn.commit()
+        hechos, aviso = main._consecuencias_del_cambio(conn, [A], "prueba")
+        c.cierto(bool(aviso), "sigue fallando el itinerario")
+        c.igual(est.cadena_de(conn, A), [A, B],
+                "y la estadia quedo unida igual: la decision sobrevive al fallo")
+        c.igual(len(est.pendientes(conn)), 0, "la pregunta ya no esta pendiente")
+
+
 def confirmar_rehace_los_itinerarios_de_verdad(c):
     """Confirmar sin rehacer el itinerario deja la decision tomada y el documento viejo.
     Es el fallo de «existe pero no esta conectado», que en esta casa ya paso seis veces."""
     import main
+    # Los cuatro caminos pasan por el MISMO sitio. Con la llamada copiada en cada uno,
+    # el dia que se corrija algo —como la transaccion separada— se corrige en tres de
+    # los cuatro, y el que falte no da error: hace la mitad del trabajo en silencio.
     for nombre in ("confirmar_cambio_habitacion", "deshacer_cambio_habitacion",
                    "ligar_cambio_habitacion", "mover_de_habitacion"):
         fuente = inspect.getsource(getattr(main, nombre))
-        c.cierto("_rehacer_itinerarios(" in fuente, f"{nombre} rehace los itinerarios")
+        c.cierto("_consecuencias_del_cambio(" in fuente,
+                 f"{nombre} rehace los itinerarios")
         c.cierto("_est.avisar(" in fuente, f"{nombre} actualiza los avisos")
+
+    helper = inspect.getsource(main._consecuencias_del_cambio)
+    c.cierto("_rehacer_itinerarios(" in helper, "y ahi es donde se rehacen")
+    c.cierto("_limpiar_itinerarios_sueltos(" in helper,
+             "y donde se borra el itinerario suelto de la mitad que ya no manda")
+
+    # DESHACER NO LIMPIA, y es lo correcto: al separarlas cada reserva vuelve a tener el
+    # suyo. Los otros tres si, porque dejan una sola ancla.
     for nombre in ("confirmar_cambio_habitacion", "ligar_cambio_habitacion",
                    "mover_de_habitacion"):
         fuente = inspect.getsource(getattr(main, nombre))
-        c.cierto("_limpiar_itinerarios_sueltos(" in fuente,
-                 f"{nombre} borra el itinerario suelto de la mitad que ya no manda")
+        c.cierto("limpiar=" in fuente,
+                 f"{nombre} manda la cadena que hay que limpiar")
+    c.igual("limpiar=" in inspect.getsource(main.deshacer_cambio_habitacion), False,
+            "deshacer no limpia: cada reserva recupera su propio itinerario")
 
 
 # ---------------------------------------------------------------------------
@@ -1043,6 +1232,7 @@ PRUEBAS = [
     la_nota_que_cita_la_otra_reserva_pesa_mas,
     la_nota_al_reves_igual_sale_en_orden,
     la_nota_escrita_del_lado_equivocado_igual_sale_en_orden,
+    una_pregunta_que_ya_no_se_puede_contestar_no_se_muestra,
     lo_descartado_no_se_vuelve_a_preguntar,
     lo_confirmado_tampoco_se_vuelve_a_preguntar,
     la_carga_de_opera_deja_la_pregunta_hecha,
@@ -1076,13 +1266,17 @@ PRUEBAS = [
     la_reserva_que_crea_el_lodge_no_se_cancela_sola,
     cuando_opera_se_pone_al_dia_la_del_lodge_se_retira,
     el_traslape_no_llena_dos_cuartos_en_la_ocupacion,
+    # La hoja del dia
+    la_habitacion_nueva_sale_en_casa_en_la_hoja_del_dia,
     # Los avisos que se cierran
     la_habitacion_deja_de_pedir_punto_de_embarque,
+    el_cargador_no_pide_el_punto_de_una_mudanza_confirmada,
     el_aviso_de_la_pregunta_tambien_se_cierra_al_confirmar,
     # Lo que no cambia
     housekeeping_sigue_viendo_dos_cuartos,
     # Las puertas y la pantalla
     las_puertas_del_cambio_estan_cerradas,
+    la_decision_se_guarda_aunque_el_itinerario_falle,
     confirmar_rehace_los_itinerarios_de_verdad,
     la_pantalla_pregunta_y_deja_contestar,
     el_boton_manual_elige_un_huesped_y_un_cuarto_libre,

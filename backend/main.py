@@ -9,6 +9,7 @@ import sys
 import secrets
 import tempfile
 import datetime
+import traceback
 
 sys.path.insert(0, os.path.dirname(__file__))
 from importer import build_review_batch
@@ -2966,6 +2967,32 @@ def _limpiar_itinerarios_sueltos(conn, cadena):
         f"DELETE FROM itinerario WHERE conf_no IN ({marcas})", sobran).rowcount
 
 
+def _consecuencias_del_cambio(conn, conf_nos, motivo, limpiar=None):
+    """Rearma los itinerarios DESPUÉS de que la decisión ya quedó guardada.
+
+    LA DECISIÓN Y SU CONSECUENCIA VAN EN TRANSACCIONES SEPARADAS, y hace falta de
+    verdad. Antes todo iba en una sola con el `commit` al final: si rearmar el itinerario
+    reventaba, la excepción salía por el `finally` sin commitear y SQLite revertía
+    también la confirmación. Recepción tocaba «Sí», la fila no se iba, y no había forma
+    de saber por qué — la decisión se perdía por un problema de otra cosa.
+
+    Y hay con qué reventar: en la base de verdad hay itinerarios editados a mano, con
+    filas que el sistema no escribió. Si eso falla, el cambio queda confirmado igual y se
+    devuelve el motivo para decirlo en pantalla, en vez de tragárselo.
+    """
+    try:
+        if limpiar:
+            _limpiar_itinerarios_sueltos(conn, limpiar)
+        hechos = _rehacer_itinerarios(conn, conf_nos, motivo)
+        conn.commit()
+        return len(hechos), None
+    except Exception as e:
+        conn.rollback()
+        traceback.print_exc()
+        return 0, (f"El cambio quedó guardado, pero el itinerario no se pudo rearmar "
+                   f"({type(e).__name__}). Abrilo desde Reservas y revisalo a mano.")
+
+
 @app.get("/api/estadias/cambios")
 def cambios_de_habitacion(user: dict = Depends(exige("reservas"))):
     """Lo que hay por contestar y lo ya confirmado, para la pantalla de Reservas.
@@ -2997,18 +3024,18 @@ def confirmar_cambio_habitacion(tramo_id: int,
             raise HTTPException(status_code=400, detail=str(e))
         if not t:
             raise HTTPException(status_code=404, detail="Ese cambio ya fue contestado")
-        cadena = _est.cadena_de(conn, t["conf_no_anterior"])
-        _limpiar_itinerarios_sueltos(conn, cadena)
-        hechos = _rehacer_itinerarios(
-            conn, [t["conf_no_anterior"]],
-            "Se confirmó que es un cambio de habitación y las dos reservas pasaron a ser "
-            "un solo itinerario.")
+        # LA DECISIÓN SE GUARDA AQUÍ, antes de tocar ningún itinerario.
         _est.avisar(conn)
         conn.commit()
+        hechos, aviso = _consecuencias_del_cambio(
+            conn, [t["conf_no_anterior"]],
+            "Se confirmó que es un cambio de habitación y las dos reservas pasaron a ser "
+            "un solo itinerario.",
+            limpiar=_est.cadena_de(conn, t["conf_no_anterior"]))
     finally:
         conn.close()
     _publicar_en_segundo_plano()
-    return {"status": "ok", "itinerarios": hechos}
+    return {"status": "ok", "itinerarios": hechos, "aviso": aviso}
 
 
 @app.post("/api/estadias/cambios/{tramo_id}/descartar")
@@ -3038,16 +3065,16 @@ def deshacer_cambio_habitacion(tramo_id: int,
         t = _est.deshacer(conn, tramo_id, user.get("username"))
         if not t:
             raise HTTPException(status_code=404, detail="Ese cambio no está confirmado")
-        hechos = _rehacer_itinerarios(
+        _est.avisar(conn)
+        conn.commit()
+        hechos, aviso = _consecuencias_del_cambio(
             conn, [t["conf_no_anterior"], t["conf_no_siguiente"]],
             "Se deshizo el cambio de habitación y cada reserva volvió a tener su propio "
             "itinerario.")
-        _est.avisar(conn)
-        conn.commit()
     finally:
         conn.close()
     _publicar_en_segundo_plano()
-    return {"status": "ok", "itinerarios": hechos}
+    return {"status": "ok", "itinerarios": hechos, "aviso": aviso}
 
 
 @app.post("/api/estadias/cambios/ligar")
@@ -3071,18 +3098,17 @@ def ligar_cambio_habitacion(payload: dict,
             _est.ligar(conn, anterior, siguiente, usuario=user.get("username"))
         except _est.CambioInvalido as e:
             raise HTTPException(status_code=400, detail=str(e))
-        cadena = _est.cadena_de(conn, anterior)
-        _limpiar_itinerarios_sueltos(conn, cadena)
-        hechos = _rehacer_itinerarios(
-            conn, [anterior],
-            "Se marcó un cambio de habitación y las dos reservas pasaron a ser un solo "
-            "itinerario.")
         _est.avisar(conn)
         conn.commit()
+        hechos, aviso = _consecuencias_del_cambio(
+            conn, [anterior],
+            "Se marcó un cambio de habitación y las dos reservas pasaron a ser un solo "
+            "itinerario.",
+            limpiar=_est.cadena_de(conn, anterior))
     finally:
         conn.close()
     _publicar_en_segundo_plano()
-    return {"status": "ok", "itinerarios": hechos}
+    return {"status": "ok", "itinerarios": hechos, "aviso": aviso}
 
 
 @app.get("/api/estadias/habitaciones")
@@ -3125,18 +3151,20 @@ def mover_de_habitacion(payload: dict,
                                        usuario=user.get("username"))
         except _est.CambioInvalido as e:
             raise HTTPException(status_code=400, detail=str(e))
-        cadena = _est.cadena_de(conn, conf_no)
-        _limpiar_itinerarios_sueltos(conn, cadena)
-        hechos = _rehacer_itinerarios(
-            conn, [conf_no],
-            f"Se movió al huésped a la habitación {room_no} y el itinerario pasó a ser "
-            f"uno solo para toda la estadía.")
+        # La mudanza queda guardada ANTES de tocar el itinerario: el huésped ya está en
+        # el cuarto nuevo y la operación de esta noche depende de eso, no del documento.
         _est.avisar(conn)
         conn.commit()
+        hechos, aviso = _consecuencias_del_cambio(
+            conn, [conf_no],
+            f"Se movió al huésped a la habitación {room_no} y el itinerario pasó a ser "
+            f"uno solo para toda la estadía.",
+            limpiar=_est.cadena_de(conn, conf_no))
     finally:
         conn.close()
     _publicar_en_segundo_plano()
-    return {"status": "ok", "conf_no_nuevo": nuevo, "itinerarios": hechos}
+    return {"status": "ok", "conf_no_nuevo": nuevo, "itinerarios": hechos,
+            "aviso": aviso}
 
 
 @app.post("/api/grupos/sugerencias/{sugerencia_id}/descartar")

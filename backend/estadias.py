@@ -480,10 +480,24 @@ TEXTO_MOTIVO = {
 
 
 def pendientes(conn):
-    """Las sospechas sin contestar, con los datos de las dos habitaciones."""
+    """Las sospechas sin contestar Y QUE TODAVÍA SE PUEDEN CONTESTAR.
+
+    LO SEGUNDO NO ES UN DETALLE: era un aviso imposible de cerrar. Una nota que cita dos
+    reservas —«in house se pasan de treehouse a agujas rsvs 597482971 y 597484019»—
+    produce dos sospechas con el mismo destino, y como mucho una puede ser cierta. Al
+    confirmar una, la otra se volvía imposible pero seguía en la lista: recepción la
+    tocaba, el servidor contestaba «la reserva ya continúa en la otra», y la fila no se
+    iba nunca. Lo reportó el lodge.
+
+    Se filtra aquí y no con un DESCARTADO en la base, a propósito: así es exactamente la
+    misma condición que usa `_revisar` para rechazar —la regla escrita una vez— y además
+    se deshace sola. Si recepción se equivocó y deshace la confirmación, las otras
+    preguntas vuelven a aparecer sin que nadie tenga que acordarse de reabrirlas.
+    """
     reservas = {str(r["conf_no"]): dict(r) for r in conn.execute(
         """SELECT conf_no, room_no, nombre_principal, arr_date, dep_date, adl, chl
            FROM reserva WHERE res_status != 'CANCELADA'""").fetchall()}
+    adelante, atras, _ = _enlaces(conn)
 
     salida = []
     for t in conn.execute(
@@ -493,6 +507,10 @@ def pendientes(conn):
         b = reservas.get(str(t["conf_no_siguiente"]))
         # Si alguna se canceló o desapareció, la sospecha ya no tiene sentido.
         if not a or not b:
+            continue
+        # Y si alguna de las dos ya quedó ligada por otro lado, esta pregunta ya no
+        # tiene respuesta posible: una reserva no continúa en dos cuartos ni viene de dos.
+        if adelante.get(str(t["conf_no_anterior"])) or atras.get(str(t["conf_no_siguiente"])):
             continue
         salida.append({
             "id": t["id"],
