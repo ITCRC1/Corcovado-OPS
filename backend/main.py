@@ -3847,15 +3847,23 @@ async def crear_tour(payload: dict, user: dict = Depends(exige("catalogo", escri
     if existe:
         conn.close()
         raise HTTPException(status_code=400, detail="Ya existe un tour con ese código")
+    # La descripción del itinerario entra YA AL CREARLO, no solo al editar: un tour nuevo
+    # que no esté escrito en catalogo_itinerario.py no tiene ningún texto, así que si no
+    # se pudiera poner aquí el itinerario del huésped saldría con el código y un «___»
+    # hasta que alguien se acordara de volver a abrir la ficha. Vacío sigue queriendo
+    # decir «usá el texto de siempre»; ver catalogo_itinerario.texto_tour.
     conn.execute(
         """INSERT INTO tour_catalogo
-           (codigo, nombre, horario_inicio, horario_fin, max_pax_guia, requiere_entrada_sinac, es_privado, tour_base)
-           VALUES (?,?,?,?,?,?,?,?)""",
+           (codigo, nombre, horario_inicio, horario_fin, max_pax_guia, requiere_entrada_sinac, es_privado, tour_base,
+            itin_nombre, itin_duracion, itin_horario, itin_detalles)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             payload["codigo"].upper(), payload["nombre"],
             horarios.get("horario_inicio"), horarios.get("horario_fin"),
             payload["max_pax_guia"], 1 if payload.get("requiere_entrada_sinac") else 0,
             1 if payload.get("es_privado") else 0, payload.get("tour_base"),
+            _texto(payload.get("itin_nombre")), _texto(payload.get("itin_duracion")),
+            _texto(payload.get("itin_horario")), _texto(payload.get("itin_detalles")),
         ),
     )
     conn.commit()
@@ -4014,7 +4022,8 @@ async def editar_bote(nombre: str, payload: dict,
 @app.post("/api/catalogo/tour/{codigo}/editar")
 async def editar_tour(codigo: str, payload: dict,
                       user: dict = Depends(exige("catalogo", escribir=True))):
-    """Corrige un tour: nombre, horarios, capacidad por guía y qué requiere.
+    """Corrige un tour: nombre, horarios, capacidad por guía, qué requiere, y el TEXTO
+    QUE LEE EL HUÉSPED en su itinerario.
 
     'requiere_entrada_sinac' es el que más pesa: es la marca por la que el sistema crea
     sola la entrada al parque cuando se agrega el tour a una reserva. Marcarla aquí
@@ -4022,6 +4031,16 @@ async def editar_tour(codigo: str, payload: dict,
 
     Las horas entran por aquí ya normalizadas a «HH:MM» (ver _horas_del_tour): es el
     único sitio por donde se editan, así que es donde hay que atajarlas.
+
+    LOS CUATRO CAMPOS 'itin_' SON LA DESCRIPCIÓN DEL ITINERARIO. Hasta ahora vivían
+    escritos en catalogo_itinerario.py, o sea que corregir una descripción exigía tocar
+    un archivo y desplegar — y entonces no se corregía: recepción la arreglaba a mano en
+    cada itinerario, una reserva por vez. Lo que se deje vacío vuelve a salir del texto
+    de siempre; ver catalogo_itinerario.texto_tour.
+
+    Pasan por `_texto` como el resto, que solo recorta los bordes: los saltos de línea
+    van adentro y hay que conservarlos —el nombre se imprime en dos renglones, las
+    recomendaciones en varias—, y aplastarlos dejaría el itinerario en un párrafo corrido.
     """
     if "max_pax_guia" in payload and not _entero(payload["max_pax_guia"]):
         raise HTTPException(
@@ -4033,7 +4052,108 @@ async def editar_tour(codigo: str, payload: dict,
         {"nombre": _texto, "horario_inicio": _texto, "horario_fin": _texto,
          "horario_alterno_inicio": _texto, "horario_alterno_fin": _texto,
          "max_pax_guia": _entero, "requiere_entrada_sinac": _si_no,
-         "requiere_bote": _si_no, "es_privado": _si_no, "tour_base": _texto})
+         "requiere_bote": _si_no, "es_privado": _si_no, "tour_base": _texto,
+         "itin_nombre": _texto, "itin_duracion": _texto,
+         "itin_horario": _texto, "itin_detalles": _texto})
+
+
+# ---------- INFORMACIÓN EXTRA DEL ITINERARIO ----------
+#
+# Lo que NO es un tour: recogida de equipaje, cambio de habitación, cualquier otra cosa
+# que haya que decirle al huésped. Lo pidió el lodge.
+#
+# POR QUÉ EN EL CATÁLOGO Y NO ESCRITO A MANO EN CADA ITINERARIO. Recepción ya puede
+# agregar una fila y escribirla entera; lo que no puede es que diga lo mismo dos veces.
+# Una recogida de equipaje escrita a mano sale distinta en cada reserva —distinta hora,
+# distinta redacción, a veces en español— y el huésped recibe un documento que no parece
+# del mismo hotel. Escrita una vez aquí, se jala igual siempre.
+
+@app.get("/api/catalogo/itinerario-extra")
+def listar_itin_extra(todos: bool = False,
+                      user: dict = Depends(exige("catalogo", "reservas"))):
+    """Los textos extra del itinerario. Los lee el Catálogo y también Reservas, que es
+    desde donde se jalan a un itinerario."""
+    conn = get_connection()
+    try:
+        cond = "" if todos else "WHERE activo = 1"
+        return [dict(r) for r in conn.execute(
+            f"SELECT * FROM itin_extra {cond} ORDER BY orden, nombre")]
+    finally:
+        conn.close()
+
+
+@app.post("/api/catalogo/itinerario-extra")
+def crear_itin_extra(payload: dict,
+                     user: dict = Depends(exige("catalogo", escribir=True))):
+    """Crea un texto extra. El nombre es lo único obligatorio: es lo que se lee en la
+    lista al jalarlo, y una fila sin nombre no se puede elegir."""
+    nombre = str(payload.get("nombre") or "").strip()
+    if not nombre:
+        raise HTTPException(status_code=400, detail="Falta el nombre.")
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            """INSERT INTO itin_extra (nombre, duracion, horario, detalles, orden)
+               VALUES (?,?,?,?,?)""",
+            (nombre, str(payload.get("duracion") or "").strip(),
+             str(payload.get("horario") or "").strip(),
+             str(payload.get("detalles") or "").strip(),
+             int(payload.get("orden") or 0)))
+        conn.commit()
+        return {"status": "ok", "id": cur.lastrowid}
+    finally:
+        conn.close()
+
+
+@app.post("/api/catalogo/itinerario-extra/{extra_id}/editar")
+def editar_itin_extra(extra_id: int, payload: dict,
+                      user: dict = Depends(exige("catalogo", escribir=True))):
+    """Corrige un texto extra. Lo corregido vale para lo que se jale de aquí en adelante:
+    lo que ya está escrito en un itinerario no se toca, porque recepción pudo ajustarlo
+    para esa reserva.
+
+    NO PASA POR `_editar_catalogo` a propósito: ese editor renombra la llave y arrastra
+    lo que la mencione, porque en el resto del catálogo el NOMBRE es la llave primaria.
+    Aquí la llave es un número que no significa nada y que nadie escribe en ningún lado,
+    así que no hay nada que arrastrar — y pasarle un payload con «id» le haría intentar
+    un renombre sobre una tabla que no conoce.
+    """
+    conn = get_connection()
+    try:
+        if not conn.execute("SELECT 1 FROM itin_extra WHERE id = ?",
+                            (extra_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="No existe en el catálogo")
+        cambios, params = [], []
+        for campo in ("nombre", "duracion", "horario", "detalles"):
+            if campo in payload:
+                cambios.append(f"{campo} = ?")
+                params.append(str(payload[campo] or "").strip())
+        if "orden" in payload:
+            cambios.append("orden = ?")
+            params.append(int(payload.get("orden") or 0))
+        if cambios:
+            conn.execute(f"UPDATE itin_extra SET {', '.join(cambios)} WHERE id = ?",
+                         params + [extra_id])
+            conn.commit()
+        return {"status": "ok", "extra": dict(conn.execute(
+            "SELECT * FROM itin_extra WHERE id = ?", (extra_id,)).fetchone())}
+    finally:
+        conn.close()
+
+
+@app.post("/api/catalogo/itinerario-extra/{extra_id}/estado")
+def estado_itin_extra(extra_id: int, activo: bool,
+                      user: dict = Depends(exige("catalogo", escribir=True))):
+    """Apagarlo no lo borra: deja de ofrecerse para jalar, y lo que ya se puso en un
+    itinerario se queda — el huésped ya lo leyó."""
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE itin_extra SET activo = ? WHERE id = ?",
+                     (1 if activo else 0, extra_id))
+        conn.commit()
+        return {"status": "ok"}
+    finally:
+        conn.close()
 
 
 # ---------- SPA ----------

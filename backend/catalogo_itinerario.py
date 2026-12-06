@@ -220,7 +220,8 @@ TOURS_ITINERARIO = {
 }
 
 
-def texto_tour(codigo, guia_es_externo=False, horario_del_catalogo=None, privado=False):
+def texto_tour(codigo, guia_es_externo=False, horario_del_catalogo=None, privado=False,
+               ficha=None):
     """Devuelve el bloque de texto del tour para el itinerario del huésped.
 
     Si el tour tiene variantes según el guía (caso Sirena), usa la que corresponda.
@@ -248,30 +249,64 @@ def texto_tour(codigo, guia_es_externo=False, horario_del_catalogo=None, privado
     def marcado(nombre):
         return f"Private {nombre}" if es_privado else nombre
 
+    # LO QUE RECEPCIÓN ESCRIBIÓ EN EL CATÁLOGO MANDA, campo por campo.
+    #
+    # Campo por campo y no todo o nada: casi siempre lo que hay que corregir es una cosa
+    # —la hora de encuentro, qué llevar— y obligar a reescribir el bloque entero para
+    # cambiar una línea termina en bloques a medio llenar. Lo que quede vacío sigue
+    # saliendo del texto de siempre.
+    #
+    # Es la MISMA decisión que ya se tomó con `horario_del_catalogo`: lo que alguien
+    # puso en la pantalla no se pisa desde el código.
+    puesto = {k: _limpio(v) for k, v in (ficha or {}).items()
+              if k in ("nombre", "duracion", "horario", "detalles") and _limpio(v)}
+
     info = TOURS_ITINERARIO.get(base)
     if not info:
-        # Tour sin texto definido: se muestra el código para que recepción lo complete
+        # Tour sin texto escrito en este archivo: sale lo que haya en el catálogo, y lo
+        # que falte se muestra como hueco para que recepción lo complete. Un solo camino
+        # para «sin ficha» aunque el catálogo traiga algo: dos caminos paralelos para el
+        # mismo caso terminan diciendo cosas distintas.
+        horario = _con_hora(puesto.get("horario") or "___", horario_del_catalogo)
         return {
-            "nombre": marcado(codigo.title()),
-            "duracion": "",
-            "horario": _con_hora("___", horario_del_catalogo),
-            "detalles": "",
-            "requiere_revision": not horario_del_catalogo,
+            "nombre": marcado(puesto.get("nombre") or codigo.title()),
+            "duracion": puesto.get("duracion", ""),
+            "horario": horario,
+            "detalles": puesto.get("detalles", ""),
+            # Se marca por lo que QUEDÓ en el texto, no por lo que se recibió: si alguien
+            # escribió el horario en el catálogo, ya no hay nada que revisar.
+            "requiere_revision": "___" in horario,
         }
     horario = info["horario"]
     if "variantes" in info:
         horario = info["variantes"]["EXTERNO" if guia_es_externo else "HOTEL"]
     manual = bool(info.get("hora_manual"))
+    # LO ESCRITO EN EL CATÁLOGO PISA AL ARCHIVO, también aquí — incluida la variante por
+    # guía: si alguien se tomó el trabajo de escribir el horario de este tour, es porque
+    # el del archivo no servía.
+    if "horario" in puesto:
+        horario = _con_hora(puesto["horario"], horario_del_catalogo)
+        manual = "___" in horario
     if manual and horario_del_catalogo:
         horario = _con_hora(horario, horario_del_catalogo)
         manual = False
     return {
-        "nombre": marcado(info["nombre"]),
-        "duracion": info.get("duracion", ""),
+        "nombre": marcado(puesto.get("nombre") or info["nombre"]),
+        "duracion": puesto.get("duracion", info.get("duracion", "")),
         "horario": horario,
-        "detalles": info.get("detalles", ""),
+        "detalles": puesto.get("detalles", info.get("detalles", "")),
         "requiere_revision": manual,
     }
+
+
+def _limpio(valor):
+    """Quita los espacios de los bordes y CONSERVA los saltos de línea.
+
+    Los saltos son parte del texto, no ruido: «Hike in Corcovado National Park\\nSan
+    Pedrillo» se imprime en dos renglones a propósito, y el bloque de recomendaciones
+    son varias líneas. Aplastarlos dejaría el itinerario en un párrafo corrido.
+    """
+    return str(valor or "").strip()
 
 
 def _con_hora(texto, hora):

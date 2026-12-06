@@ -291,7 +291,13 @@ def construir_filas(datos):
         externo = (t.get("guia_nombre") or "").upper() == "EXTERNO"
         info = cat.texto_tour(t["tour_codigo"], guia_es_externo=externo,
                               horario_del_catalogo=t.get("horario_inicio"),
-                              privado=t.get("es_privado"))
+                              privado=t.get("es_privado"),
+                              # Lo que el lodge escribió en el Catálogo manda sobre el
+                              # texto del archivo, campo por campo.
+                              ficha={"nombre": t.get("itin_nombre"),
+                                     "duracion": t.get("itin_duracion"),
+                                     "horario": t.get("itin_horario"),
+                                     "detalles": t.get("itin_detalles")})
         enmedio.append((t["fecha"] or "", _minuto_de_inicio(info["horario"]),
                         len(enmedio), info))
 
@@ -517,9 +523,20 @@ def datos_de_reserva(conn, conf_no):
     # y sin esto el itinerario del huésped seguía diciendo «___» aunque estuviera puesta.
     # LEFT JOIN y no JOIN: un tour sin fila en el catálogo tiene que seguir apareciendo
     # en el itinerario del huésped, no desaparecer de él.
+    # Y LA DESCRIPCIÓN QUE EL LODGE ESCRIBIÓ EN EL CATÁLOGO, por la misma razón que el
+    # horario: lo que alguien puso en la pantalla tiene que llegar al documento del
+    # huésped. Antes esa descripción solo existía escrita en catalogo_itinerario.py, así
+    # que corregirla pedía tocar un archivo y desplegar.
+    #
+    # Se piden las columnas con COALESCE a vacío: una base que todavía no tenga la
+    # migración aplicada devolvería NULL, y vacío ya quiere decir «usá el de siempre».
     tours = [dict(t) for t in conn.execute(
         """SELECT ta.fecha, ta.tour_codigo, ta.guia_nombre, ta.es_privado,
-                  tc.horario_inicio
+                  tc.horario_inicio,
+                  COALESCE(tc.itin_nombre, '')   AS itin_nombre,
+                  COALESCE(tc.itin_duracion, '') AS itin_duracion,
+                  COALESCE(tc.itin_horario, '')  AS itin_horario,
+                  COALESCE(tc.itin_detalles, '') AS itin_detalles
            FROM tour_asignado ta
            LEFT JOIN tour_catalogo tc ON tc.codigo = ta.tour_codigo
            WHERE ta.conf_no = ? ORDER BY ta.fecha""", (conf_no,))]

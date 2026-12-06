@@ -40,6 +40,30 @@ CREATE TABLE IF NOT EXISTS tour_catalogo (
     activo INTEGER NOT NULL DEFAULT 1
 );
 
+-- INFORMACION EXTRA DEL ITINERARIO: lo que NO es un tour.
+--
+-- Lo pidio el lodge: «un rubro que diga informacion extra que no son tours -- es mas como
+-- recogidas de equipaje, cambios de habitacion u otra informacion -- que necesitamos sea
+-- adicionada al itinerario tambien, siguiendo el formato que ya tiene».
+--
+-- POR QUE UNA TABLA Y NO ESCRIBIRLO A MANO CADA VEZ. Recepcion ya puede agregar una fila
+-- al itinerario y escribirla entera; lo que no puede es que diga lo mismo dos veces. Una
+-- recogida de equipaje escrita a mano sale distinta en cada reserva -- distinta hora,
+-- distinta redaccion, a veces en español-- y el huesped recibe un documento que no
+-- parece del mismo hotel. Escrita una vez aqui, se jala igual siempre.
+--
+-- MISMAS COLUMNAS QUE UNA FILA DEL ITINERARIO (nombre, duracion, horario, detalles)
+-- porque es exactamente eso: una fila. No es una cosa nueva que haya que convertir.
+CREATE TABLE IF NOT EXISTS itin_extra (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT NOT NULL,             -- «Luggage pick-up», «Room change»
+    duracion TEXT,
+    horario TEXT,
+    detalles TEXT,
+    orden INTEGER NOT NULL DEFAULT 0, -- para que la lista salga como el lodge la piensa
+    activo INTEGER NOT NULL DEFAULT 1
+);
+
 -- Catálogo de botes
 CREATE TABLE IF NOT EXISTS bote (
     nombre TEXT PRIMARY KEY,

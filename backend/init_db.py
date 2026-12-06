@@ -249,6 +249,21 @@ COLUMNAS_NUEVAS = [
     # importación, que es lo único que las escribía hasta ahora.
     ("pv_proveedor", "origen", "TEXT NOT NULL DEFAULT 'HOJA'"),
     ("pv_producto", "origen", "TEXT NOT NULL DEFAULT 'HOJA'"),
+    # EL TEXTO QUE EL HUÉSPED LEE de cada tour, editable desde el Catálogo.
+    #
+    # Hasta ahora vivía escrito en catalogo_itinerario.py, o sea que cambiarle la
+    # descripción a un tour exigía tocar un archivo y desplegar. Y entonces no se cambia:
+    # la descripción se queda vieja y recepción la corrige a mano en cada itinerario, una
+    # reserva por vez — que es trabajo repetido y además queda distinta cada vez.
+    #
+    # VACÍAS POR DEFECTO, y es deliberado: vacío quiere decir «usá el texto de siempre».
+    # Copiarles lo que hay hoy en el archivo haría que el día que se corrija una
+    # descripción ahí, las fichas ya copiadas siguieran diciendo lo viejo — y nadie
+    # sabría por qué dos tours iguales salen distintos.
+    ("tour_catalogo", "itin_nombre", "TEXT"),
+    ("tour_catalogo", "itin_duracion", "TEXT"),
+    ("tour_catalogo", "itin_horario", "TEXT"),
+    ("tour_catalogo", "itin_detalles", "TEXT"),
     # Quién y cuándo dio por recibida la línea DESDE LA APLICACIÓN. Vacío en todo lo que
     # ya existe, y es lo correcto: ese estado lo trajo la hoja. Es lo que hace que
     # reimportar no borre un recibo hecho aquí; ver la columna en schema.sql.

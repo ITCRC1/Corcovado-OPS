@@ -2481,6 +2481,13 @@ async function abrirItinerario(confNo) {
           ${d.filas.map((f, i) => filaItinerarioHTML(f, i)).join("")}
         </table>
         <button class="btn" style="margin-top:8px;" onclick="agregarFilaItinerario()">+ Agregar fila</button>
+        <!-- JALAR DEL CATÁLOGO lo que no es un tour: recogida de equipaje, cambio de
+             habitación, cualquier aviso. Lo pidió el lodge. Escribirlo a mano cada vez
+             termina en un texto distinto por reserva —distinta hora, distinta redacción,
+             a veces en español— y el huésped recibe un documento que no parece del
+             mismo hotel. -->
+        <button class="btn" style="margin-top:8px;"
+          onclick="jalarDelCatalogoItin()">+ Del catálogo</button>
       </div>
 
       <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--border);padding-top:12px;margin-top:16px;">
@@ -2667,6 +2674,69 @@ function agregarFilaItinerario() {
   filas.push({ dia: "", actividad: "", duracion: "", horario: "", detalles: "" });
   window._itin.filas = filas;
   redibujarTablaItinerario(filas);
+}
+
+// Jala al itinerario algo del catálogo que NO es un tour.
+//
+// SE ELIGE EL DÍA DE LA ESTADÍA, no se escribe: los días ya están en la tabla, y un día
+// escrito a mano con otro formato —«Dec 9» en vez de «December 09»— queda fuera del
+// orden por fecha y se imprime al final del documento.
+//
+// LA FILA QUEDA EDITABLE, como cualquier otra: lo del catálogo es el punto de partida.
+// Si esta reserva recoge el equipaje a otra hora, se corrige ahí y no en el catálogo.
+async function jalarDelCatalogoItin() {
+  const res = await fetchAuth(`${API}/api/catalogo/itinerario-extra`);
+  if (!res.ok) { avisar("No se pudo leer el catálogo", true); return; }
+  const lista = await res.json();
+  if (!lista.length) {
+    avisar("No hay información extra en el catálogo todavía. Se crea en Catálogo.", true);
+    return;
+  }
+  const filas = leerFilasItinerario();
+  // Los días que ya tiene este itinerario, sin repetir y en su orden.
+  const dias = [...new Set(filas.map(f => (f.dia || "").trim()).filter(Boolean))];
+
+  const fondo = document.createElement("div");
+  fondo.className = "modal-fondo"; fondo.id = "modal-jalar";
+  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:520px;">
+    <div class="modal-encabezado">
+      <div><p class="title">Agregar del catálogo</p>
+        <p class="subtitle">Lo que no es un tour. Después se puede editar en la fila.</p></div>
+      <button class="btn" onclick="document.getElementById('modal-jalar').remove()">Cerrar</button>
+    </div>
+    <div class="modal-cuerpo">
+      <label style="font-size:12px;display:block;">Qué agregar
+        <select id="jal-que" style="font:inherit;font-size:13px;padding:4px 7px;width:100%;">
+          ${lista.map((x, i) => `<option value="${i}">${escaparHTML(x.nombre)}</option>`).join("")}
+        </select></label>
+      <label style="font-size:12px;display:block;margin-top:9px;">Qué día
+        <select id="jal-dia" style="font:inherit;font-size:13px;padding:4px 7px;width:100%;">
+          ${dias.map(d => `<option value="${escaparAtributo(d)}">${escaparHTML(d)}</option>`).join("")}
+          <option value="">— sin día, la pongo yo —</option>
+        </select></label>
+      <p style="font-size:11.5px;color:var(--muted);margin:9px 0 0;">
+        Se agrega con el texto del catálogo y queda editable: si en esta reserva cambia
+        la hora, se corrige en la fila y el catálogo no se toca.</p>
+      <p style="margin:13px 0 0;">
+        <button class="btn btn-primary" onclick="confirmarJalarItin()">Agregar</button></p>
+    </div></div>`;
+  document.body.appendChild(fondo);
+  window._jalables = lista;
+}
+
+function confirmarJalarItin() {
+  const lista = window._jalables || [];
+  const x = lista[parseInt((document.getElementById("jal-que") || {}).value, 10)];
+  if (!x) return;
+  const dia = (document.getElementById("jal-dia") || {}).value || "";
+  const filas = leerFilasItinerario();
+  filas.push({ dia, actividad: x.nombre || "", duracion: x.duracion || "",
+               horario: x.horario || "", detalles: x.detalles || "" });
+  window._itin.filas = filas;
+  document.getElementById("modal-jalar")?.remove();
+  redibujarTablaItinerario(filas);
+  avisar(`«${x.nombre}» agregado · acordate de guardar`);
 }
 
 function quitarFilaItinerario(i) {
@@ -13080,11 +13150,153 @@ async function loadCatalogoAdmin() {
         cuando el tour se le agrega a una reserva. «Máx. pax/guía» es el número con que
         avisa de sobrecupo en la Agenda.</p>
       <table>
-        <tr><th>Código</th><th>Nombre</th><th>Horario</th><th>Máx. pax/guía</th><th>Entrada SINAC</th><th>Estado</th><th></th></tr>
+        <tr><th>Código</th><th>Nombre</th><th>Horario</th><th>Máx. pax/guía</th><th>Entrada SINAC</th><th>Itinerario</th><th>Estado</th><th></th></tr>
         ${cat.tours.map((t, i) => `<tr id="cat-tour-${i}">${filaTourHTML(t, i)}</tr>`).join("")}
       </table>
     </div>
+
+    <!-- INFORMACIÓN EXTRA: lo que va al itinerario y NO es un tour. Lo pidió el lodge
+         —recogidas de equipaje, cambios de habitación, cualquier otra cosa que haya que
+         decirle al huésped— «siguiendo el formato que ya tiene». -->
+    <div class="card">
+      <div class="header"><p class="title">Catálogo — Información extra del itinerario</p>
+        <button class="btn btn-primary" onclick="mostrarFormExtra()">+ Nueva</button></div>
+      <div id="form-extra"></div>
+      <p class="subtitle" style="margin:0 0 10px;">
+        Lo que va al itinerario del huésped y <strong>no es un tour</strong>: recogida de
+        equipaje, cambio de habitación, cualquier aviso. Se escribe una vez acá y se jala
+        desde el itinerario de cada reserva, en vez de escribirlo a mano cada vez — que
+        es como termina diciendo algo distinto en cada documento.
+        <br>Van en <strong>inglés</strong>, como el resto del itinerario: lo que se
+        guarda está en inglés y se traduce al enseñarlo.</p>
+      <div id="tabla-extra"></div>
+    </div>
   `;
+  cargarExtrasCatalogo();
+}
+
+// ---------- Información extra del itinerario ----------
+
+async function cargarExtrasCatalogo() {
+  const caja = document.getElementById("tabla-extra");
+  if (!caja) return;
+  const res = await fetchAuth(`${API}/api/catalogo/itinerario-extra?todos=true`);
+  if (!res.ok) { caja.innerHTML = "<p class='empty'>No se pudo cargar.</p>"; return; }
+  const lista = await res.json();
+  window._extras = lista;
+  caja.innerHTML = !lista.length ? `<p class="empty" style="padding:14px 0;">
+    Todavía no hay ninguna.<small>Por ejemplo: «Luggage pick-up» con su horario y qué
+    tiene que hacer el huésped.</small></p>` : `
+    <table>
+      <tr><th>Nombre</th><th>Duración</th><th>Horario</th><th>Detalles</th>
+        <th>Estado</th><th></th></tr>
+      ${lista.map((x, i) => `<tr id="cat-extra-${i}">${filaExtraHTML(x, i)}</tr>`).join("")}
+    </table>`;
+}
+
+function filaExtraHTML(x, i) {
+  return `<td><strong>${escaparHTML(x.nombre)}</strong></td>
+    <td style="font-size:11.5px;">${escaparHTML(x.duracion || "—")}</td>
+    <td style="font-size:11.5px;white-space:pre-wrap;">${escaparHTML(x.horario || "—")}</td>
+    <td style="font-size:11.5px;white-space:pre-wrap;">${escaparHTML((x.detalles || "").slice(0, 90))}${
+      (x.detalles || "").length > 90 ? "…" : ""}</td>
+    <td>${insigniaEstado(x.activo)}</td>
+    <td style="white-space:nowrap;">
+      <button class="btn" style="padding:2px 8px;font-size:11px;"
+        onclick="editarFilaExtra(${i})">Editar</button>
+      <button class="btn" style="padding:2px 8px;font-size:11px;"
+        onclick="estadoExtra(${x.id}, ${x.activo ? "false" : "true"})">${
+        x.activo ? "Desactivar" : "Activar"}</button>
+    </td>`;
+}
+
+function mostrarFormExtra() {
+  const caja = document.getElementById("form-extra");
+  if (!caja) return;
+  if (caja.innerHTML) { caja.innerHTML = ""; return; }
+  caja.innerHTML = `<div class="detail-panel" style="margin:0 0 10px;">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:9px;">
+      <label style="font-size:12px;">Nombre
+        <input id="nx-nombre" placeholder="Luggage pick-up"
+               style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+      <label style="font-size:12px;">Duración
+        <input id="nx-duracion" placeholder="(opcional)"
+               style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></label>
+    </div>
+    <label style="font-size:12px;display:block;margin-top:9px;">Horario
+      <textarea id="nx-horario" rows="2" placeholder="Luggage pick-up in your room at 7:00 a.m."
+        style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></textarea></label>
+    <label style="font-size:12px;display:block;margin-top:9px;">Detalles
+      <textarea id="nx-detalles" rows="3" placeholder="Please leave your bags ready by the door."
+        style="font:inherit;font-size:13px;padding:4px 7px;width:100%;"></textarea></label>
+    <p style="margin:11px 0 0;">
+      <button class="btn btn-primary" onclick="crearExtra()">Crear</button></p>
+  </div>`;
+}
+
+async function crearExtra() {
+  const v = (id) => (document.getElementById(id) || {}).value || "";
+  if (!v("nx-nombre").trim()) { avisar("Falta el nombre", true); return; }
+  const res = await fetchAuth(`${API}/api/catalogo/itinerario-extra`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nombre: v("nx-nombre"), duracion: v("nx-duracion"),
+                           horario: v("nx-horario"), detalles: v("nx-detalles") }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo crear", true);
+    return;
+  }
+  avisar("Creada");
+  document.getElementById("form-extra").innerHTML = "";
+  cargarExtrasCatalogo();
+}
+
+function editarFilaExtra(i) {
+  const x = (window._extras || [])[i];
+  const fila = document.getElementById(`cat-extra-${i}`);
+  if (!x || !fila) return;
+  const campo = (id, etiqueta, valor, filas, ancho) => filas
+    ? `<label style="font-size:10.5px;color:var(--muted);display:block;">${etiqueta}
+        <textarea id="ex-${i}-${id}" rows="${filas}"
+          style="display:block;width:${ancho}px;font:inherit;font-size:11.5px;
+                 padding:3px 5px;resize:vertical;">${escaparHTML(valor || "")}</textarea></label>`
+    : `<label style="font-size:10.5px;color:var(--muted);display:block;">${etiqueta}
+        <input id="ex-${i}-${id}" value="${escaparAtributo(valor || "")}"
+          style="display:block;width:${ancho}px;font-size:11.5px;padding:2px 4px;"></label>`;
+  fila.innerHTML = `<td colspan="${fila.children.length}">
+    <div class="filterbar" style="flex-wrap:wrap;align-items:flex-end;gap:10px;">
+      ${campo("nombre", "Nombre", x.nombre, 0, 170)}
+      ${campo("duracion", "Duración", x.duracion, 0, 110)}
+      ${campo("horario", "Horario", x.horario, 2, 250)}
+      ${campo("detalles", "Detalles", x.detalles, 3, 300)}
+      <button class="btn btn-primary" onclick="guardarFilaExtra(${i})">Guardar</button>
+      <button class="btn" onclick="cargarExtrasCatalogo()">Cancelar</button>
+    </div></td>`;
+}
+
+async function guardarFilaExtra(i) {
+  const x = (window._extras || [])[i];
+  if (!x) return;
+  const v = (id) => (document.getElementById(`ex-${i}-${id}`) || {}).value || "";
+  const res = await fetchAuth(`${API}/api/catalogo/itinerario-extra/${x.id}/editar`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nombre: v("nombre"), duracion: v("duracion"),
+                           horario: v("horario"), detalles: v("detalles") }),
+  });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo guardar", true);
+    return;
+  }
+  avisar("Guardado");
+  cargarExtrasCatalogo();
+}
+
+async function estadoExtra(id, activo) {
+  const res = await fetchAuth(
+    `${API}/api/catalogo/itinerario-extra/${id}/estado?activo=${activo}`,
+    { method: "POST" });
+  if (!res.ok) { avisar("No se pudo", true); return; }
+  cargarExtrasCatalogo();
 }
 
 /* ---------- Editar lo que ya está en el catálogo ----------
@@ -13182,6 +13394,12 @@ function filaTourHTML(t, i) {
     <td>${t.horario_inicio || "-"} – ${t.horario_fin || "-"}</td>
     <td>${t.max_pax_guia}</td>
     <td>${t.requiere_entrada_sinac ? "Sí" : "No"}</td>
+    <!-- SI SU DESCRIPCIÓN ESTÁ ESCRITA AQUÍ O SALE DEL TEXTO DE SIEMPRE. Sin esta
+         columna no hay forma de saber cuáles ya se completaron sin abrir uno por uno. -->
+    <td style="font-size:11px;">${
+      (t.itin_nombre || t.itin_horario || t.itin_detalles || t.itin_duracion)
+        ? '<span class="badge badge-ok">escrita</span>'
+        : '<span style="color:var(--muted);">por defecto</span>'}</td>
     <td>${insigniaEstado(t.activo)}</td>
     <td>${botonesFila("tour", i, t.activo)}</td>`;
 }
@@ -13214,6 +13432,21 @@ const EDITOR_CATALOGO = {
       { id: "max_pax_guia", etiqueta: "Máx. pax/guía", tipo: "numero", valor: t.max_pax_guia, ancho: 70 },
       { id: "requiere_entrada_sinac", etiqueta: "Entrada SINAC", tipo: "si_no", valor: t.requiere_entrada_sinac },
       { id: "requiere_bote", etiqueta: "Lleva bote", tipo: "si_no", valor: t.requiere_bote },
+      // LA DESCRIPCIÓN QUE LEE EL HUÉSPED. Hasta ahora vivía escrita en el código, o sea
+      // que corregirla pedía tocar un archivo y desplegar — y entonces no se corregía:
+      // recepción la arreglaba a mano en cada itinerario, una reserva por vez.
+      //
+      // Vacío quiere decir «usá el texto de siempre», así que dejar esto en blanco no
+      // rompe nada: es exactamente como funcionaba antes.
+      { id: "itin_nombre", etiqueta: "Itinerario · actividad", tipo: "bloque",
+        valor: t.itin_nombre, ancho: 220, filas: 2,
+        ayuda: "Vacío = el texto de siempre" },
+      { id: "itin_duracion", etiqueta: "Itinerario · duración", tipo: "texto",
+        valor: t.itin_duracion, ancho: 120 },
+      { id: "itin_horario", etiqueta: "Itinerario · horario", tipo: "bloque",
+        valor: t.itin_horario, ancho: 260, filas: 2 },
+      { id: "itin_detalles", etiqueta: "Itinerario · detalles", tipo: "bloque",
+        valor: t.itin_detalles, ancho: 320, filas: 3 },
     ],
   },
 };
@@ -13228,6 +13461,16 @@ function editarFilaCatalogo(tipo, i) {
     if (c.tipo === "si_no") {
       return `<label style="font-size:11.5px;white-space:nowrap;">
         <input type="checkbox" id="${id}" ${c.valor ? "checked" : ""}> ${c.etiqueta}</label>`;
+    }
+    // «bloque» es texto de VARIAS LÍNEAS, y hace falta que lo sea: el nombre de la
+    // actividad se imprime en dos renglones y las recomendaciones en varios. En un campo
+    // de una línea no se podrían escribir, y escritos corridos saldrían corridos.
+    if (c.tipo === "bloque") {
+      return `<label style="font-size:10.5px;color:var(--muted);display:block;">${c.etiqueta}
+        <textarea id="${id}" rows="${c.filas || 2}"
+          style="display:block;width:${c.ancho}px;font:inherit;font-size:11.5px;
+                 padding:3px 5px;resize:vertical;">${escaparHTML(c.valor || "")}</textarea>
+        ${c.ayuda ? `<span style="font-size:10px;">${c.ayuda}</span>` : ""}</label>`;
     }
     return `<label style="font-size:10.5px;color:var(--muted);display:block;">${c.etiqueta}
       <input type="${c.tipo === "numero" ? "number" : "text"}" id="${id}"
@@ -13346,6 +13589,34 @@ function mostrarFormTour() {
       <p style="font-size:11px;color:var(--muted);margin:6px 0 0;">
         La hora, en 24 horas (<strong>14:00</strong>) o con su marca (<strong>2:00 pm</strong>).
         Sin horario el tour funciona igual, pero no se dibuja en la línea del día.</p>
+
+      <!-- LA DESCRIPCIÓN SE ESCRIBE AL CREARLO, no después. Un tour nuevo no tiene texto
+           escrito en ningún lado, así que sin esto su itinerario saldría con el código y
+           un «___» hasta que alguien se acordara de volver a abrir la ficha — y el que
+           se acuerda es el huésped, leyendo su documento. -->
+      <details style="margin-top:10px;">
+        <summary style="font-size:12px;cursor:pointer;">
+          Descripción para el itinerario del huésped <span style="color:var(--muted);">(opcional)</span>
+        </summary>
+        <p style="font-size:11px;color:var(--muted);margin:7px 0 8px;">
+          En <strong>inglés</strong>, como el resto del itinerario. Lo que se deje vacío
+          usa el texto de siempre; también se puede llenar después con «Editar».</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:9px;">
+          <label style="font-size:12px;">Actividad
+            <textarea id="nt-itin-nombre" rows="2" placeholder="Hike in Corcovado National Park&#10;San Pedrillo"
+              style="font:inherit;font-size:12px;padding:4px 6px;width:100%;"></textarea></label>
+          <label style="font-size:12px;">Duración
+            <input type="text" id="nt-itin-duracion" placeholder="6 hours"
+              style="font:inherit;font-size:12px;padding:4px 6px;width:100%;"></label>
+          <label style="font-size:12px;">Horario
+            <textarea id="nt-itin-horario" rows="2" placeholder="Meeting point at the main lodge at 7:00 a.m."
+              style="font:inherit;font-size:12px;padding:4px 6px;width:100%;"></textarea></label>
+          <label style="font-size:12px;">Detalles
+            <textarea id="nt-itin-detalles" rows="3" placeholder="Bring: hiking shoes, water, sunscreen, insect repellent."
+              style="font:inherit;font-size:12px;padding:4px 6px;width:100%;"></textarea></label>
+        </div>
+      </details>
+
       <div id="nt-error" style="color:var(--danger-text);font-size:12px;margin-top:6px;"></div>
     </div>`;
 }
@@ -13357,9 +13628,14 @@ async function crearTour() {
   const maxPax = document.getElementById("nt-maxpax").value.trim();
   const requiere_entrada_sinac = document.getElementById("nt-entrada").checked;
   if (!codigo || !nombre || !maxPax) { document.getElementById("nt-error").textContent = "Completa al menos código, nombre y máx. pax."; return; }
+  // `.trim()` y no más: los saltos de línea van ADENTRO del texto y son parte de él —la
+  // actividad se imprime en dos renglones, las recomendaciones en varias.
+  const itin = (id) => (document.getElementById(id) || {}).value?.trim() || "";
   const res = await fetchAuth(`${API}/api/catalogo/tour`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ codigo, nombre, horario_inicio, horario_fin, max_pax_guia: parseInt(maxPax), requiere_entrada_sinac }),
+    body: JSON.stringify({ codigo, nombre, horario_inicio, horario_fin, max_pax_guia: parseInt(maxPax), requiere_entrada_sinac,
+      itin_nombre: itin("nt-itin-nombre"), itin_duracion: itin("nt-itin-duracion"),
+      itin_horario: itin("nt-itin-horario"), itin_detalles: itin("nt-itin-detalles") }),
   });
   if (!res.ok) { document.getElementById("nt-error").textContent = (await res.json()).detail; return; }
   CATALOGO = null;
