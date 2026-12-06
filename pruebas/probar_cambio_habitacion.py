@@ -1010,12 +1010,32 @@ def el_cargador_no_pide_el_punto_de_una_mudanza_confirmada(c):
         c.igual(est.sin_viaje(conn, B), {"entrada"},
                 "y la que sigue no tiene entrada que confirmar")
 
+        # Las dos preguntas que dejo la carga de ANTES de confirmar. Ahi todavia no habia
+        # decision tomada y preguntar estaba bien; quedaron cerradas al confirmar.
+        filas = lambda: conn.execute(  # noqa: E731
+            "SELECT COUNT(*) n FROM alerta "
+            "WHERE tipo = 'TRANSPORTE_SIN_CONFIRMAR'").fetchone()["n"]
+        habia = filas()
+
         cargar([a, b])
         abiertas = conn.execute(
             "SELECT COUNT(*) n FROM alerta WHERE tipo = 'TRANSPORTE_SIN_CONFIRMAR' "
             "AND resuelto = 0").fetchone()["n"]
         c.igual(abiertas, 0,
                 "y la carga de Opera no los vuelve a pedir ciclo tras ciclo")
+
+        # CONTAR LOS ABIERTOS NO ALCANZA PARA PROBAR ESTO, y asi se quedo la regla sin
+        # prueba. `avisar` corre al final de la MISMA carga y cierra lo que el cargador
+        # acabe de poner, de modo que los abiertos dan 0 con el filtro y tambien sin el.
+        # Lo que distingue es que la fila no llegue a escribirse.
+        #
+        # Y la diferencia no es cosmetica: el aviso se deduplica contra los ABIERTOS
+        # (`AND resuelto = 0`), y el de la vuelta anterior quedo cerrado, asi que cada
+        # carga mete filas nuevas. Dos por ciclo y por mudanza, para siempre — la misma
+        # forma de crecer que ya convirtio 48 reservas en 165 avisos.
+        cargar([a, b])
+        c.igual(filas(), habia,
+                "y no deja una fila nueva por ciclo: la pregunta ni se escribe")
 
         # El de la OTRA punta sigue pidiendose: la llegada al lodge y la salida del lodge
         # son viajes de verdad. Una regla que ademas los tapara dejaria al huesped sin bote.
@@ -1107,6 +1127,17 @@ def la_decision_se_guarda_aunque_el_itinerario_falle(c):
              "y si el itinerario falla se revierte solo esa parte")
     c.cierto("return 0, (" in helper or "aviso" in helper,
              "y se devuelve el motivo, en vez de tragarselo")
+
+    # SE DEVUELVE LA CUENTA, NO LA LISTA. Mandando la lista, el mensaje de la pantalla
+    # salia «[object Object] itinerario(s) rehechos» — y salia igual con cero rehechos,
+    # porque una lista vacia en JavaScript es verdadera.
+    c.cierto("len(hechos)" in helper, "el servidor manda cuantos, no cuales")
+    pantalla = _pantalla()
+    i = pantalla.find("function _itinsRehechos")
+    bloque = pantalla[i:i + 300] if i > 0 else ""
+    c.cierto("Number(" in bloque, "y la pantalla lo trata como numero")
+    c.igual(pantalla.count("${d.itinerarios}"), 0,
+            "no queda ningun sitio que imprima la lista cruda")
 
     # El camino de verdad: se rompe el itinerario a proposito y la decision tiene que
     # quedar igual. Se rompe con `filas_json` ilegible, que es exactamente lo que hace
