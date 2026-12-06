@@ -504,6 +504,11 @@ def _avisos_de_transporte(cur, r, a_mano=(), fijados=None):
     #    recepción, porque adivinarlo manda un bote al muelle equivocado.
     import pdf_parser as _pp
 
+    # Los lados de esta reserva que ya se sabe que no llevan bote porque recepción
+    # confirmó la mudanza. Se pregunta UNA vez por reserva, no una por lado.
+    import estadias as _est
+    sin_bote = _est.sin_viaje(cur, r["conf_no"])
+
     for tipo, texto in (("entrada", r.get("punto_entrada_sin_confirmar")),
                         ("salida", r.get("punto_salida_sin_confirmar"))):
         mensaje = None
@@ -511,7 +516,12 @@ def _avisos_de_transporte(cur, r, a_mano=(), fijados=None):
         # lodge lo escribe en el mismo campo que el punto —«Salida: Se pasan el 24/11 a
         # Agujas room rsv 597370448»— y de ahí salía un aviso que nadie podía cerrar.
         # Un aviso que no se puede cerrar enseña a no mirar los avisos.
-        if texto and _pp.es_un_cambio_de_habitacion(texto):
+        #
+        # El segundo caso es el mismo problema por el otro camino: la mudanza está
+        # CONFIRMADA. Ahí ya no se está adivinando por cómo esté redactada una nota —hay
+        # una decisión tomada— y pedir el punto de un viaje que no ocurre es pedir algo
+        # que nadie puede contestar.
+        if texto and (_pp.es_un_cambio_de_habitacion(texto) or tipo in sin_bote):
             texto = None
         if texto and tipo not in a_mano:
             mensaje = (
@@ -1235,7 +1245,13 @@ def load_batch(batch, fuente_pdf="Arrivals__Detailed.PDF", marcar_ausentes_como_
             f"""SELECT conf_no, room_no, nombre_principal, arr_date FROM reserva
                 WHERE arr_date IN ({marcadores_fecha})
                   AND conf_no NOT IN ({marcadores_conf})
-                  AND res_status != 'CANCELADA'""",
+                  AND res_status != 'CANCELADA'
+                  -- LA QUE CREÓ EL LODGE NO SE CANCELA POR NO VENIR. Opera no la
+                  -- conoce y nunca la va a mandar: es el cuarto al que recepción
+                  -- movió al huésped por un daño, antes de registrarlo en Opera. Sin
+                  -- esta línea se cancelaría sola media hora después, dejando al
+                  -- huésped sin cuarto en el sistema y sin que nada avisara.
+                  AND IFNULL(creada_por_el_lodge, 0) = 0""",
             list(fechas_cubiertas) + list(confs_presentes),
         ).fetchall()
 
@@ -1347,6 +1363,10 @@ def load_batch(batch, fuente_pdf="Arrivals__Detailed.PDF", marcar_ausentes_como_
     # aviso tiene que llegar ANTES del día del cambio — después el itinerario ya se
     # mandó y el cupo del bote ya se apartó. Ver estadias.py.
     import estadias
+    # PRIMERO SE RETIRAN LAS RESERVAS QUE CREÓ EL LODGE y que Opera ya reemplazó por la
+    # de verdad. Va antes de detectar: si no, el cuarto queda un momento con dos
+    # reservas la misma noche y de ahí sale una sospecha de mudanza que no existe.
+    estadias.reconciliar(conn)
     estadias.detectar(conn)
     estadias.avisar(conn)
 

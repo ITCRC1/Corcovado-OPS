@@ -2323,18 +2323,24 @@ async function deshacerCambioHabitacion(id) {
 // Opera que leer ni dos reservas que comparar con días de anticipación: lo sabe la
 // persona que está en recepción y tiene que poder decirlo en el momento.
 //
-// Las dos reservas van en CASILLAS SEPARADAS y rotuladas, no en una lista de marcar.
-// Aquí el orden es información, no presentación: al revés, el itinerario abriría con la
-// salida y cerraría con la llegada. El servidor igual lo rechaza, pero una ventana que
-// deja cometer el error y después lo reta es una ventana mal hecha.
+// SE ELIGE UN HUÉSPED Y UN CUARTO LIBRE, en ese orden, que es como pasa de verdad: se
+// sabe a quién hay que mover antes de saber a dónde. Y los cuartos salen del servidor y
+// no de lo que haya en pantalla, porque «libre» depende de las noches que le quedan a
+// ESA reserva —un cuarto vacío hoy y vendido mañana no sirve: habría que mover al
+// huésped otra vez, de madrugada y con la 6 ya rota—.
+//
+// LAS OCUPADAS SE VEN, EN GRIS Y CON EL NOMBRE DE QUIÉN ESTÁ ADENTRO. Esconderlas deja
+// la pregunta «¿y por qué no puedo usar la 12?» sin respuesta en pantalla, y entonces se
+// contesta llamando por radio.
 window._cambioHab = null;
 
 function abrirCambioHabitacion() {
-  window._cambioHab = { desde: null, hacia: null, slot: "desde", buscado: "", resultados: [] };
+  window._cambioHab = { reserva: null, destino: null, buscado: "", resultados: [],
+                        habitaciones: [], cargando: false };
   const fondo = document.createElement("div");
   fondo.className = "modal-fondo"; fondo.id = "modal-cambio-hab";
   fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
-  fondo.innerHTML = `<div class="modal-caja" style="max-width:560px;">
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:600px;">
     <div class="modal-encabezado">
       <div>
         <p class="title">Cambio de habitación</p>
@@ -2343,123 +2349,182 @@ function abrirCambioHabitacion() {
       <button class="btn" onclick="document.getElementById('modal-cambio-hab').remove()">Cerrar</button>
     </div>
     <div class="modal-cuerpo">
-      <div id="cambio-slots"></div>
-
-      <label style="display:block;font-size:12px;font-weight:600;margin:14px 0 4px;">
-        Buscar reserva
-        <span style="font-weight:400;color:var(--muted);">— por número de cuarto, nombre o
-          número de reserva.</span></label>
-      <input id="cambio-busca" type="search" autocomplete="off"
-             placeholder="Ej.: 6, o Kamprath"
-             oninput="buscarParaCambio(this.value)"
-             style="width:100%;font:inherit;font-size:13px;padding:7px 10px;
-                    border:1px solid var(--border);border-radius:8px;
-                    background:var(--card);color:inherit;">
-      <div id="cambio-resultados"></div>
-
-      <p style="font-size:12px;font-weight:600;margin:14px 0 2px;">En pantalla
-        <span style="font-weight:400;color:var(--muted);">— las del rango que estás
-          viendo</span></p>
-      <div id="cambio-en-pantalla" style="max-height:200px;overflow:auto;"></div>
-
+      <p style="font-size:12px;font-weight:600;margin:0 0 4px;">1 · ¿A quién hay que mover?</p>
+      <div id="cambio-quien"></div>
+      <div id="cambio-paso2"></div>
       <p style="margin-top:14px;">
-        <button class="btn btn-primary" onclick="guardarCambioHabitacion()">Marcar el cambio</button>
+        <button class="btn btn-primary" onclick="guardarCambioHabitacion()">Mover</button>
       </p>
     </div></div>`;
   document.body.appendChild(fondo);
   pintarCambioHabitacion();
 }
 
-function elegirSlotCambio(slot) {
-  if (!window._cambioHab) return;
-  window._cambioHab.slot = slot;
-  pintarCambioHabitacion();
-}
-
-function quitarDeCambio(slot) {
-  if (!window._cambioHab) return;
-  window._cambioHab[slot] = null;
-  window._cambioHab.slot = slot;
-  pintarCambioHabitacion();
-}
+// ---- Paso 1: el huésped ----
 
 function elegirParaCambio(json) {
   const C = window._cambioHab;
   if (!C) return;
   let r;
   try { r = JSON.parse(json); } catch (e) { return; }
-  // La misma reserva no puede ocupar las dos casillas: sería una estadía que continúa en
-  // sí misma, y el huésped se quedaría sin la mitad de su itinerario.
-  const otro = C.slot === "desde" ? "hacia" : "desde";
-  if (C[otro] && String(C[otro].conf_no) === String(r.conf_no)) C[otro] = null;
-  C[C.slot] = r;
-  if (!C[otro]) C.slot = otro;   // la siguiente que elija va a la casilla que falta
+  C.reserva = r;
+  C.destino = null;
+  C.habitaciones = [];
+  pintarCambioHabitacion();
+  cargarHabitacionesParaCambio();
+}
+
+function quitarDeCambio() {
+  const C = window._cambioHab;
+  if (!C) return;
+  C.reserva = null; C.destino = null; C.habitaciones = [];
   pintarCambioHabitacion();
 }
 
-function _fichaDeCambio(slot, titulo, pie) {
-  const C = window._cambioHab, r = C[slot], activa = C.slot === slot;
-  return `<div style="border:2px solid ${activa ? "var(--forest)" : "var(--border)"};
-                      border-radius:8px;padding:9px 11px;margin-bottom:8px;cursor:pointer;"
-               onclick="elegirSlotCambio('${slot}')">
-      <p style="font-size:11.5px;font-weight:600;margin:0 0 3px;color:${activa ? "var(--forest)" : "var(--muted)"};">
-        ${titulo}${activa && !r ? " — elegila abajo" : ""}</p>
-      ${r ? `<p style="margin:0;font-size:13px;">
-               <strong>Hab. ${escaparHTML(r.room_no || "—")}</strong>
-               ${escaparHTML(r.nombre_principal || "")}
-               <span style="color:var(--muted);font-size:11.5px;">${escaparHTML(r.arr_date || "")} – ${escaparHTML(r.dep_date || "")} · ${escaparHTML(String(r.conf_no))}</span>
-               <button class="btn" style="margin-left:6px;"
-                       onclick="event.stopPropagation();quitarDeCambio('${slot}')">Quitar</button>
-             </p>`
-          : `<p style="margin:0;font-size:12px;color:var(--muted);">${pie}</p>`}
-    </div>`;
-}
-
 function filaDeCambio(r) {
-  const C = window._cambioHab;
-  const puesta = ["desde", "hacia"].find(s => C[s] && String(C[s].conf_no) === String(r.conf_no));
   return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;font-size:13px;">
-      <button class="btn" ${puesta ? "disabled" : ""}
-              data-r="${escaparAtributo(JSON.stringify(r))}"
-              onclick="elegirParaCambio(this.dataset.r)">${puesta ? "ya está" : "Elegir"}</button>
+      <button class="btn" data-r="${escaparAtributo(JSON.stringify(r))}"
+              onclick="elegirParaCambio(this.dataset.r)">Mover este</button>
       <span><strong>Hab. ${escaparHTML(r.room_no || "—")}</strong>
         ${escaparHTML(r.nombre_principal || "")}
         <span style="color:var(--muted);font-size:11.5px;">${escaparHTML(r.arr_date || "")} – ${escaparHTML(r.dep_date || "")}</span></span>
     </div>`;
 }
 
+// ---- Paso 2: el cuarto ----
+
+async function cargarHabitacionesParaCambio() {
+  const C = window._cambioHab;
+  if (!C || !C.reserva) return;
+  C.cargando = true;
+  pintarCambioHabitacion();
+  const conf = C.reserva.conf_no;
+  const res = await fetchAuth(
+    `${API}/api/estadias/habitaciones?conf_no=${encodeURIComponent(conf)}`);
+  // Si mientras tanto se eligió otro huésped, esta respuesta ya no es la que se pidió.
+  if (!window._cambioHab || !window._cambioHab.reserva
+      || window._cambioHab.reserva.conf_no !== conf) return;
+  const d = res.ok ? await res.json() : { habitaciones: [] };
+  window._cambioHab.habitaciones = d.habitaciones || [];
+  window._cambioHab.cargando = false;
+  pintarCambioHabitacion();
+}
+
+function elegirCuartoDelCambio(room_no) {
+  const C = window._cambioHab;
+  if (!C) return;
+  const h = (C.habitaciones || []).find(x => String(x.room_no) === String(room_no));
+  if (!h || h.estado === "ocupada" || h.estado === "propia") return;
+  C.destino = h;
+  pintarCambioHabitacion();
+}
+
+function _cuartoDelCambioHTML(h) {
+  const C = window._cambioHab;
+  const elegido = C.destino && String(C.destino.room_no) === String(h.room_no);
+  const puede = h.estado === "libre" || h.estado === "entra";
+  const colores = {
+    libre:   { fondo: "#F7FAF5", borde: "var(--border)", texto: "libre" },
+    entra:   { fondo: "var(--warn-bg)", borde: "#E5C07B", texto: "entra " + (h.nombre || "").split(",")[0] },
+    ocupada: { fondo: "#EFEDE6", borde: "var(--border)", texto: (h.nombre || "").split(",")[0] },
+    propia:  { fondo: "#EFEDE6", borde: "var(--border)", texto: "está acá" },
+  };
+  const c = colores[h.estado] || colores.ocupada;
+  return `<button type="button" ${puede ? "" : "disabled"}
+       onclick="elegirCuartoDelCambio('${escaparAtributo(String(h.room_no))}')"
+       title="${escaparAtributo(h.estado === "ocupada" ? `Ocupada por ${h.nombre || ""} (${h.desde || ""} – ${h.hasta || ""})` : c.texto)}"
+       style="display:flex;flex-direction:column;align-items:center;gap:1px;
+              padding:6px 4px;min-width:62px;font:inherit;font-size:12px;
+              cursor:${puede ? "pointer" : "not-allowed"};
+              opacity:${puede ? "1" : "0.55"};
+              background:${elegido ? "var(--forest)" : c.fondo};
+              color:${elegido ? "#fff" : "inherit"};
+              border:2px solid ${elegido ? "var(--forest)" : c.borde};
+              border-radius:8px;">
+      <strong>${escaparHTML(String(h.room_no))}</strong>
+      <span style="font-size:10px;${elegido ? "" : "color:var(--muted);"}white-space:nowrap;
+                   overflow:hidden;text-overflow:ellipsis;max-width:58px;">${escaparHTML(c.texto)}</span>
+    </button>`;
+}
+
 function pintarCambioHabitacion() {
   const C = window._cambioHab;
   if (!C) return;
-  const slots = document.getElementById("cambio-slots");
-  if (slots) {
-    slots.innerHTML =
-      _fichaDeCambio("desde", "1 · La habitación que DEJA",
-                     "La reserva que termina — en Opera figura como una salida.") +
-      `<p style="text-align:center;margin:-4px 0 4px;color:var(--muted);">↓</p>` +
-      _fichaDeCambio("hacia", "2 · La habitación donde SIGUE",
-                     "La reserva que arranca el mismo día — en Opera, una entrada.");
+
+  const quien = document.getElementById("cambio-quien");
+  if (quien) {
+    if (C.reserva) {
+      const r = C.reserva;
+      quien.innerHTML = `
+        <div style="border:2px solid var(--forest);border-radius:8px;padding:8px 11px;font-size:13px;">
+          <strong>Hab. ${escaparHTML(r.room_no || "—")}</strong> ${escaparHTML(r.nombre_principal || "")}
+          <span style="color:var(--muted);font-size:11.5px;">${escaparHTML(r.arr_date || "")} – ${escaparHTML(r.dep_date || "")}</span>
+          <button class="btn" style="margin-left:6px;" onclick="quitarDeCambio()">Cambiar</button>
+        </div>`;
+    } else {
+      const enPantalla = window._reservasEnPantalla || [];
+      quien.innerHTML = `
+        <input id="cambio-busca" type="search" autocomplete="off"
+               placeholder="Buscar por cuarto, nombre o número de reserva"
+               oninput="buscarParaCambio(this.value)"
+               style="width:100%;font:inherit;font-size:13px;padding:7px 10px;
+                      border:1px solid var(--border);border-radius:8px;
+                      background:var(--card);color:inherit;">
+        <div id="cambio-resultados"></div>
+        <p style="font-size:12px;font-weight:600;margin:12px 0 2px;">En pantalla
+          <span style="font-weight:400;color:var(--muted);">— las del rango que estás viendo</span></p>
+        <div style="max-height:190px;overflow:auto;">
+          ${enPantalla.length ? enPantalla.map(filaDeCambio).join("")
+            : `<p class="empty" style="padding:8px 0;">Nada en el rango que estás viendo.
+               <small>Buscá arriba para traer una de otra fecha.</small></p>`}
+        </div>`;
+      pintarResultadosDelCambio();
+    }
   }
 
+  const paso2 = document.getElementById("cambio-paso2");
+  if (!paso2) return;
+  if (!C.reserva) { paso2.innerHTML = ""; return; }
+  if (C.cargando) {
+    paso2.innerHTML = `<p class="empty" style="padding:14px 0;">Viendo qué cuartos quedan libres…</p>`;
+    return;
+  }
+  const habs = C.habitaciones || [];
+  if (!habs.length) {
+    paso2.innerHTML = `<p class="empty" style="padding:14px 0;">No hay noches que mover.
+      <small>La reserva termina hoy, o el lodge no tiene la lista de habitaciones
+      configurada.</small></p>`;
+    return;
+  }
+  const libres = habs.filter(h => h.estado === "libre").length;
+  paso2.innerHTML = `
+    <p style="font-size:12px;font-weight:600;margin:16px 0 2px;">2 · ¿A qué habitación?
+      <span style="font-weight:400;color:var(--muted);">— ${libres} libre(s) por las noches
+        que le quedan. Las ocupadas se ven pero no se pueden elegir.</span></p>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+      ${habs.map(_cuartoDelCambioHTML).join("")}
+    </div>
+    ${C.destino && C.destino.estado === "entra" ? `
+      <p style="font-size:11.5px;color:var(--warn-text);background:var(--warn-bg);
+                border-radius:8px;padding:7px 10px;margin:10px 0 0;">
+        Esa habitación ya tiene una reserva que entra
+        (${escaparHTML(C.destino.nombre || "")}, ${escaparHTML(C.destino.desde || "")}).
+        Al mover, las dos quedan ligadas como una sola estadía en vez de crearse otra.
+      </p>` : ""}`;
+}
+
+function pintarResultadosDelCambio() {
+  const C = window._cambioHab;
   const res = document.getElementById("cambio-resultados");
-  if (res) {
-    const q = (C.buscado || "").trim();
-    res.innerHTML = !q ? ""
-      : (C.resultados || []).length ? `
-        <div style="border:1px solid var(--border);border-radius:8px;padding:6px 11px;
-                    margin-top:6px;max-height:210px;overflow:auto;">
-          ${C.resultados.map(filaDeCambio).join("")}
-        </div>`
-      : `<p class="empty" style="padding:8px 0;">Ninguna reserva viva con «${escaparHTML(q)}».</p>`;
-  }
-
-  const lista = document.getElementById("cambio-en-pantalla");
-  if (lista) {
-    const rows = window._reservasEnPantalla || [];
-    lista.innerHTML = rows.length ? rows.map(filaDeCambio).join("")
-      : `<p class="empty" style="padding:8px 0;">Nada en el rango que estás viendo.
-         <small>Buscá arriba para traer una de otra fecha.</small></p>`;
-  }
+  if (!C || !res) return;
+  const q = (C.buscado || "").trim();
+  res.innerHTML = !q ? ""
+    : (C.resultados || []).length ? `
+      <div style="border:1px solid var(--border);border-radius:8px;padding:6px 11px;
+                  margin-top:6px;max-height:190px;overflow:auto;">
+        ${C.resultados.map(filaDeCambio).join("")}
+      </div>`
+    : `<p class="empty" style="padding:8px 0;">Ninguna reserva viva con «${escaparHTML(q)}».</p>`;
 }
 
 let _cambioTimer = null;
@@ -2470,36 +2535,37 @@ async function buscarParaCambio(texto) {
   if (!C) return;
   const q = (texto || "").trim();
   C.buscado = q;
-  if (q.length < 2) { C.resultados = []; pintarCambioHabitacion(); return; }
+  if (q.length < 2) { C.resultados = []; pintarResultadosDelCambio(); return; }
+  // Se espera a que deje de teclear: sin esto son cinco consultas para escribir «Kampr»,
+  // y la del principio puede contestar la última y dejar en pantalla el resultado viejo.
   _cambioTimer = setTimeout(async () => {
     const res = await fetchAuth(`${API}/api/reservas/buscar?q=${encodeURIComponent(q)}`);
     if (!window._cambioHab || window._cambioHab.buscado !== q) return;
     window._cambioHab.resultados = res.ok ? await res.json() : [];
-    pintarCambioHabitacion();
+    pintarResultadosDelCambio();
   }, 220);
 }
 
 async function guardarCambioHabitacion() {
   const C = window._cambioHab;
-  if (!C || !C.desde || !C.hacia) {
-    avisar("Faltan las dos reservas: la que deja el cuarto y la que sigue.", true);
-    return;
-  }
-  const res = await fetchAuth(`${API}/api/estadias/cambios/ligar`, {
+  if (!C || !C.reserva) { avisar("Falta elegir a quién hay que mover.", true); return; }
+  if (!C.destino) { avisar("Falta elegir la habitación nueva.", true); return; }
+  const res = await fetchAuth(`${API}/api/estadias/cambios/mover`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conf_no_anterior: String(C.desde.conf_no),
-                           conf_no_siguiente: String(C.hacia.conf_no) }),
+    body: JSON.stringify({ conf_no: String(C.reserva.conf_no),
+                           room_no: String(C.destino.room_no) }),
   });
   if (!res.ok) {
-    avisar((await res.json()).detail || "No se pudo marcar el cambio", true);
+    avisar((await res.json()).detail || "No se pudo mover", true);
     return;
   }
   const d = await res.json().catch(() => ({}));
   const m = document.getElementById("modal-cambio-hab");
   if (m) m.remove();
+  const de = C.reserva.room_no, a = C.destino.room_no;
   window._cambioHab = null;
-  avisar(`Hab. ${C.desde.room_no} → ${C.hacia.room_no}: quedó como una sola estadía` +
+  avisar(`Hab. ${de} → ${a}: queda como una sola estadía` +
          (d.itinerarios ? ` · ${d.itinerarios} itinerario(s) rehechos` : ""));
   loadReservas();
 }

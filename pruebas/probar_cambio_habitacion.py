@@ -81,12 +81,18 @@ def _mudanza(dia_del_cambio=0, nombre="Smith, John", pax=2, **extra):
 
 
 def _confirmar(conn):
-    """Las dos reservas pasan a ser una estadia. Devuelve el id del tramo."""
+    """Las dos reservas pasan a ser una estadia. Devuelve el id del tramo.
+
+    Llama a `avisar` igual que el endpoint, y no solo a `confirmar`: una prueba que hace
+    la mitad del camino real comprueba la mitad de lo que cree. Ya paso aqui — sin esta
+    linea, los avisos que se cierran al confirmar salian sin cerrar.
+    """
     import estadias as est
     pend = est.pendientes(conn)
     if not pend:
         return None
     est.confirmar(conn, pend[0]["id"], "pruebas")
+    est.avisar(conn)
     conn.commit()
     return pend[0]["id"]
 
@@ -675,6 +681,234 @@ def deshacerlo_devuelve_cada_reserva_a_lo_suyo(c):
 
 
 # ---------------------------------------------------------------------------
+# Mover a un cuarto libre: el cambio de hoy, por un dano
+# ---------------------------------------------------------------------------
+
+def _config_de_habitaciones(cuartos):
+    """Deja configurada la lista de cuartos del lodge, que es de donde salen los libres."""
+    import publicador as _pub
+    cfg = _pub.cargar_config()
+    cfg["habitaciones"] = list(cuartos)
+    _pub.guardar_config(cfg)
+
+
+def _en_casa(conf_no, hab, dias=3, nombre=None):
+    """Una reserva alojada ahora: llego ayer y se va en unos dias."""
+    return reserva(conf_no, hab, ddmmyy(HOY - datetime.timedelta(days=1)),
+                   ddmmyy(HOY + datetime.timedelta(days=dias)),
+                   estado="EN CASA", nombre_principal=nombre or f"Huesped {conf_no}")
+
+
+def solo_se_ofrecen_los_cuartos_que_estan_libres(c):
+    """LO QUE PIDIO EL LODGE. No se puede mover a alguien a un cuarto ocupado, y una
+    pantalla que lo deja elegir es una pantalla que deja cometer el error.
+
+    Las ocupadas SE VEN igual, con el nombre de quien esta adentro: si desaparecieran, la
+    pregunta «¿y por que no puedo usar la 12?» no tendria respuesta en pantalla.
+    """
+    import estadias as est
+    _config_de_habitaciones(["06", "08", "10", "12"])
+    lote = [_en_casa(A, "06", nombre="Smith, John"),
+            _en_casa("770009", "12", nombre="Otro, Huesped")]
+    with _base(lote) as conn:
+        porCuarto = {h["room_no"]: h for h in est.estado_de_las_habitaciones(conn, A)}
+        c.igual(sorted(porCuarto), ["06", "08", "10", "12"],
+                "se ofrecen TODOS los cuartos del lodge, no solo los libres")
+        c.igual(porCuarto["08"]["estado"], "libre", "la 8 esta libre")
+        c.igual(porCuarto["10"]["estado"], "libre", "la 10 tambien")
+        c.igual(porCuarto["12"]["estado"], "ocupada", "la 12 la ocupa otro huesped")
+        c.igual(porCuarto["12"]["nombre"], "Otro, Huesped",
+                "y se dice quien, para que se entienda por que no se puede")
+        c.igual(porCuarto["06"]["estado"], "propia", "y en la 6 ya esta el huesped")
+
+
+def un_cuarto_vendido_para_manana_no_esta_libre(c):
+    """SE MIRA LA VENTANA ENTERA, no solo esta noche. Un cuarto libre hoy y vendido
+    manana obligaria a mover al huesped otra vez —de madrugada y con la 6 ya rota."""
+    import estadias as est
+    _config_de_habitaciones(["06", "08", "10"])
+    lote = [_en_casa(A, "06", dias=3, nombre="Smith, John"),
+            reserva("770009", "08", ddmmyy(HOY + datetime.timedelta(days=1)),
+                    ddmmyy(HOY + datetime.timedelta(days=4)),
+                    estado="POR INGRESAR", nombre_principal="Llega, Manana")]
+    with _base(lote) as conn:
+        porCuarto = {h["room_no"]: h for h in est.estado_de_las_habitaciones(conn, A)}
+        c.igual(porCuarto["08"]["estado"], "entra",
+                "la 8 esta vacia hoy pero entra alguien manana: no se ofrece como libre")
+        c.igual(porCuarto["10"]["estado"], "libre", "la 10 si esta libre las tres noches")
+
+        # Y no se deja mover ahi por la puerta de atras, ni llamando a la funcion.
+        try:
+            est.mover(conn, A, "12", usuario="pruebas")
+            c.cierto(False, "no se puede mover a un cuarto que no existe")
+        except est.CambioInvalido:
+            c.cierto(True, "no se puede mover a un cuarto que no existe")
+
+
+def mover_a_un_cuarto_libre_crea_la_reserva_que_falta(c):
+    """EL CASO DEL DANO. El cuarto nuevo no tiene reserva porque Opera se actualiza
+    despues, asi que el lodge crea la que falta y la estadia queda con la MISMA forma que
+    una mudanza pactada — por eso el bote, el comedor y el itinerario ya funcionan."""
+    import estadias as est
+    import itinerario as itin
+    _config_de_habitaciones(["06", "08", "10"])
+    with _base([_en_casa(A, "06", dias=3, nombre="Smith, John")]) as conn:
+        _tramo, nuevo = est.mover(conn, A, "08", usuario="pruebas")
+        conn.commit()
+
+        fila = conn.execute(
+            "SELECT * FROM reserva WHERE conf_no = ?", (nuevo,)).fetchone()
+        c.cierto(fila is not None, "se creo la reserva del cuarto nuevo")
+        if fila:
+            c.igual(fila["room_no"], "08", "en la habitacion 8")
+            c.igual(fila["arr_date"], ddmmyy(HOY), "desde hoy")
+            c.igual(fila["dep_date"], ddmmyy(HOY + datetime.timedelta(days=3)),
+                    "y hasta el dia que el huesped se iba a ir igual")
+            c.igual(fila["nombre_principal"], "Smith, John", "con el mismo huesped")
+            c.igual(fila["creada_por_el_lodge"], 1,
+                    "marcada como del lodge: Opera no la conoce")
+
+        c.igual(est.cadena_de(conn, A), [A, nuevo], "y queda como UNA sola estadia")
+        datos = itin.datos_de_reserva(conn, A)
+        c.igual(datos["dep_date_iso"], (HOY + datetime.timedelta(days=3)).isoformat(),
+                "el itinerario sigue terminando cuando el huesped se va de verdad")
+        cambios = datos.get("cambios_de_habitacion") or []
+        c.igual(len(cambios), 1, "y dice que cambia de cuarto")
+        if cambios:
+            c.igual((cambios[0]["de"], cambios[0]["a"]), ("06", "08"), "de la 6 a la 8")
+
+
+def mover_a_un_cuarto_donde_ya_entra_alguien_liga_en_vez_de_inventar(c):
+    """La mudanza pactada que nadie confirmo: el cuarto ya tiene su reserva. Inventar
+    otra dejaria el cuarto con DOS la misma noche — dos mesas y dos camas preparadas."""
+    import estadias as est
+    _config_de_habitaciones(["06", "08"])
+    lote = [reserva(A, "06", ddmmyy(HOY - datetime.timedelta(days=2)), ddmmyy(HOY),
+                    estado="EN CASA", nombre_principal="Smith, John"),
+            reserva(B, "08", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=2)),
+                    estado="POR INGRESAR", nombre_principal="Smith, John")]
+    with _base(lote) as conn:
+        antes = conn.execute("SELECT COUNT(*) n FROM reserva").fetchone()["n"]
+        _tramo, destino = est.mover(conn, A, "08", usuario="pruebas")
+        conn.commit()
+        c.igual(destino, B, "se ligo con la reserva que ya existia")
+        c.igual(conn.execute("SELECT COUNT(*) n FROM reserva").fetchone()["n"], antes,
+                "y no se invento ninguna reserva nueva")
+        c.igual(est.cadena_de(conn, A), [A, B], "la estadia queda unida")
+
+
+def la_reserva_que_crea_el_lodge_no_se_cancela_sola(c):
+    """EL FALLO QUE ESTO EVITA, y que no daria ningun error. La regla de «cancelar lo que
+    Opera dejo de mandar» mira todas las reservas de esas fechas; esta nunca va a venir en
+    el lote porque Opera no la conoce. Sin la marca se cancelaria sola media hora despues
+    de que recepcion movio al huesped, dejandolo sin cuarto en el sistema."""
+    import estadias as est
+    _config_de_habitaciones(["06", "08"])
+    with _base([_en_casa(A, "06", dias=3, nombre="Smith, John")]) as conn:
+        _tramo, nuevo = est.mover(conn, A, "08", usuario="pruebas")
+        conn.commit()
+
+        # Opera vuelve a mandar lo suyo, SIN la reserva que creo el lodge.
+        cargar([_en_casa(A, "06", dias=3, nombre="Smith, John")])
+
+        fila = conn.execute("SELECT res_status FROM reserva WHERE conf_no = ?",
+                            (nuevo,)).fetchone()
+        c.cierto(fila is not None, "la reserva del lodge sigue ahi")
+        if fila:
+            c.cierto(fila["res_status"] != "CANCELADA",
+                     "y sigue viva: Opera no la manda porque no la conoce")
+        c.igual(est.cadena_de(conn, A), [A, nuevo], "la estadia sigue unida")
+
+
+def cuando_opera_se_pone_al_dia_la_del_lodge_se_retira(c):
+    """Recepcion hace el check-out y el check-in en Opera, y llega la reserva de verdad
+    del cuarto 8. Sin esto el cuarto queda con DOS esa noche: el comedor pide dos mesas,
+    la ocupacion cuenta un cuarto de mas y housekeeping prepara dos veces lo mismo."""
+    import estadias as est
+    _config_de_habitaciones(["06", "08"])
+    with _base([_en_casa(A, "06", dias=3, nombre="Smith, John")]) as conn:
+        _tramo, nuestra = est.mover(conn, A, "08", usuario="pruebas")
+        conn.commit()
+
+        # Opera manda ahora SU reserva del cuarto 8, el mismo dia de llegada.
+        cargar([_en_casa(A, "06", dias=3, nombre="Smith, John"),
+                reserva(B, "08", ddmmyy(HOY),
+                        ddmmyy(HOY + datetime.timedelta(days=3)),
+                        estado="POR INGRESAR", nombre_principal="SMITH/JOHN")])
+
+        c.igual(conn.execute("SELECT COUNT(*) n FROM reserva WHERE conf_no = ?",
+                             (nuestra,)).fetchone()["n"], 0,
+                "la reserva que creo el lodge se retira")
+        c.igual(est.cadena_de(conn, A), [A, B],
+                "y el tramo pasa a la de Opera: la estadia sigue siendo una")
+        c.igual(conn.execute(
+            "SELECT COUNT(*) n FROM reserva WHERE room_no = '08' "
+            "AND res_status != 'CANCELADA'").fetchone()["n"], 1,
+            "el cuarto 8 queda con UNA sola reserva esa noche")
+
+
+def el_traslape_no_llena_dos_cuartos_en_la_ocupacion(c):
+    """Con la mudanza por dano, las dos reservas se solapan TODA la estadia que queda. Sin
+    recortar la ventana, la ocupacion diria que hay un cuarto mas lleno cada noche — y con
+    31 sobre 30 vendibles el informe pasa del 100% sin que nadie haya vendido de mas."""
+    import estadias as est
+    import ocupacion as ocu
+    _config_de_habitaciones(["06", "08"])
+    with _base([_en_casa(A, "06", dias=3, nombre="Smith, John")]) as conn:
+        est.mover(conn, A, "08", usuario="pruebas")
+        conn.commit()
+
+        dias, _total = ocu.por_dia(conn, HOY.isoformat(),
+                                   (HOY + datetime.timedelta(days=2)).isoformat())
+        porFecha = {d["fecha"]: d for d in dias}
+        hoy = porFecha[HOY.isoformat()]
+        c.igual(hoy["habitaciones"], 1, "esta noche hay UN cuarto ocupado, no dos")
+        c.igual(hoy["pax"], 2, "y la gente se cuenta una vez")
+        c.igual(hoy["entran"], 0, "el dia del cambio no entra nadie al lodge")
+        c.igual(hoy["salen"], 0, "y no sale nadie")
+
+
+def la_habitacion_deja_de_pedir_punto_de_embarque(c):
+    """LO QUE PIDIO EL LODGE: que al confirmar, la habitacion desaparezca como alerta.
+
+    Salia «Confirmar punto de salida de X (hab. 6)» el dia de la mudanza, y no hay punto
+    que poner porque no sale del lodge. Recepcion no podia cerrarlo de ninguna manera, y
+    un aviso que no se puede cerrar entierra al que si importaba.
+    """
+    import estadias as est
+    a, b = _mudanza()
+    a["punto_salida_sin_confirmar"] = "Se van temprano, coordinar"
+    b["punto_entrada_sin_confirmar"] = "Llegan por su cuenta"
+    with _base([a, b]) as conn:
+        abiertas = lambda: [dict(x) for x in conn.execute(  # noqa: E731
+            "SELECT referencia_texto, mensaje FROM alerta "
+            "WHERE tipo = 'TRANSPORTE_SIN_CONFIRMAR' AND resuelto = 0")]
+        antes = abiertas()
+        c.igual(len(antes), 2, "antes de confirmar, las dos piden su punto")
+
+        _confirmar(conn)
+        despues = abiertas()
+        c.igual(len(despues), 0,
+                "al confirmar la mudanza, las dos habitaciones dejan de pedirlo")
+
+        # Y NO VUELVE EN LA SIGUIENTE CARGA, que es por donde volveria de verdad: el
+        # aviso lo pone el cargador en cada ciclo.
+        cargar([a, b])
+        c.igual(len(abiertas()), 0, "ni despues de otra sincronizacion de Opera")
+
+
+def el_aviso_de_la_pregunta_tambien_se_cierra_al_confirmar(c):
+    import estadias as est
+    with _base(_mudanza(dia_del_cambio=2)) as conn:
+        abiertos = lambda: conn.execute(  # noqa: E731
+            "SELECT COUNT(*) n FROM alerta WHERE tipo = ? AND resuelto = 0",
+            (est.TIPO_AVISO,)).fetchone()["n"]
+        c.igual(abiertos(), 1, "mientras no se conteste, el aviso esta puesto")
+        _confirmar(conn)
+        c.igual(abiertos(), 0, "y al confirmar desaparece")
+
+
+# ---------------------------------------------------------------------------
 # Lo que a proposito NO cambia
 # ---------------------------------------------------------------------------
 
@@ -706,6 +940,9 @@ def las_puertas_del_cambio_estan_cerradas(c):
         (main.descartar_cambio_habitacion, True, "descartar pide permiso de escribir"),
         (main.deshacer_cambio_habitacion, True, "deshacer pide permiso de escribir"),
         (main.ligar_cambio_habitacion, True, "ligar a mano pide permiso de escribir"),
+        (main.habitaciones_para_mudar, False,
+         "ver que cuartos quedan libres pide permiso de Reservas"),
+        (main.mover_de_habitacion, True, "mover a otro cuarto pide permiso de escribir"),
     ]
     for fn, escribe, que in puertas:
         fuente = inspect.getsource(fn)
@@ -714,7 +951,8 @@ def las_puertas_del_cambio_estan_cerradas(c):
 
     # Que el error se entienda. Un `CambioInvalido` sin atrapar sale como un 500, y un
     # 500 en pantalla es «no se pudo guardar» sin decir por que — y recepcion reintenta.
-    for fn in (main.confirmar_cambio_habitacion, main.ligar_cambio_habitacion):
+    for fn in (main.confirmar_cambio_habitacion, main.ligar_cambio_habitacion,
+               main.mover_de_habitacion):
         fuente = inspect.getsource(fn)
         c.cierto("CambioInvalido" in fuente and "400" in fuente,
                  f"{fn.__name__} contesta por que no se pudo, no un error pelado")
@@ -725,11 +963,12 @@ def confirmar_rehace_los_itinerarios_de_verdad(c):
     Es el fallo de «existe pero no esta conectado», que en esta casa ya paso seis veces."""
     import main
     for nombre in ("confirmar_cambio_habitacion", "deshacer_cambio_habitacion",
-                   "ligar_cambio_habitacion"):
+                   "ligar_cambio_habitacion", "mover_de_habitacion"):
         fuente = inspect.getsource(getattr(main, nombre))
         c.cierto("_rehacer_itinerarios(" in fuente, f"{nombre} rehace los itinerarios")
         c.cierto("_est.avisar(" in fuente, f"{nombre} actualiza los avisos")
-    for nombre in ("confirmar_cambio_habitacion", "ligar_cambio_habitacion"):
+    for nombre in ("confirmar_cambio_habitacion", "ligar_cambio_habitacion",
+                   "mover_de_habitacion"):
         fuente = inspect.getsource(getattr(main, nombre))
         c.cierto("_limpiar_itinerarios_sueltos(" in fuente,
                  f"{nombre} borra el itinerario suelto de la mitad que ya no manda")
@@ -759,28 +998,40 @@ def la_pantalla_pregunta_y_deja_contestar(c):
              "deshacer avisa antes de separarlas")
 
 
-def el_boton_manual_existe_y_manda_las_dos_reservas(c):
+def el_boton_manual_elige_un_huesped_y_un_cuarto_libre(c):
     """LA MITAD QUE IMPORTA CUANDO EL CAMBIO ES DE HOY. Sin esto, el caso del dano en la
-    habitacion no tiene camino: no hay nada que detectar."""
+    habitacion no tiene camino: no hay nada que detectar.
+
+    Se elige UN HUESPED y UN CUARTO, en ese orden, que es como pasa de verdad: se sabe a
+    quien hay que mover antes de saber a donde.
+    """
     pantalla = _pantalla()
     c.cierto("abrirCambioHabitacion()" in pantalla, "hay un boton para marcarlo a mano")
-    c.cierto("/api/estadias/cambios/ligar" in pantalla, "que manda a la puerta de ligar")
+    c.cierto("/api/estadias/cambios/mover" in pantalla, "que manda a la puerta de mover")
+    c.cierto("/api/estadias/habitaciones?conf_no=" in pantalla,
+             "y los cuartos salen del servidor, no de lo que haya en pantalla")
 
     i = pantalla.find("async function guardarCambioHabitacion")
     bloque = pantalla[i:i + 1200] if i > 0 else ""
-    c.cierto("conf_no_anterior" in bloque and "conf_no_siguiente" in bloque,
-             "manda las DOS reservas, y por separado")
-    c.cierto("C.desde" in bloque and "C.hacia" in bloque,
-             "cada una sale de su propia casilla")
-    c.cierto("!C.desde || !C.hacia" in bloque,
-             "y no deja mandar con una sola: el servidor lo rechazaria sin decir cual falta")
+    c.cierto("conf_no:" in bloque and "room_no:" in bloque,
+             "manda la reserva y la habitacion")
+    c.cierto("!C.reserva" in bloque and "!C.destino" in bloque,
+             "y no deja mandar a medias, diciendo cual de las dos falta")
 
-    # EL ORDEN SE ELIGE, NO SE ADIVINA. Dos casillas rotuladas y no una lista de marcar:
-    # al reves, el itinerario abriria con la salida.
-    c.cierto("La habitación que DEJA" in pantalla,
-             "la casilla de la que deja esta rotulada")
-    c.cierto("La habitación donde SIGUE" in pantalla,
-             "y la de la que sigue tambien")
+    # LAS OCUPADAS SE VEN PERO NO SE ELIGEN. Esconderlas deja la pregunta «¿y por que no
+    # puedo usar la 12?» sin respuesta en pantalla, y entonces se contesta por radio.
+    j = pantalla.find("function _cuartoDelCambioHTML")
+    cuarto = pantalla[j:j + 1800] if j > 0 else ""
+    c.cierto('h.estado === "libre" || h.estado === "entra"' in cuarto,
+             "solo se puede elegir un cuarto libre, o uno donde entra la otra mitad")
+    c.cierto("disabled" in cuarto, "la ocupada se dibuja pero no se puede tocar")
+    c.cierto("h.nombre" in cuarto,
+             "y dice quien esta adentro, para que se entienda por que no se puede")
+
+    k = pantalla.find("function elegirCuartoDelCambio")
+    elegir = pantalla[k:k + 500] if k > 0 else ""
+    c.cierto('h.estado === "ocupada"' in elegir and "return" in elegir,
+             "elegir una ocupada no hace nada, ni aunque se llame la funcion a mano")
 
 
 PRUEBAS = [
@@ -817,13 +1068,24 @@ PRUEBAS = [
     el_itinerario_dice_que_cambia_de_cuarto,
     el_itinerario_vive_en_la_primera_reserva,
     deshacerlo_devuelve_cada_reserva_a_lo_suyo,
+    # Mover a un cuarto libre: el cambio de hoy
+    solo_se_ofrecen_los_cuartos_que_estan_libres,
+    un_cuarto_vendido_para_manana_no_esta_libre,
+    mover_a_un_cuarto_libre_crea_la_reserva_que_falta,
+    mover_a_un_cuarto_donde_ya_entra_alguien_liga_en_vez_de_inventar,
+    la_reserva_que_crea_el_lodge_no_se_cancela_sola,
+    cuando_opera_se_pone_al_dia_la_del_lodge_se_retira,
+    el_traslape_no_llena_dos_cuartos_en_la_ocupacion,
+    # Los avisos que se cierran
+    la_habitacion_deja_de_pedir_punto_de_embarque,
+    el_aviso_de_la_pregunta_tambien_se_cierra_al_confirmar,
     # Lo que no cambia
     housekeeping_sigue_viendo_dos_cuartos,
     # Las puertas y la pantalla
     las_puertas_del_cambio_estan_cerradas,
     confirmar_rehace_los_itinerarios_de_verdad,
     la_pantalla_pregunta_y_deja_contestar,
-    el_boton_manual_existe_y_manda_las_dos_reservas,
+    el_boton_manual_elige_un_huesped_y_un_cuarto_libre,
 ]
 
 if __name__ == "__main__":

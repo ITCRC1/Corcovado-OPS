@@ -3085,6 +3085,60 @@ def ligar_cambio_habitacion(payload: dict,
     return {"status": "ok", "itinerarios": hechos}
 
 
+@app.get("/api/estadias/habitaciones")
+def habitaciones_para_mudar(conf_no: str, user: dict = Depends(exige("reservas"))):
+    """Cada habitación del lodge y en qué estado está para las noches que le quedan.
+
+    Es lo que mira recepción al elegir a dónde mover al huésped: las libres se pueden
+    elegir y las ocupadas se ven, con el nombre de quién está adentro, pero no se pueden
+    elegir. Enseñar las ocupadas en gris y no esconderlas es a propósito — si no
+    aparecen, la pregunta «¿y por qué no puedo usar la 12?» no tiene respuesta en
+    pantalla y se contesta llamando por radio.
+    """
+    conn = get_connection()
+    try:
+        filas = _est.estado_de_las_habitaciones(conn, conf_no)
+    finally:
+        conn.close()
+    return {"habitaciones": filas,
+            "libres": sum(1 for f in filas if f["estado"] == "libre")}
+
+
+@app.post("/api/estadias/cambios/mover")
+def mover_de_habitacion(payload: dict,
+                        user: dict = Depends(exige("reservas", escribir=True))):
+    """Mueve una reserva a otra habitación. ES EL CAMBIO DE HOY, EL DEL DAÑO.
+
+    Se rompe algo en la 6 y hay que pasar al huésped a la 8 ya. El cuarto nuevo todavía
+    no tiene reserva —Opera lo registra después— así que el lodge crea la que falta y
+    la estadía queda con la misma forma que una mudanza pactada. Ver estadias.mover().
+    """
+    conf_no = str(payload.get("conf_no") or "").strip()
+    room_no = str(payload.get("room_no") or "").strip()
+    if not conf_no or not room_no:
+        raise HTTPException(status_code=400,
+                            detail="Hay que elegir la reserva y la habitación.")
+    conn = get_connection()
+    try:
+        try:
+            _tramo, nuevo = _est.mover(conn, conf_no, room_no,
+                                       usuario=user.get("username"))
+        except _est.CambioInvalido as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        cadena = _est.cadena_de(conn, conf_no)
+        _limpiar_itinerarios_sueltos(conn, cadena)
+        hechos = _rehacer_itinerarios(
+            conn, [conf_no],
+            f"Se movió al huésped a la habitación {room_no} y el itinerario pasó a ser "
+            f"uno solo para toda la estadía.")
+        _est.avisar(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    _publicar_en_segundo_plano()
+    return {"status": "ok", "conf_no_nuevo": nuevo, "itinerarios": hechos}
+
+
 @app.post("/api/grupos/sugerencias/{sugerencia_id}/descartar")
 def descartar_sugerencia(sugerencia_id: int,
                          user: dict = Depends(exige("reservas", escribir=True))):

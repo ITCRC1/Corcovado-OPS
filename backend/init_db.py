@@ -264,6 +264,16 @@ COLUMNAS_NUEVAS = [
     ("tour_catalogo", "itin_duracion", "TEXT"),
     ("tour_catalogo", "itin_horario", "TEXT"),
     ("tour_catalogo", "itin_detalles", "TEXT"),
+    # LA RESERVA QUE CREÓ EL LODGE, no Opera. La pone el cambio de habitación de
+    # emergencia: se daña la 6 y hay que mover al huésped a un cuarto libre YA, y ese
+    # cuarto todavía no tiene reserva porque Opera se actualiza después.
+    #
+    # Hace falta como columna y no como una marca en el número: la regla de cancelar por
+    # ausencia mira todas las reservas de las fechas que Opera cubre y cancela las que no
+    # vinieron en el lote. Esta nunca va a venir en el lote —Opera no la conoce— así que
+    # sin esta marca se cancelaría sola en la siguiente sincronización, media hora
+    # después de que recepción movió al huésped, y sin que nada avisara.
+    ("reserva", "creada_por_el_lodge", "INTEGER NOT NULL DEFAULT 0"),
     # Quién y cuándo dio por recibida la línea DESDE LA APLICACIÓN. Vacío en todo lo que
     # ya existe, y es lo correcto: ese estado lo trajo la hoja. Es lo que hace que
     # reimportar no borre un recibo hecho aquí; ver la columna en schema.sql.

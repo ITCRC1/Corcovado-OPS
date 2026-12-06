@@ -48,31 +48,63 @@ def por_dia(conn, desde, hasta, total_habitaciones=None):
     """
     total = total_habitaciones or habitaciones_vendibles()
     reservas = [dict(r) for r in conn.execute(
-        """SELECT room_no, arr_date, dep_date, adl, chl FROM reserva
+        """SELECT conf_no, room_no, arr_date, dep_date, adl, chl FROM reserva
            WHERE res_status != 'CANCELADA'""").fetchall()]
+
+    # UN CAMBIO DE HABITACIÓN NO LLENA DOS CUARTOS. Cuando la estadía está partida en dos
+    # reservas, la primera se recorta hasta la llegada de la segunda: las noches en que
+    # las dos se solapan —el traslape pactado para mover el equipaje, o el resto de la
+    # estadía cuando el cambio fue por un daño— el huésped está en UN cuarto, no en dos.
+    #
+    # Sin esto el porcentaje sube sin que nadie haya vendido nada, y con 31 cuartos
+    # ocupados sobre 30 vendibles el informe pasa del 100% — que es exactamente el error
+    # que ya se corrigió una vez con el cuarto de guías.
+    import estadias as _est
+    try:
+        cadenas = _est.mapa(conn)
+    except Exception:
+        cadenas = {}
+    llegada_de = {str(r["conf_no"]): _a_fecha(r["arr_date"]) for r in reservas}
 
     preparadas = []
     for r in reservas:
         llega = _a_fecha(r["arr_date"])
         if not llega:
             continue
-        preparadas.append((llega, _a_fecha(r["dep_date"]), r["room_no"],
-                           (r["adl"] or 0) + (r["chl"] or 0)))
+        sale = _a_fecha(r["dep_date"])
+        ficha = cadenas.get(str(r["conf_no"]))
+        # La VENTANA se recorta para no llenar dos cuartos a la vez. Se llama `cierra` y
+        # no `hasta` a propósito: `hasta` es el parámetro de esta función —el final del
+        # rango que se consulta— y pisarlo aquí dejaba una fecha donde abajo se espera el
+        # texto ISO que llegó de la pantalla.
+        cierra = sale
+        if ficha and ficha["siguiente"]:
+            otra = llegada_de.get(ficha["siguiente"])
+            if otra and (cierra is None or otra < cierra):
+                cierra = otra
+        # ...pero las cuentas de QUIÉN ENTRA Y QUIÉN SALE se quedan con las fechas de
+        # verdad, y además descuentan la mudanza. Mezclarlas sería cambiar un error por
+        # otro: el día del cambio diría que entró uno y salió uno, y el movimiento del
+        # bote de esa mañana saldría con dos viajes que nadie hace.
+        preparadas.append((llega, cierra, r["room_no"],
+                           (r["adl"] or 0) + (r["chl"] or 0),
+                           None if (ficha and ficha["anterior"]) else llega,
+                           None if (ficha and ficha["siguiente"]) else sale))
 
     inicio = datetime.date.fromisoformat(desde)
     fin = datetime.date.fromisoformat(hasta)
     dias, dia = [], inicio
     while dia <= fin:
         cuartos, pax, entran, salen = set(), 0, 0, 0
-        for llega, sale, room_no, personas in preparadas:
+        for llega, cierra, room_no, personas, entra_el, sale_el in preparadas:
             # Ocupada la noche que el huésped duerme ahí: desde su llegada hasta el día
             # antes de su salida.
-            if llega <= dia and (sale is None or dia < sale):
+            if llega <= dia and (cierra is None or dia < cierra):
                 cuartos.add(room_no)
                 pax += personas
-            if llega == dia:
+            if entra_el == dia:
                 entran += 1
-            if sale == dia:
+            if sale_el == dia:
                 salen += 1
         cuartos = _habs.solo_las_que_se_venden(cuartos)
         dias.append({

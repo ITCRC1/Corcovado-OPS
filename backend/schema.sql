@@ -203,6 +203,12 @@ CREATE TABLE IF NOT EXISTS reserva (
     -- Código de bloque del PMS (ej. 2608RUSSTI). Sirve para agrupar reservas que
     -- viajan juntas y que no traen la nota "viene con rsv".
     block_code TEXT,
+    -- LA RESERVA LA CREÓ EL LODGE, no Opera. Hoy la pone una sola cosa: el cambio de
+    -- habitación de emergencia, cuando el cuarto nuevo todavía no tiene reserva porque
+    -- Opera se actualiza después. Sirve para que la regla de «cancelar lo que Opera
+    -- dejó de mandar» no se la lleve por delante — Opera no la conoce y nunca la va a
+    -- mandar. Ver estadias.mover() y loader.load_batch().
+    creada_por_el_lodge INTEGER NOT NULL DEFAULT 0,
     -- Restaurante fijo para toda la estadía, si recepción lo define
     forzar_restaurante TEXT,
     -- Comidas que trae pagadas la reserva, según lo que diga el PDF:

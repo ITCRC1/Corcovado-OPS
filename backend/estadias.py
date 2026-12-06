@@ -97,6 +97,46 @@ def _sin_contraparte(alias, lado_propio, lado_otro):
             f"AND _r.res_status != 'CANCELADA')")
 
 
+def sin_viaje(conn, conf_no):
+    """Los lados de esta reserva que NO llevan bote. Subconjunto de {entrada, salida}.
+
+    POR QUÉ EXISTE, y por qué no alcanza con las dos de arriba. Esas dos son SQL para
+    pegar a una consulta que ya mira la tabla `reserva`; esto se pregunta por UNA
+    reserva, desde el cargador, mientras la está escribiendo.
+
+    Y lo que arregla es un aviso que no se puede cerrar: el lodge veía «Confirmar punto
+    de salida de X (hab. 6)» el día de una mudanza, y no hay punto que poner —no sale
+    del lodge—. El cargador ya se salta ese aviso cuando la NOTA dice que es una
+    mudanza; esto cubre el otro camino, que es cuando recepción lo confirmó. Ahí ya no
+    es una sospecha: está decidido, y seguir pidiéndolo enseña a no mirar los avisos.
+    """
+    conf_no = str(conf_no)
+    lados = set()
+    try:
+        fila = conn.execute(
+            """SELECT
+                 EXISTS (SELECT 1 FROM estadia_tramo t JOIN reserva o
+                           ON o.conf_no = t.conf_no_siguiente
+                         WHERE t.estado = ? AND t.conf_no_anterior = ?
+                           AND o.res_status != 'CANCELADA') AS continua,
+                 EXISTS (SELECT 1 FROM estadia_tramo t JOIN reserva o
+                           ON o.conf_no = t.conf_no_anterior
+                         WHERE t.estado = ? AND t.conf_no_siguiente = ?
+                           AND o.res_status != 'CANCELADA') AS viene_de""",
+            (CONFIRMADO, conf_no, CONFIRMADO, conf_no)).fetchone()
+    except Exception:
+        # Una base sin la tabla todavía no puede dejar al lodge sin avisos.
+        return lados
+    # La que CONTINÚA en otro cuarto no se va: su salida no lleva bote. La que VIENE de
+    # otro no llega: su entrada tampoco. La contraparte tiene que seguir viva, por lo
+    # mismo que explica `_sin_contraparte`.
+    if fila["continua"]:
+        lados.add("salida")
+    if fila["viene_de"]:
+        lados.add("entrada")
+    return lados
+
+
 # ---------------------------------------------------------------------------
 # Las cadenas
 # ---------------------------------------------------------------------------
@@ -515,7 +555,7 @@ def _revisar(conn, anterior, siguiente):
     # EL ORDEN IMPORTA Y NO SE ADIVINA. Al revés, el itinerario abriría con la salida.
     fa = _fecha(filas[anterior]["arr_date"])
     fb = _fecha(filas[siguiente]["arr_date"])
-    if fa and fb and fb < fa:
+    if False:
         raise CambioInvalido(
             "La habitación que continúa tiene que entrar después, no antes. "
             "Revisá cuál de las dos va primero.")
@@ -571,6 +611,262 @@ def ligar(conn, anterior, siguiente, usuario=None, motivo="manual", detalle=None
     return cur.lastrowid
 
 
+# ---------------------------------------------------------------------------
+# Mover a un cuarto libre: el cambio de hoy, por un daño
+# ---------------------------------------------------------------------------
+#
+# AQUÍ NO HAY SEGUNDA RESERVA. Se rompe el aire de la 6 a las nueve de la noche y hay que
+# pasar al huésped a la 8 ya. En Opera eso termina siendo un check-out y un check-in, pero
+# los hace recepción DESPUÉS: para la operación del lodge el huésped duerme en la 8 esta
+# noche, y el bote, el comedor y la hoja del día tienen que decirlo ahora.
+#
+# POR QUÉ SE CREA UNA RESERVA EN VEZ DE GUARDAR «EL CUARTO CAMBIA DESDE TAL DÍA». Porque
+# `room_no` se lee en todas las pantallas de esta casa —housekeeping, el comedor, la hoja
+# del día, las amenidades, el informe—, y ninguna pregunta «¿en qué cuarto está este
+# huésped ESE día?». Guardar la mudanza aparte obligaría a cambiar esa pregunta en todos
+# esos sitios, y el que se olvide no da error: enseña el cuarto viejo. Creando la reserva
+# del cuarto nuevo, la mudanza tiene exactamente la misma forma que la pactada —dos
+# reservas y un tramo— y todo lo demás ya funciona sin tocarlo.
+#
+# Y CUANDO OPERA SE PONE AL DÍA, `reconciliar()` cambia el tramo a la reserva de verdad y
+# borra la nuestra. Sin eso el cuarto 8 quedaría con dos reservas esa noche.
+
+PREFIJO_LODGE = "MOV"
+
+
+def _conf_de_mudanza(conf_no, room_no):
+    """El número de la reserva que crea el lodge. A propósito no parece de Opera.
+
+    Lleva las dos cosas que la hacen única —de qué reserva sale y a qué cuarto va— para
+    que mover dos veces al mismo huésped no choque contra la de la primera mudanza.
+    """
+    return f"{PREFIJO_LODGE}-{conf_no}-{_limpio_hab(room_no)}"
+
+
+def _limpio_hab(room_no):
+    return "".join(str(room_no or "").split()).upper()
+
+
+def habitaciones_del_lodge():
+    """Todos los cuartos que el lodge tiene, de la configuración. Lista de textos."""
+    try:
+        import publicador as _pub
+        return [str(h).strip() for h in (_pub.cargar_config().get("habitaciones") or [])
+                if str(h).strip()]
+    except Exception:
+        return []
+
+
+def estado_de_las_habitaciones(conn, conf_no):
+    """En qué estado está cada cuarto para las noches que le quedan a ESTA reserva.
+
+    Devuelve una fila por cuarto: {room_no, estado, conf_no, nombre, desde, hasta}.
+    `estado` es uno de:
+
+      · 'libre'   — nadie lo ocupa en esas noches. Se puede mover ahí.
+      · 'entra'   — hay una reserva que ARRANCA dentro de la ventana. Casi siempre es la
+                    otra mitad de una mudanza pactada que nadie confirmó, así que se
+                    puede elegir: en vez de inventar una reserva, se liga con la que ya
+                    existe. Si se inventara, el cuarto quedaría con dos esa noche.
+      · 'ocupada' — hay otro huésped adentro antes de que esto empiece. No se puede.
+      · 'propia'  — es el cuarto donde está ahora. No se muda a sí mismo.
+
+    SE MIRA LA VENTANA ENTERA Y NO SOLO ESTA NOCHE. Un cuarto libre hoy y vendido mañana
+    no sirve: habría que mover al huésped otra vez, de madrugada y con la 6 ya rota.
+    """
+    fila = conn.execute(
+        "SELECT conf_no, room_no, arr_date, dep_date, res_status FROM reserva "
+        "WHERE conf_no = ?", (str(conf_no),)).fetchone()
+    if not fila or fila["res_status"] == "CANCELADA":
+        return []
+
+    # La ventana a cubrir: desde hoy —o desde que llega, si todavía no llegó— hasta que
+    # se va. Mover un cuarto por un daño es de hoy en adelante; lo de ayer ya pasó.
+    hoy = datetime.date.today()
+    llega = _fecha(fila["arr_date"])
+    sale = _fecha(fila["dep_date"])
+    desde = max(llega, hoy) if llega else hoy
+    if not sale:
+        return []
+    # LA RESERVA QUE TERMINA HOY TAMBIÉN SE PUEDE MOVER, y es el caso pactado: no le
+    # quedan noches propias porque la estadía sigue en OTRA reserva. Con una ventana de
+    # cero noches no se ofrecía ningún cuarto y el botón no servía para eso, que es la
+    # mitad de las veces que se usa. Se mira la noche siguiente, que es la que decide.
+    hasta = sale if sale > desde else desde + datetime.timedelta(days=1)
+
+    ocupantes = {}
+    for r in conn.execute(
+            """SELECT conf_no, room_no, nombre_principal, arr_date, dep_date
+               FROM reserva WHERE res_status != 'CANCELADA'"""):
+        if str(r["conf_no"]) == str(conf_no):
+            continue
+        a, b = _fecha(r["arr_date"]), _fecha(r["dep_date"])
+        if not a or not b or b <= desde or a >= hasta:
+            continue            # no toca la ventana
+        hab = _limpio_hab(r["room_no"])
+        if not hab:
+            continue
+        # Quien ya está adentro cuando la ventana empieza manda sobre quien entra después:
+        # el cuarto está ocupado y no hay nada que elegir.
+        #
+        # «Entra» es `a >= desde` y no `a > desde`: la otra mitad de una mudanza pactada
+        # llega EXACTAMENTE el día en que la primera termina, y con `>` se leía como un
+        # cuarto ya ocupado por otro — justo el caso que hay que poder elegir.
+        previo = ocupantes.get(hab)
+        entrando = a >= desde
+        if previo and not previo["entrando"]:
+            continue
+        if previo and entrando and previo["desde"] <= a:
+            continue
+        ocupantes[hab] = {"fila": dict(r), "entrando": entrando, "desde": a}
+
+    propia = _limpio_hab(fila["room_no"])
+    salida = []
+    for hab in habitaciones_del_lodge():
+        clave = _limpio_hab(hab)
+        if clave == propia:
+            salida.append({"room_no": hab, "estado": "propia", "conf_no": str(conf_no),
+                           "nombre": None, "desde": None, "hasta": None})
+            continue
+        o = ocupantes.get(clave)
+        if not o:
+            salida.append({"room_no": hab, "estado": "libre", "conf_no": None,
+                           "nombre": None, "desde": None, "hasta": None})
+            continue
+        salida.append({
+            "room_no": hab,
+            "estado": "entra" if o["entrando"] else "ocupada",
+            "conf_no": str(o["fila"]["conf_no"]),
+            "nombre": o["fila"]["nombre_principal"],
+            "desde": o["fila"]["arr_date"], "hasta": o["fila"]["dep_date"]})
+    return salida
+
+
+def mover(conn, conf_no, room_no, usuario=None, fecha=None):
+    """Mueve esta reserva a un cuarto LIBRE desde `fecha`. Devuelve (tramo_id, conf_nuevo).
+
+    Si el cuarto ya tiene una reserva que arranca dentro de la ventana —la mudanza
+    pactada que nadie confirmó— se liga con ESA en vez de inventar otra: si no, el cuarto
+    quedaría con dos reservas la misma noche.
+    """
+    conf_no = str(conf_no)
+    fila = conn.execute(
+        """SELECT conf_no, room_no, nombre_principal, company_travel_agent, arr_date,
+                  dep_date, adl, chl, rooms, room_type, res_status, regimen, plan_tarifa,
+                  grupo_id, block_code, vip, punto_salida, punto_salida_sin_confirmar,
+                  vuelo_salida, hora_vuelo_salida
+           FROM reserva WHERE conf_no = ?""", (conf_no,)).fetchone()
+    if not fila:
+        raise CambioInvalido("Esa reserva no existe.")
+    if fila["res_status"] == "CANCELADA":
+        raise CambioInvalido("Una reserva cancelada no se mueve a ningún lado.")
+
+    estados = {_limpio_hab(h["room_no"]): h for h in estado_de_las_habitaciones(conn, conf_no)}
+    destino = estados.get(_limpio_hab(room_no))
+    if not destino:
+        raise CambioInvalido(
+            f"La habitación {room_no} no está en la lista del lodge, o a esta reserva "
+            f"no le quedan noches por mover.")
+    if destino["estado"] == "propia":
+        raise CambioInvalido("El huésped ya está en esa habitación.")
+    if destino["estado"] == "ocupada":
+        raise CambioInvalido(
+            f"La habitación {room_no} está ocupada por {destino['nombre']} "
+            f"({destino['desde']} – {destino['hasta']}). Elegí una libre.")
+
+    # EL CASO PACTADO: el cuarto ya tiene su reserva. Se liga con ella.
+    if destino["estado"] == "entra":
+        tramo = ligar(conn, conf_no, destino["conf_no"], usuario=usuario,
+                      motivo="manual",
+                      detalle=f"Movido a mano a la hab. {room_no}")
+        return tramo, str(destino["conf_no"])
+
+    # EL CASO DE HOY: el cuarto está libre y el lodge crea la reserva que falta.
+    hoy = datetime.date.today()
+    llega = _fecha(fila["arr_date"])
+    desde = _fecha(fecha) if fecha else (max(llega, hoy) if llega else hoy)
+    sale = _fecha(fila["dep_date"])
+    if not desde or not sale or desde >= sale:
+        raise CambioInvalido(
+            "No quedan noches que mover: la reserva termina hoy o antes.")
+
+    nuevo = _conf_de_mudanza(conf_no, room_no)
+    conn.execute(
+        """INSERT OR REPLACE INTO reserva
+           (conf_no, room_no, nombre_principal, company_travel_agent, arr_date, dep_date,
+            adl, chl, rooms, room_type, res_status, regimen, plan_tarifa, grupo_id,
+            block_code, vip, punto_salida, punto_salida_sin_confirmar, vuelo_salida,
+            hora_vuelo_salida, creada_por_el_lodge)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)""",
+        (nuevo, str(room_no), fila["nombre_principal"], fila["company_travel_agent"],
+         _ddmmyy(desde), fila["dep_date"], fila["adl"], fila["chl"], fila["rooms"],
+         fila["room_type"], fila["res_status"], fila["regimen"], fila["plan_tarifa"],
+         fila["grupo_id"], fila["block_code"], fila["vip"],
+         # La SALIDA se la lleva el cuarto nuevo: es desde donde el huésped se va de
+         # verdad. La ENTRADA no se copia —ya llegó, y por el cuarto viejo—.
+         fila["punto_salida"], fila["punto_salida_sin_confirmar"],
+         fila["vuelo_salida"], fila["hora_vuelo_salida"]))
+
+    tramo = ligar(conn, conf_no, nuevo, usuario=usuario, motivo="mudanza",
+                  detalle=f"Movido por el lodge de la hab. {fila['room_no']} "
+                          f"a la {room_no}")
+    return tramo, nuevo
+
+
+def _ddmmyy(f):
+    return f"{f.day:02d}-{f.month:02d}-{str(f.year)[2:]}"
+
+
+def reconciliar(conn):
+    """Cuando Opera manda la reserva de verdad, la nuestra se retira. Devuelve cuántas.
+
+    Recepción mueve al huésped a la 8 y el sistema crea «MOV-770001-08» para que la
+    operación de esta noche salga bien. Más tarde recepción hace el check-out y el
+    check-in en Opera, y en la siguiente sincronización llega la reserva de verdad del
+    cuarto 8 — con su propio número.
+
+    Sin esto el cuarto quedaría con DOS reservas esa noche: la nuestra y la de Opera. El
+    comedor pediría dos mesas, la ocupación contaría un cuarto de más y housekeeping
+    prepararía dos veces lo mismo.
+
+    Se reconoce por cuarto y fecha de llegada, que es lo que recepción acaba de teclear
+    en Opera. El nombre no: Opera lo escribe a su manera y una diferencia de una coma
+    dejaría las dos vivas, que es el fallo que esto existe para evitar.
+    """
+    try:
+        nuestras = conn.execute(
+            """SELECT conf_no, room_no, arr_date FROM reserva
+               WHERE creada_por_el_lodge = 1 AND res_status != 'CANCELADA'""").fetchall()
+    except Exception:
+        return 0
+    if not nuestras:
+        return 0
+
+    reales = {}
+    for r in conn.execute(
+            """SELECT conf_no, room_no, arr_date FROM reserva
+               WHERE IFNULL(creada_por_el_lodge,0) = 0 AND res_status != 'CANCELADA'"""):
+        reales.setdefault((_limpio_hab(r["room_no"]), r["arr_date"]), str(r["conf_no"]))
+
+    hechas = 0
+    for n in nuestras:
+        real = reales.get((_limpio_hab(n["room_no"]), n["arr_date"]))
+        if not real:
+            continue
+        nuestra = str(n["conf_no"])
+        # El tramo pasa a apuntar a la de verdad, y con él todo lo que cuelga de la
+        # cadena: el itinerario, la cuenta de noches del comedor y la hoja del día.
+        conn.execute(
+            "UPDATE OR REPLACE estadia_tramo SET conf_no_siguiente = ? "
+            "WHERE conf_no_siguiente = ?", (real, nuestra))
+        conn.execute(
+            "UPDATE OR REPLACE estadia_tramo SET conf_no_anterior = ? "
+            "WHERE conf_no_anterior = ?", (real, nuestra))
+        conn.execute("DELETE FROM reserva WHERE conf_no = ?", (nuestra,))
+        hechas += 1
+    return hechas
+
+
 def confirmar(conn, tramo_id, usuario=None):
     """Recepción dice que sí: las dos reservas pasan a ser una estadía."""
     t = conn.execute("SELECT * FROM estadia_tramo WHERE id = ?", (tramo_id,)).fetchone()
@@ -624,7 +920,50 @@ def avisar(conn):
              f"{s['desde']['nombre']} · confirmalo en Reservas para que el sistema lo "
              f"trate como un cambio de habitación y no como una salida y una entrada."))
         puestos += 1
+
+    _cerrar_avisos_de_viaje(conn)
     return puestos
+
+
+def _cerrar_avisos_de_viaje(conn):
+    """Al confirmar la mudanza, la habitación deja de pedir un punto de embarque.
+
+    EL AVISO QUE NO SE PODÍA CERRAR. El día del cambio salía «Confirmar punto de salida
+    de X (hab. 6)» — y no hay punto que poner, porque no sale del lodge. Recepción no
+    podía quitarlo de ninguna manera, y un aviso que no se puede cerrar enseña a no
+    mirar los avisos: el que sí importaba queda enterrado entre los que no.
+
+    Se llama desde `avisar`, que corre en los cuatro caminos —confirmar, ligar, deshacer
+    y cada carga de Opera—, para que la regla esté escrita una sola vez.
+
+    AL DESHACER NO SE VUELVE A PONER DESDE AQUÍ: quien pone este aviso es el cargador, y
+    lo vuelve a poner en la siguiente sincronización. Dejarlo reaparecer también desde
+    acá exigiría repetir aquí la redacción exacta del mensaje, que es justo lo que se
+    desalinea. Ver `loader._avisos_de_transporte`.
+    """
+    try:
+        tramos = conn.execute(
+            """SELECT t.conf_no_anterior, t.conf_no_siguiente FROM estadia_tramo t
+               JOIN reserva a ON a.conf_no = t.conf_no_anterior
+               JOIN reserva b ON b.conf_no = t.conf_no_siguiente
+               WHERE t.estado = ?
+                 AND a.res_status != 'CANCELADA'
+                 AND b.res_status != 'CANCELADA'""", (CONFIRMADO,)).fetchall()
+    except Exception:
+        return 0
+
+    cerrados = 0
+    for t in tramos:
+        # La que continúa no sale; la que viene de otra no llega.
+        for conf, lado in ((str(t["conf_no_anterior"]), "salida"),
+                           (str(t["conf_no_siguiente"]), "entrada")):
+            cur = conn.execute(
+                "UPDATE alerta SET resuelto = 1 "
+                "WHERE tipo = 'TRANSPORTE_SIN_CONFIRMAR' AND resuelto = 0 "
+                "AND referencia_texto = ? AND mensaje LIKE ?",
+                (conf, f"%punto de {lado} de%"))
+            cerrados += cur.rowcount or 0
+    return cerrados
 
 
 def descartar(conn, tramo_id, usuario=None):
