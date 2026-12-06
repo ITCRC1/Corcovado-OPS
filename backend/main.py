@@ -271,7 +271,7 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
     # llega de ninguna parte: ya está aquí. Ver estadias.py.
     entran = conn.execute(
         f"SELECT * FROM reserva WHERE arr_date = ? AND {VIVA} "
-        f"AND {_est.llegada_real()}", (dd,)).fetchall()
+        "", (dd,)).fetchall()
     salen = conn.execute(
         f"SELECT * FROM reserva WHERE dep_date = ? AND {VIVA} "
         f"AND {_est.salida_real()}", (dd,)).fetchall()
