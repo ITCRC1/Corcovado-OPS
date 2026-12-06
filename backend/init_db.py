@@ -508,6 +508,9 @@ def _migrar(conn):
     _sin_tumbar_el_arranque(conn, _ordenar_los_itinerarios_por_hora)
     _sin_tumbar_el_arranque(conn, _renombrar_los_cuartos_de_guias)
     _sin_tumbar_el_arranque(conn, _agregar_los_bt_a_los_itinerarios)
+    # DESPUÉS de las dos de arriba: las dos agregan filas, y esta limpia lo que haya
+    # quedado repetido —por ellas o por el error que tenía `_identidad`—.
+    _sin_tumbar_el_arranque(conn, _quitar_las_filas_repetidas_del_itinerario)
     _sin_tumbar_el_arranque(conn, _pasar_los_desayunos_a_la_tabla_de_comidas)
     _purgar_sesiones(conn)
     # Al final, con las tablas ya creadas y los duplicados ya limpios.
@@ -716,6 +719,52 @@ def _agregar_los_bt_a_los_itinerarios(conn):
     if cambiados:
         conn.commit()
         print(f"Itinerarios con el traslado en bote agregado: {cambiados}")
+    return cambiados
+
+
+def _quitar_las_filas_repetidas_del_itinerario(conn):
+    """Junta las filas que quedaron repetidas en los itinerarios YA GUARDADOS.
+
+    DE DÓNDE SALIERON. `detectar_faltantes` comparaba el TEXTO CRUDO de la actividad
+    mientras el resto del módulo comparaba el nombre normalizado. Así que cada vez que
+    recepción le agregaba algo a una fila —«Claro del Bosque — con Andrey»—, la siguiente
+    sincronización reconstruía la fila con el nombre pelado, no la reconocía como la
+    misma, y la agregaba. Una vez por cada fila editada: por eso en una reserva aparecen
+    repetidas «muchas cosas» y no una sola. Lo encontró el lodge en la habitación 20.
+
+    ARREGLAR LA COMPARACIÓN NO ALCANZA: el itinerario se guarda una vez y después se lee
+    de la base —el PDF, la página del QR y la pantalla salen todos de ahí—, así que los
+    que ya están repetidos lo seguirían estando. Y rehacerlos a mano borra lo que
+    recepción escribió, que es justo lo que no se puede perder.
+
+    No inventa ni quita actividades: solo junta las que son la misma, conservando la fila
+    más completa. Lo que puede ser dos cosas de verdad —dos horas distintas el mismo
+    día— se deja como está. Ver `itinerario.quitar_duplicadas`.
+    """
+    if not {r[1] for r in conn.execute("PRAGMA table_info(itinerario)")}:
+        return 0
+    import json as _json
+    import itinerario as _itin
+
+    cambiados = quitadas_total = 0
+    for fila in conn.execute("SELECT conf_no, filas_json FROM itinerario").fetchall():
+        try:
+            filas = _json.loads(fila["filas_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(filas, list):
+            continue
+        limpias, quitadas = _itin.quitar_duplicadas(filas)
+        if not quitadas:
+            continue
+        conn.execute("UPDATE itinerario SET filas_json = ? WHERE conf_no = ?",
+                     (_json.dumps(limpias, ensure_ascii=False), fila["conf_no"]))
+        cambiados += 1
+        quitadas_total += quitadas
+    if cambiados:
+        conn.commit()
+        print(f"Itinerarios con filas repetidas juntadas: {cambiados} "
+              f"({quitadas_total} filas de más)")
     return cambiados
 
 

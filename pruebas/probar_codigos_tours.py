@@ -1102,7 +1102,123 @@ def una_sola_tabla_de_equivalencias(c):
                 f"«{cod}» significa lo mismo en los dos caminos")
 
 
+def una_fila_editada_a_mano_no_se_agrega_otra_vez(c):
+    """LO ENCONTRO EL LODGE en la habitacion 20: «en el itinerario se duplicaron muchas
+    cosas».
+
+    LA MISMA REGLA ESTABA ESCRITA DOS VECES diciendo cosas distintas, que es el error de
+    siempre en este modulo. `_normalizar_actividad` corta el texto que recepcion agrega
+    --«Claro del Bosque — con Andrey» -> «claro del bosque»-- y `reconciliar_itinerario`
+    la usaba. `_identidad`, que es la que decide si una fila YA ESTA, comparaba el texto
+    CRUDO.
+
+    Asi que cada vez que recepcion le agregaba el nombre del guia a una fila, la
+    siguiente sincronizacion reconstruia esa fila con el nombre pelado, no la reconocia y
+    la agregaba. UNA VEZ POR CADA FILA EDITADA: por eso se duplican «muchas cosas» y no
+    una sola. Y no da ningun error -- aparece en el documento que recibe el huesped."""
+    import itinerario as itin
+
+    guardadas = [
+        {"dia": "December 08", "actividad": "Claro del Bosque — con Andrey",
+         "horario": "2:00 p.m."},
+        {"dia": "December 09", "actividad": "Snorkeling at Caño Island (privado)",
+         "horario": "7:15 a.m."},
+    ]
+    # Lo que el sistema reconstruye de la reserva: los mismos tours, con el nombre pelado.
+    actuales = [
+        {"dia": "December 08", "actividad": "Claro del Bosque", "horario": "2:00 p.m."},
+        {"dia": "December 09", "actividad": "Snorkeling at Caño Island",
+         "horario": "7:15 a.m."},
+    ]
+    c.igual(itin.detectar_faltantes(guardadas, actuales), [],
+            "una fila editada a mano NO se vuelve a agregar")
+
+    # Y LO QUE SI ES NUEVO SE SIGUE AGREGANDO, que es para lo que existe esto.
+    con_uno_nuevo = actuales + [
+        {"dia": "December 10", "actividad": "Mangrove Tour", "horario": "8:00 a.m."}]
+    faltan = itin.detectar_faltantes(guardadas, con_uno_nuevo)
+    c.igual([f["actividad"] for f in faltan], ["Mangrove Tour"],
+            "pero un tour nuevo de verdad si entra")
+
+    # LA MISMA ACTIVIDAD OTRO DIA TAMBIEN ES NUEVA: el dia sigue contando.
+    otro_dia = [{"dia": "December 11", "actividad": "Claro del Bosque"}]
+    c.igual(len(itin.detectar_faltantes(guardadas, otro_dia)), 1,
+            "el mismo tour otro dia si es una fila nueva")
+
+    # LAS DOS FORMAS DE COMPARAR TIENEN QUE SER LA MISMA. Si vuelven a separarse, el
+    # duplicado vuelve y no avisa: aparece en el documento del huesped.
+    for texto, pelado in (("Claro del Bosque — con Andrey", "claro del bosque"),
+                          ("Snorkeling at Caño Island (privado)",
+                           "snorkeling at caño island"),
+                          ("Mangrove Tour - 2 pax", "mangrove tour")):
+        c.igual(itin._normalizar_actividad(texto), pelado,
+                f"«{texto[:28]}» se normaliza igual")
+        c.igual(itin._identidad({"dia": "X", "actividad": texto}), f"x|{pelado}",
+                "y la identidad usa esa MISMA normalizacion, no el texto crudo")
+
+
+def lo_que_ya_se_duplico_se_junta_sin_perder_lo_escrito(c):
+    """ARREGLAR LA COMPARACION NO ALCANZA. El itinerario se guarda una vez y despues se
+    lee de la base --el PDF, la pagina del QR y la pantalla salen todos de ahi-- asi que
+    los que ya estan duplicados lo seguirian estando. Y rehacerlos a mano borra lo que
+    recepcion escribio, que es justo lo que no se puede perder."""
+    import itinerario as itin
+
+    filas = [
+        {"dia": "December 08", "actividad": "Claro del Bosque — con Andrey",
+         "horario": "", "detalles": "llevar zapatos cerrados"},
+        {"dia": "December 08", "actividad": "Claro del Bosque",
+         "horario": "2:00 p.m.", "detalles": ""},
+        {"dia": "December 09", "actividad": "Departure Day", "horario": "7:00 a.m."},
+    ]
+    limpias, quitadas = itin.quitar_duplicadas(filas)
+    c.igual(quitadas, 1, "se junta una fila de mas")
+    c.igual(len(limpias), 2, "y quedan las dos actividades de verdad")
+
+    junta = limpias[0]
+    # SE CONSERVA LA MAS COMPLETA: el nombre del guia es lo que alguien se tomo el
+    # trabajo de escribir, y es lo unico que no se puede reconstruir.
+    c.igual(junta["actividad"], "Claro del Bosque — con Andrey",
+            "se conserva el texto editado a mano")
+    # Y LO QUE A ESA LE FALTABA SE RELLENA con lo de la otra, en vez de perderse.
+    c.igual(junta["horario"], "2:00 p.m.", "y se rellena la hora que traia la otra")
+    c.igual(junta["detalles"], "llevar zapatos cerrados", "sin perder los detalles")
+
+    # DOS HORAS DISTINTAS EL MISMO DIA SON DOS COSAS, no una repetida: un bote a las 6:25
+    # y otro a las 14:00 el mismo dia es lo normal aqui. Juntarlas le borraria un viaje
+    # al huesped, que es peor que dejarle una linea repetida.
+    botes = [
+        {"dia": "December 08", "actividad": "Boat Transfer", "horario": "6:25 a.m."},
+        {"dia": "December 08", "actividad": "Boat Transfer", "horario": "2:00 p.m."},
+    ]
+    sin_tocar, quitadas2 = itin.quitar_duplicadas(botes)
+    c.igual(quitadas2, 0, "dos horas distintas NO se juntan")
+    c.igual(len(sin_tocar), 2, "los dos viajes se quedan")
+
+    # CORRERLO DOS VECES NO CAMBIA NADA: la migracion corre en CADA arranque, y Railway
+    # reinicia en cada despliegue.
+    otra_vez, quitadas3 = itin.quitar_duplicadas(limpias)
+    c.igual(quitadas3, 0, "pasarlo de nuevo no quita nada mas")
+    c.igual(otra_vez, limpias, "y deja el itinerario igual")
+
+    # Y LA MIGRACION LO APLICA a lo que ya esta guardado, que es donde esta el problema.
+    import init_db
+    c.cierto(hasattr(init_db, "_quitar_las_filas_repetidas_del_itinerario"),
+             "la limpieza corre al arrancar, sobre los itinerarios ya guardados")
+    # ENGANCHADA DE VERDAD Y HASTA EL ARRANQUE, los dos eslabones: una limpieza escrita
+    # pero no llamada no limpia nada, y llamada desde una funcion que nadie corre,
+    # tampoco. No daria ningun error -- los itinerarios seguirian duplicados.
+    import inspect
+    c.cierto("_quitar_las_filas_repetidas_del_itinerario"
+             in inspect.getsource(init_db._migrar),
+             "la limpieza se llama desde _migrar")
+    c.cierto("_migrar(" in inspect.getsource(init_db.init_db),
+             "y _migrar corre al arrancar")
+
+
 PRUEBAS = [
+    una_fila_editada_a_mano_no_se_agrega_otra_vez,
+    lo_que_ya_se_duplico_se_junta_sin_perder_lo_escrito,
     se_leen_las_cuatro_modalidades,
     los_codigos_se_reconocen_en_el_COMENTARIO,
     la_modalidad_se_lee_pegada_al_codigo,

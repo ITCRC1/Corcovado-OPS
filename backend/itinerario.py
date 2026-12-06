@@ -686,10 +686,83 @@ def _ordenar(filas):
 
 
 def _identidad(fila):
-    """Identifica una fila para comparar sin depender de mayúsculas o saltos de línea."""
+    """Identifica una fila para comparar. Ignora lo que recepción le agregó al nombre.
+
+    AQUÍ ESTABA EL DUPLICADO, y es el error de siempre en este módulo: la misma regla
+    escrita dos veces diciendo cosas distintas. Ya existía `_normalizar_actividad` —que
+    corta el texto agregado a mano: «Claro del Bosque — con Andrey» → «claro del
+    bosque»— y `reconciliar_itinerario` la usaba. Esta función comparaba el TEXTO CRUDO.
+
+    La consecuencia, que es exactamente lo que pasa a diario: recepción le agrega el
+    nombre del guía a una fila; en la siguiente sincronización el sistema reconstruye esa
+    fila con el nombre pelado, `detectar_faltantes` no la reconoce como la misma y la
+    agrega. El huésped recibe el itinerario con el tour dos veces. Y pasa UNA VEZ POR
+    CADA FILA QUE ALGUIEN HAYA EDITADO — por eso en una reserva se duplican «muchas
+    cosas» y no una sola.
+
+    LA HORA NO ENTRA en la identidad, a propósito: una fila editada a mano puede llevar
+    la hora escrita y la reconstruida no, y entonces volverían a ser dos.
+    """
     dia = (fila.get("dia") or "").strip().lower()
-    act = " ".join((fila.get("actividad") or "").split()).lower()
-    return f"{dia}|{act}"
+    return f"{dia}|{_normalizar_actividad(fila.get('actividad'))}"
+
+
+def quitar_duplicadas(filas):
+    """Junta las filas que son la misma actividad el mismo día. Devuelve (filas, cuántas).
+
+    LIMPIA LO QUE YA SE DUPLICÓ. Arreglar `_identidad` evita duplicados nuevos, pero el
+    itinerario se guarda una vez y después se lee de la base —el PDF, la página del QR y
+    la pantalla salen todos de ahí—, así que los que ya están duplicados lo seguirían
+    estando hasta que alguien los rehiciera a mano. Y rehacerlos a mano borra lo que
+    recepción escribió.
+
+    SE CONSERVA LA FILA MÁS COMPLETA, que es la editada: entre «Claro del Bosque» y
+    «Claro del Bosque — con Andrey», el nombre del guía es justamente lo que alguien se
+    tomó el trabajo de escribir. Y lo que a esa fila le falte —la hora, los detalles— se
+    rellena con lo que traiga la otra, en vez de perderse.
+
+    NO SE JUNTAN LAS QUE PUEDEN SER DOS COSAS DE VERDAD. Si las dos traen hora y son
+    horas distintas, son dos actividades: un bote a las 6:25 y otro a las 14:00 el mismo
+    día es lo normal aquí. Juntarlas le borraría un viaje al huésped, que es peor que
+    dejarle una línea repetida.
+    """
+    grupos, orden = {}, []
+    for f in filas or []:
+        clave = _identidad(f)
+        if clave not in grupos:
+            grupos[clave] = []
+            orden.append(clave)
+        grupos[clave].append(f)
+
+    salida, quitadas = [], 0
+    for clave in orden:
+        grupo = grupos[clave]
+        if len(grupo) == 1:
+            salida.append(grupo[0])
+            continue
+        # Las que traen hora, y si son horas DISTINTAS no se juntan.
+        horas = {_texto_plano(f.get("horario")) for f in grupo
+                 if _texto_plano(f.get("horario"))}
+        if len(horas) > 1:
+            salida.extend(grupo)
+            continue
+        # La más completa manda, y lo que le falte se rellena con lo de las demás.
+        mejor = max(grupo, key=lambda f: len(_texto_plano(f.get("actividad"))))
+        junta = dict(mejor)
+        for f in grupo:
+            for campo in ("horario", "duracion", "detalles"):
+                if not _texto_plano(junta.get(campo)) and _texto_plano(f.get(campo)):
+                    junta[campo] = f[campo]
+            # Si alguna pedía revisión, la junta también: se avisa de más y no de menos.
+            if f.get("revisar"):
+                junta["revisar"] = True
+        salida.append(junta)
+        quitadas += len(grupo) - 1
+    return salida, quitadas
+
+
+def _texto_plano(valor):
+    return " ".join(str(valor or "").split())
 
 
 def detectar_faltantes(filas_guardadas, filas_actuales):
