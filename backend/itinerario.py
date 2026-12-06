@@ -640,7 +640,13 @@ def datos_de_reserva(conn, conf_no):
     cambios = []
     for anterior, siguiente in zip(cadena, cadena[1:]):
         cambios.append({
-            "fecha": filas[siguiente]["arr_date"],
+            # EN ISO, como todo lo demás de este diccionario. `arr_date` es «06-12-26» y
+            # el resto de las fechas del itinerario —tours, spa, botes— son «2026-12-06».
+            # Sin convertirla, `_fecha_larga` no la entiende y la devuelve tal cual; el
+            # día impreso queda «06-12-26», `_clave_orden` no le saca mes ni día, y la
+            # fila cae en el montón de «sin fecha reconocible» que se imprime AL FINAL.
+            # El huésped leía su cambio de cuarto después del día de salida.
+            "fecha": a_iso(filas[siguiente]["arr_date"]),
             "de": filas[anterior]["room_no"],
             "a": filas[siguiente]["room_no"],
             "ficha": ficha_cambio,

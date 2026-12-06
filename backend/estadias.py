@@ -911,6 +911,12 @@ def avisar(conn):
 
     El aviso apunta a la reserva que termina (`referencia_texto`): de ahí saca su
     ventana de fechas el dashboard. Ver alertas.py.
+
+    ES EL ÚNICO SITIO POR EL QUE PASAN LOS CINCO CAMINOS —confirmar, ligar, deshacer,
+    mover y cada carga de Opera—, así que lo que tenga que correr DESPUÉS de tocar una
+    estadía se llama desde aquí y no se copia en cada endpoint. Una regla escrita cinco
+    veces acaba diciendo cinco cosas: ya pasó con el guardia de las canceladas, que
+    estaba en un camino de escritura y no en el otro.
     """
     abiertas = {}
     for s in pendientes(conn):
@@ -940,6 +946,9 @@ def avisar(conn):
         puestos += 1
 
     _cerrar_avisos_de_viaje(conn)
+    # Lo que Opera escribe por reserva y pertenece a la ESTADÍA. Ver unificar_tours.
+    unificar_tours(conn)
+    unificar_traslados_extra(conn)
     return puestos
 
 
@@ -982,6 +991,189 @@ def _cerrar_avisos_de_viaje(conn):
                 (conf, f"%punto de {lado} de%"))
             cerrados += cur.rowcount or 0
     return cerrados
+
+
+# Lo que una persona puso a mano en una fila de tour y el reporte de Opera no sabe. Al
+# unir dos filas repetidas, sobrevive la que más lleve: borrar la que tiene el guía
+# asignado obliga a asignarlo otra vez, y nadie se entera de que hay que hacerlo.
+_TRABAJO_A_MANO = ("guia_nombre", "bote_nombre", "capitan_nombre", "ayudante_nombre",
+                   "conf_entrada_sinac")
+
+
+def _peso_de_recepcion(t):
+    return (sum(1 for col in _TRABAJO_A_MANO if t.get(col))
+            + (1 if t.get("pax_editado_a_mano") else 0)
+            + (1 if (t.get("grupo_operativo") or "A") != "A" else 0))
+
+
+def unificar_tours(conn):
+    """UN TOUR POR ESTADÍA Y POR DÍA, no uno por reserva.
+
+    LO REPORTÓ EL LODGE: después de un cambio de habitación el mismo huésped salía dos
+    veces en la agenda —«Tillman/John · 22» y «Tillman/John · 03», el mismo PNC, el
+    mismo día, 2 pax cada uno—. No es la pantalla pintando de más: son DOS FILAS en
+    `tour_asignado`, una por reserva, y todo lo que suma las cuenta. Cuatro asientos en
+    el bote, cuatro tiquetes del SINAC y dos guías para dos personas que son las mismas.
+
+    DE DÓNDE SALEN. Al abrir la reserva nueva en Opera se copia el paquete, así que el
+    reporte trae el tour en las dos mitades y `loader._guardar_tours`, que escribe por
+    reserva, crea una fila por cada una. Del lado de Opera no hay nada que corregir: las
+    dos reservas existen de verdad. La unión tiene que pasar de este lado.
+
+    SE ARREGLA EN LOS DATOS Y NO EN LA AGENDA, a propósito. El mismo tour lo leen la
+    agenda, transporte, los tiquetes del SINAC, el itinerario del huésped y el PDF que
+    se le manda. Si cada pantalla tuviera que acordarse de agrupar por estadía, la que
+    se olvidara contaría doble en silencio —y son seis sitios, y el que viene mañana—.
+    Unido aquí, todas leen una sola fila sin saber que esta regla existe.
+
+    QUÉ CUENTA COMO EL MISMO TOUR: misma fecha, mismo código, misma modalidad y mismo
+    grupo operativo. La modalidad va en la llave porque un PNC privado y uno compartido
+    el mismo día son DOS salidas, con su propio guía y su propio bote; el grupo va
+    porque un tour partido en A y B también son dos, y unirlos dejaría a la mitad de la
+    gente sin cupo.
+
+    NO TOCA DOS FILAS DE LA MISMA RESERVA. Eso no lo trajo la mudanza y se arregla donde
+    se cree; borrarlo desde aquí escondería el problema de verdad.
+
+    Sobrevive la fila con más trabajo de recepción encima y, en empate, la de la reserva
+    ancla. Lo que la que se va tenía y la que queda no, se copia antes de borrarla: una
+    asignación hecha sobre la mitad equivocada no se pierde por unir las dos.
+    """
+    partidas = cadenas(conn)
+    if not partidas:
+        return 0
+
+    borrados = 0
+    for cadena in partidas:
+        marcas = ",".join("?" * len(cadena))
+        try:
+            filas = [dict(t) for t in conn.execute(
+                f"""SELECT ta.* FROM tour_asignado ta
+                    JOIN reserva r ON r.conf_no = ta.conf_no
+                                  AND r.res_status != 'CANCELADA'
+                    WHERE ta.conf_no IN ({marcas})""", cadena).fetchall()]
+        except Exception:
+            return borrados          # una base sin la tabla no rompe la carga
+
+        grupos = {}
+        for t in filas:
+            grupos.setdefault((t["fecha"], t["tour_codigo"],
+                               int(t["es_privado"] or 0),
+                               t["grupo_operativo"] or "A"), []).append(t)
+
+        for iguales in grupos.values():
+            if len(iguales) < 2 or len({str(t["conf_no"]) for t in iguales}) < 2:
+                continue
+            queda = max(iguales, key=lambda t: (
+                _peso_de_recepcion(t),
+                (t.get("origen") or "") == "MANUAL",
+                str(t["conf_no"]) == cadena[0],
+                -t["id"]))
+
+            for sobra in iguales:
+                if sobra["id"] == queda["id"]:
+                    continue
+                campos, valores = [], []
+                for col in _TRABAJO_A_MANO:
+                    if not queda.get(col) and sobra.get(col):
+                        campos.append(f"{col} = ?")
+                        valores.append(sobra[col])
+                        queda[col] = sobra[col]
+                # El pax corregido viaja con su marca: sin ella, la siguiente carga lo
+                # devuelve a «la habitación entera» y la corrección se pierde callada.
+                if not queda.get("pax_editado_a_mano") and sobra.get("pax_editado_a_mano"):
+                    campos += ["pax = ?", "pax_editado_a_mano = 1"]
+                    valores.append(sobra["pax"])
+                    queda["pax"] = sobra["pax"]
+                    queda["pax_editado_a_mano"] = 1
+                if campos:
+                    conn.execute(
+                        f"UPDATE tour_asignado SET {', '.join(campos)} WHERE id = ?",
+                        (*valores, queda["id"]))
+                # Un tour partido en grupos apunta al original. Si el original es el que
+                # se va, el grupo B queda colgando de una fila que ya no existe.
+                conn.execute("UPDATE tour_asignado SET dividido_de_id = ? "
+                             "WHERE dividido_de_id = ?", (queda["id"], sobra["id"]))
+                conn.execute("DELETE FROM tour_asignado WHERE id = ?", (sobra["id"],))
+                borrados += 1
+    return borrados
+
+
+def _tiene_tripulacion(conn, t):
+    """Si alguien ya eligió quién lleva la corrida de este bote extra.
+
+    Vive en `traslado`, y la llave de ahí lleva el NÚMERO DE CUARTO. Por eso hay que
+    mirarlo antes de borrar: la fila que se va puede ser justo la que tiene el capitán.
+    """
+    try:
+        return 1 if conn.execute(
+            """SELECT 1 FROM traslado
+               WHERE fecha = ? AND tipo = 'extra' AND punto = ?
+                 AND IFNULL(hora, '') = ?
+                 AND (capitan_nombre IS NOT NULL OR ayudante_nombre IS NOT NULL
+                      OR bote_nombre IS NOT NULL OR guia_nombre IS NOT NULL)""",
+            (t["fecha"], str(t["room_no"] or t["conf_no"]),
+             t["hora"] or "")).fetchone() else 0
+    except Exception:
+        return 0
+
+
+def unificar_traslados_extra(conn):
+    """UN BOTE EXTRA POR ESTADÍA Y POR HORA, no uno por reserva.
+
+    La misma forma que los tours y por la misma causa: el BT viaja en el paquete que se
+    copia al abrir la reserva nueva en Opera, y `loader._guardar_traslados_extra`
+    escribe por reserva desde los dos caminos de carga. Dos filas para un solo viaje.
+
+    AQUÍ DUELE DISTINTO. Transporte arma una CORRIDA por cuarto, así que el duplicado no
+    se ve como una línea repetida: salen DOS CORRIDAS —la 03 y la 22— a la misma hora
+    del mismo día, cada una con su gente. Dos botes apartados y dos capitanes buscados
+    para un viaje que es uno. El itinerario del huésped ya se defendía solo —junta los
+    BT del día por hora— y por eso esto no se veía por el lado del papel.
+
+    SOBREVIVE LA QUE YA TENGA TRIPULACIÓN. Quién lleva la corrida se guarda en
+    `traslado` con el número de cuarto en la llave: borrar la fila de la 22 perdería el
+    capitán que alguien ya eligió para «la 22 a las 14:00», sin ningún aviso, y el día
+    del viaje no habría bote. Si ninguna la tiene, queda la del ancla.
+    """
+    partidas = cadenas(conn)
+    if not partidas:
+        return 0
+
+    borrados = 0
+    for cadena in partidas:
+        marcas = ",".join("?" * len(cadena))
+        try:
+            filas = [dict(t) for t in conn.execute(
+                f"""SELECT e.*, r.room_no FROM traslado_extra e
+                    JOIN reserva r ON r.conf_no = e.conf_no
+                                  AND r.res_status != 'CANCELADA'
+                    WHERE e.conf_no IN ({marcas})""", cadena).fetchall()]
+        except Exception:
+            return borrados          # una base sin la tabla no rompe la carga
+
+        grupos = {}
+        for t in filas:
+            grupos.setdefault((t["fecha"], t["hora"] or ""), []).append(t)
+
+        for iguales in grupos.values():
+            if len(iguales) < 2 or len({str(t["conf_no"]) for t in iguales}) < 2:
+                continue
+            queda = max(iguales, key=lambda t: (_tiene_tripulacion(conn, t),
+                                                str(t["conf_no"]) == cadena[0],
+                                                -t["id"]))
+            for sobra in iguales:
+                if sobra["id"] == queda["id"]:
+                    continue
+                # La nota es el trozo de la reserva que explica el viaje, y es lo que lee
+                # quien lo coordina. Si la que queda vino sin ella, se hereda.
+                if not queda.get("nota") and sobra.get("nota"):
+                    conn.execute("UPDATE traslado_extra SET nota = ? WHERE id = ?",
+                                 (sobra["nota"], queda["id"]))
+                    queda["nota"] = sobra["nota"]
+                conn.execute("DELETE FROM traslado_extra WHERE id = ?", (sobra["id"],))
+                borrados += 1
+    return borrados
 
 
 def descartar(conn, tramo_id, usuario=None):

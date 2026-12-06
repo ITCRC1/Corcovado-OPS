@@ -697,9 +697,34 @@ def el_itinerario_dice_que_cambia_de_cuarto(c):
             c.cierto("6" in suyas[0] and "8" in suyas[0],
                      "con los dos numeros de cuarto: «from room 6 to room 8»")
 
-        # LA SALIDA FALSA NO PUEDE SEGUIR AHI. Es la fila que el huesped creia.
-        dia = itin._fecha_larga(ddmmyy(HOY))
+        # EL DIA SE CALCULA APARTE, desde el ISO. Antes esta prueba pedia
+        # `_fecha_larga(ddmmyy(HOY))` —en DD-MM-YY— que es justo lo que la fila traia mal:
+        # los dos lados daban el mismo texto sin convertir y coincidian. Comparaba el
+        # error consigo mismo, y por eso la fila se imprimia al final sin que nadie lo
+        # viera hasta que el lodge lo leyo en un itinerario de verdad.
+        dia = itin._fecha_larga(HOY.isoformat())
+        c.igual(dia, f"{itin.MESES_EN[HOY.month - 1]} {HOY.day:02d}",
+                "y el dia se escribe como el documento lo imprime: «December 06»")
+
+        # LA MUDANZA VA EN SU DIA, entre lo demas. Si el dia no se entiende, la fila cae
+        # en el monton de «sin fecha reconocible» y se imprime despues del dia de salida.
         del_dia = [info for fecha, info in filas if fecha == dia]
+        c.cierto(any("room change" in (i["nombre"] or "").lower() for i in del_dia),
+                 "la fila del cambio esta en el dia del cambio, no al final")
+
+        # Y SOBREVIVE AL ORDENADOR DEL DOCUMENTO GUARDADO, que es el que decide donde se
+        # imprime. Ese mira el texto del dia, no el ISO.
+        armado = itin.construir_itinerario(datos)[0]
+        suya = [i for i, f in enumerate(armado)
+                if "room change" in (f.get("actividad") or "").lower()]
+        c.igual(len(suya), 1, "el documento guardado trae la fila una vez")
+        if suya:
+            c.cierto(not itin._sin_fecha(armado[suya[0]]),
+                     "con un dia que el ordenador entiende")
+            c.cierto(suya[0] < len(armado) - 1,
+                     "y no queda de ultima, despues del dia de salida")
+
+        # LA SALIDA FALSA NO PUEDE SEGUIR AHI. Es la fila que el huesped creia.
         c.cierto(not any("departure" in (i["nombre"] or "").lower() for i in del_dia),
                  "el dia del cambio ya no dice «departure»")
 
@@ -1043,6 +1068,265 @@ def el_cargador_no_pide_el_punto_de_una_mudanza_confirmada(c):
                 "una reserva que no empalma con nada no se salta ningun lado")
 
 
+# ---------------------------------------------------------------------------
+# Lo que cuelga de la reserva y la estadia parte en dos
+# ---------------------------------------------------------------------------
+
+def _catalogo_de_tours(conn, *codigos):
+    for cod in codigos:
+        conn.execute(
+            "INSERT OR REPLACE INTO tour_catalogo "
+            "(codigo, nombre, horario_inicio, max_pax_guia, requiere_bote) "
+            "VALUES (?,?,?,?,1)", (cod, cod, "08:00", 12))
+    conn.commit()
+
+
+def _tour(dia, codigo="PNC", **extra):
+    """Un tour como lo trae la fuente: en `operacion`, con el DIA del mes.
+
+    No en `agenda`: esa llave la reconstruye el importador desde `operacion` y la pisa.
+    Una prueba que escriba la llave de salida se cuela entera sin pasar por el lector.
+    """
+    return {"tour": codigo, "dia": dia.day, "mes": dia.month, **extra}
+
+
+def _con_tour(lote, dia, codigo="PNC", **extra):
+    """Le pone el MISMO tour a las dos mitades, que es lo que manda Opera de verdad: al
+    abrir la reserva nueva se copia el paquete y el reporte lo trae en las dos."""
+    for r in lote:
+        r["operacion"] = list(r.get("operacion") or []) + [_tour(dia, codigo, **extra)]
+    return lote
+
+
+def _tours(conn):
+    return [dict(t) for t in conn.execute(
+        "SELECT id, conf_no, fecha, tour_codigo, pax, guia_nombre, bote_nombre, "
+        "       pax_editado_a_mano, es_privado, grupo_operativo "
+        "FROM tour_asignado ORDER BY id")]
+
+
+def el_mismo_tour_no_sale_dos_veces_por_una_mudanza(c):
+    """LO QUE REPORTO EL LODGE. En la agenda salia «Tillman/John · 22» y
+    «Tillman/John · 03», el mismo tour, el mismo dia, 2 pax cada uno. Son dos filas en
+    `tour_asignado`, una por reserva, y todo lo que suma las cuenta: cuatro asientos en
+    el bote y cuatro tiquetes del SINAC para dos personas que son las mismas."""
+    import estadias as est
+    dia = HOY + datetime.timedelta(days=1)
+    with _base() as conn:
+        _catalogo_de_tours(conn, "PNC")
+        cargar(_con_tour(_mudanza(), dia))
+
+        c.igual(len(_tours(conn)), 2, "Opera lo manda en las dos mitades")
+        _confirmar(conn)
+
+        quedan = _tours(conn)
+        c.igual(len(quedan), 1, "unida la estadia, el tour es UNO")
+        if quedan:
+            c.igual(quedan[0]["conf_no"], A, "y vive en la reserva ancla")
+            c.igual(quedan[0]["pax"], 2, "con la gente contada una vez, no cuatro")
+
+        # Y NO VUELVE EN LA SIGUIENTE SINCRONIZACION. El reporte sigue trayendolo en las
+        # dos mitades: si la union solo corriera al confirmar, el duplicado reaparecia
+        # media hora despues y nadie lo relacionaria con la mudanza.
+        cargar(_con_tour(_mudanza(), dia))
+        c.igual(len(_tours(conn)), 1, "ni vuelve cuando Opera lo manda otra vez")
+
+        # Deshecho el cambio, cada reserva vuelve a ser suya y el tour de la otra mitad
+        # regresa con la carga: unir no puede perder el tour de nadie.
+        tramo = est.confirmados(conn)[0]["id"]
+        est.deshacer(conn, tramo, "pruebas")
+        conn.commit()
+        cargar(_con_tour(_mudanza(), dia))
+        c.igual(len(_tours(conn)), 2, "separadas otra vez, cada una tiene el suyo")
+
+
+def al_unir_el_tour_no_se_pierde_lo_que_asigno_recepcion(c):
+    """Recepcion asigna el guia sobre la mitad que tenga abierta, que puede ser la que
+    se va. Borrar esa fila a secas obliga a asignarlo otra vez, y nadie se entera de que
+    hay que hacerlo: el tour sale sin guia el dia del tour."""
+    dia = HOY + datetime.timedelta(days=1)
+    with _base() as conn:
+        _catalogo_de_tours(conn, "PNC")
+        cargar(_con_tour(_mudanza(), dia))
+
+        # EL TRABAJO ESTA REPARTIDO ENTRE LAS DOS MITADES, que es lo que pasa de verdad:
+        # el bote se eligio en Transporte cuando el huesped estaba en la 6 y el guia en
+        # la Agenda cuando ya figuraba en la 8. Sobreviva la que sobreviva, no se puede
+        # perder ninguno de los dos. Con el trabajo en una sola fila esta prueba pasaba
+        # sin ejercitar el traspaso: ganaba justo la que ya lo tenia todo.
+        conn.execute("INSERT OR IGNORE INTO guia (nombre) VALUES ('Andrey')")
+        conn.execute("INSERT OR IGNORE INTO bote (nombre) VALUES ('Tiburon')")
+        conn.execute("UPDATE tour_asignado SET bote_nombre = 'Tiburon' WHERE conf_no = ?",
+                     (A,))
+        conn.execute("UPDATE tour_asignado SET guia_nombre = 'Andrey', pax = 1, "
+                     "pax_editado_a_mano = 1 WHERE conf_no = ?", (B,))
+        conn.commit()
+        _confirmar(conn)
+
+        quedan = _tours(conn)
+        c.igual(len(quedan), 1, "queda un solo tour")
+        if quedan:
+            c.igual(quedan[0]["guia_nombre"], "Andrey", "con el guia que ya se asigno")
+            c.igual(quedan[0]["bote_nombre"], "Tiburon",
+                    "y con el bote, que se habia elegido sobre la OTRA mitad")
+            c.igual(quedan[0]["pax"], 1, "y con el pax corregido a mano")
+            c.igual(quedan[0]["pax_editado_a_mano"], 1,
+                    "marcado, para que la carga siguiente no lo devuelva a la habitacion")
+
+
+def dos_salidas_distintas_el_mismo_dia_siguen_siendo_dos(c):
+    """El limite de la regla. Un PNC privado y uno compartido el mismo dia son DOS
+    salidas, cada una con su guia y su bote; unirlas dejaria gente sin cupo. Lo mismo
+    con un tour partido en grupo A y grupo B."""
+    dia = HOY + datetime.timedelta(days=1)
+    otro = HOY + datetime.timedelta(days=2)
+    with _base() as conn:
+        _catalogo_de_tours(conn, "PNC", "SNK")
+        lote = _mudanza()
+        lote[0]["operacion"] = [_tour(dia, "PNC"), _tour(dia, "SNK")]
+        lote[1]["operacion"] = [_tour(dia, "PNC", privado=True), _tour(otro, "PNC")]
+        cargar(lote)
+        _confirmar(conn)
+
+        quedan = _tours(conn)
+        c.igual(len(quedan), 4,
+                "cuatro salidas distintas: no las une por ser de la misma estadia")
+
+        # Y el grupo operativo tampoco se une: partir un tour en A y B es lo que se hace
+        # cuando no cabe la gente en un guia.
+        otro_iso = otro.isoformat()
+        conn.execute("UPDATE tour_asignado SET grupo_operativo = 'B' WHERE conf_no = ? "
+                     "AND tour_codigo = 'PNC' AND fecha = ?", (B, otro_iso))
+        conn.execute("INSERT INTO tour_asignado (conf_no, fecha, tour_codigo, pax, "
+                     "grupo_operativo, origen) VALUES (?,?,?,?,'A','PDF')",
+                     (A, otro_iso, "PNC", 2))
+        conn.commit()
+        import estadias as est
+        est.unificar_tours(conn)
+        quedan = _tours(conn)
+        c.igual(len([t for t in quedan if t["fecha"] == otro_iso]), 2,
+                "el grupo A y el grupo B del mismo tour siguen siendo dos")
+
+        # DOS FILAS IGUALES DE LA MISMA RESERVA NO SE TOCAN. Eso no lo trajo la mudanza:
+        # es un problema de donde se escriben, y taparlo aqui lo deja vivo y sin sintoma.
+        # La decision queda fijada para que nadie la cambie sin querer al ampliar la regla.
+        conn.execute("INSERT INTO tour_asignado (conf_no, fecha, tour_codigo, pax, "
+                     "grupo_operativo, origen) VALUES (?,?,?,?,'A','PDF')",
+                     (A, otro_iso, "SNK", 2))
+        conn.execute("INSERT INTO tour_asignado (conf_no, fecha, tour_codigo, pax, "
+                     "grupo_operativo, origen) VALUES (?,?,?,?,'A','PDF')",
+                     (A, otro_iso, "SNK", 2))
+        conn.commit()
+        est.unificar_tours(conn)
+        c.igual(len([t for t in _tours(conn) if t["tour_codigo"] == "SNK"
+                     and t["fecha"] == otro_iso]), 2,
+                "las dos de la misma reserva se quedan: ese duplicado es de otra cosa")
+
+
+def _bt(conn, conf_no, dia, hora, nota=None):
+    conn.execute("INSERT INTO traslado_extra (conf_no, fecha, hora, nota, origen) "
+                 "VALUES (?,?,?,?,'Opera')", (conf_no, dia.isoformat(), hora, nota))
+
+
+def _corridas_extra(conn, dia):
+    import traslados as tr
+    return [g for g in tr.corridas(conn, dia.isoformat(), dia.isoformat())
+            if g.get("tipo") == "extra"]
+
+
+def el_bote_extra_no_se_parte_en_dos_corridas(c):
+    """La misma forma que los tours, pero duele distinto: Transporte arma una corrida
+    por CUARTO, asi que el duplicado no sale como una linea repetida sino como DOS
+    corridas —la 6 y la 8— a la misma hora del mismo dia. Dos botes apartados y dos
+    capitanes buscados para un viaje que es uno."""
+    dia = HOY + datetime.timedelta(days=1)
+    with _base(_mudanza()) as conn:
+        _bt(conn, A, dia, "14:00", "Clientes solicitan BT para tour con Pacheco")
+        _bt(conn, B, dia, "14:00", None)
+        conn.commit()
+
+        c.igual(len(_corridas_extra(conn, dia)), 2, "sin unir, Transporte ve dos botes")
+        _confirmar(conn)
+
+        corridas = _corridas_extra(conn, dia)
+        c.igual(len(corridas), 1, "unida la estadia, es UN bote a las 14:00")
+        if corridas:
+            c.igual(corridas[0]["pax"], 2, "con la gente contada una vez")
+        queda = [dict(t) for t in conn.execute("SELECT * FROM traslado_extra")]
+        c.igual(len(queda), 1, "y una sola fila")
+        if queda:
+            c.cierto("Pacheco" in (queda[0]["nota"] or ""),
+                     "con la nota que explica el viaje, aunque viniera en la otra mitad")
+
+        # DOS HORAS DISTINTAS SON DOS VIAJES. Es el limite de la regla.
+        #
+        # Va en la OTRA mitad a proposito: el de las 14:00 quedo en el ancla, y dos filas
+        # de la misma reserva no las toca la union. Poniendolo ahi la prueba no ejercitaba
+        # nada y pasaba aunque la hora desapareciera de la llave.
+        _bt(conn, B, dia, "18:00")
+        conn.commit()
+        import estadias as est
+        est.unificar_traslados_extra(conn)
+        c.igual(len([t for t in conn.execute("SELECT * FROM traslado_extra")]), 2,
+                "el de las 18:00 no se une con el de las 14:00")
+
+
+def al_unir_el_bote_no_se_pierde_el_capitan_ya_elegido(c):
+    """Quien lleva la corrida se guarda en `traslado`, y esa llave lleva el NUMERO DE
+    CUARTO. Borrando la fila de la habitacion nueva se perdia el capitan que alguien ya
+    eligio para «la 8 a las 14:00», sin ningun aviso: el dia del viaje no habria bote."""
+    dia = HOY + datetime.timedelta(days=1)
+    with _base(_mudanza()) as conn:
+        _bt(conn, A, dia, "14:00")
+        _bt(conn, B, dia, "14:00")
+        # El capitan se eligio sobre la corrida de la habitacion NUEVA; el ancla es la
+        # vieja, asi que sin mirar esto ganaria la 6 y el capitan quedaria colgando.
+        conn.execute("INSERT OR IGNORE INTO capitan (nombre) VALUES ('Chepe')")
+        conn.execute("INSERT INTO traslado (fecha, tipo, punto, hora, capitan_nombre) "
+                     "VALUES (?,'extra','08','14:00','Chepe')", (dia.isoformat(),))
+        conn.commit()
+        _confirmar(conn)
+
+        queda = [dict(t) for t in conn.execute("SELECT * FROM traslado_extra")]
+        c.igual(len(queda), 1, "queda un solo bote")
+        if queda:
+            c.igual(str(queda[0]["conf_no"]), B,
+                    "y es el de la corrida que ya tiene capitan, no el del ancla")
+        corridas = _corridas_extra(conn, dia)
+        if corridas:
+            c.igual(corridas[0].get("capitan_nombre") or corridas[0].get("capitan"),
+                    "Chepe", "el capitan sigue puesto en la corrida que queda")
+
+
+def la_union_se_hace_en_los_datos_y_no_en_cada_pantalla(c):
+    """Si cada pantalla tuviera que acordarse de agrupar por estadia, la que se olvidara
+    contaria doble en silencio. Son seis sitios que leen el mismo tour."""
+    import estadias as est
+    fuente = inspect.getsource(est.avisar)
+    c.cierto("unificar_tours(" in fuente,
+             "se unen desde avisar, que corre en los cinco caminos")
+    c.cierto("unificar_traslados_extra(" in fuente,
+             "y los botes extra por el mismo sitio, no en otro camino aparte")
+
+    with open(os.path.join(RAIZ, "backend", "loader.py"), encoding="utf-8") as f:
+        cargador = f.read()
+    c.cierto("estadias.avisar(conn)" in cargador,
+             "y la carga de Opera pasa por ahi: el duplicado lo trae el reporte")
+
+    # La agenda NO agrupa por estadia, y es correcto: si lo hiciera, seria la segunda
+    # regla diciendo lo mismo, y el dia que una de las dos cambie dirian cosas distintas.
+    servidor = _fuente()
+    # Se corta desde el `def`, no desde el decorador: el decorador EMPIEZA por «@app.»,
+    # asi que buscando el siguiente «def |@app.» desde ahi el corte cae en la primera
+    # linea y el cuerpo sale vacio. La comprobacion pasaria o fallaria por el corte.
+    i = servidor.find("def agenda(fecha")
+    sig = re.search(r"\n(?=def |@app\.)", servidor[i:]) if i > 0 else None
+    cuerpo = servidor[i:i + sig.start()] if sig else ""
+    c.cierto(len(cuerpo) > 500, "se encuentra el cuerpo de la agenda")
+    c.cierto('key = r["conf_no"]' in cuerpo,
+             "la agenda sigue agrupando por reserva: la union ya paso antes")
+
+
 def el_aviso_de_la_pregunta_tambien_se_cierra_al_confirmar(c):
     import estadias as est
     with _base(_mudanza(dia_del_cambio=2)) as conn:
@@ -1299,6 +1583,13 @@ PRUEBAS = [
     el_traslape_no_llena_dos_cuartos_en_la_ocupacion,
     # La hoja del dia
     la_habitacion_nueva_sale_en_casa_en_la_hoja_del_dia,
+    # Lo que cuelga de la reserva
+    el_mismo_tour_no_sale_dos_veces_por_una_mudanza,
+    al_unir_el_tour_no_se_pierde_lo_que_asigno_recepcion,
+    dos_salidas_distintas_el_mismo_dia_siguen_siendo_dos,
+    el_bote_extra_no_se_parte_en_dos_corridas,
+    al_unir_el_bote_no_se_pierde_el_capitan_ya_elegido,
+    la_union_se_hace_en_los_datos_y_no_en_cada_pantalla,
     # Los avisos que se cierran
     la_habitacion_deja_de_pedir_punto_de_embarque,
     el_cargador_no_pide_el_punto_de_una_mudanza_confirmada,
