@@ -555,7 +555,7 @@ def _revisar(conn, anterior, siguiente):
     # EL ORDEN IMPORTA Y NO SE ADIVINA. Al revés, el itinerario abriría con la salida.
     fa = _fecha(filas[anterior]["arr_date"])
     fb = _fecha(filas[siguiente]["arr_date"])
-    if False:
+    if fa and fb and fb < fa:
         raise CambioInvalido(
             "La habitación que continúa tiene que entrar después, no antes. "
             "Revisá cuál de las dos va primero.")
