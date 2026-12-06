@@ -8188,6 +8188,16 @@ def restaurantes_cambiar(payload: dict, user: dict = Depends(current_user)):
     # El comedor del staff es un destino válido como los otros dos: ver restaurantes.STAFF.
     if not (fecha and conf_no and restaurante in rest.RESTAURANTES):
         raise HTTPException(status_code=400, detail="Faltan datos o el restaurante no es válido")
+    # Y NO TODO DESTINO VALE PARA TODA COMIDA: Tortuga es solo de almuerzo. Se rechaza
+    # aquí y no solo escondiendo el botón, porque un botón escondido no impide una
+    # petición — y una cena en un sitio que no participa del equilibrio sacaría pax de la
+    # cuenta sin que nadie lo note, que es el error que el comedor del staff vino a
+    # arreglar. Ver restaurantes.DESTINOS_POR_COMIDA.
+    if not rest.destino_valido(restaurante, comida):
+        raise HTTPException(
+            status_code=400,
+            detail=(f"A {restaurante} solo se le asignan almuerzos. "
+                    "La cena se reparte entre Terra Kitchen y Bar el Bosque."))
 
     conn = get_connection()
     aplicadas, excepciones = rest.mover_grupo(

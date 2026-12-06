@@ -1152,9 +1152,111 @@ def el_boton_manda_lo_del_grupo(c):
              "el endpoint usa la regla del modulo y no escribe por su cuenta")
     # El aviso de capacidad miraba solo Terra Kitchen; moviendo grupos enteros, pasarse
     # de los 45 de Bar el Bosque deja de ser un caso raro.
+    # El bloque se corta en el SIGUIENTE endpoint y no a los 2.600 caracteres: con un
+    # corte fijo, agregarle tres lineas a la funcion empuja fuera de la ventana lo que se
+    # estaba comprobando, y la prueba falla por una razon que no tiene nada que ver.
     j = servidor.find("def restaurantes_cambiar")
-    bloque = servidor[j:j + 2600]
+    fin = servidor.find("\n@app.", j)
+    bloque = servidor[j:fin if fin > j else len(servidor)]
     c.cierto("cap_bosque" in bloque, "y el aviso de capacidad ya mira Bar el Bosque")
+
+
+def a_tortuga_solo_se_le_asignan_almuerzos(c):
+    """LO PIDIO EL LODGE: «un tercer restaurante llamado Tortuga, con la misma
+    funcionalidad que Terra y Bar el Bosque; la unica diferencia es que a este solo se le
+    asignaran almuerzos de forma manual».
+
+    NO ENTRA EN EL REPARTO AUTOMATICO, y esa es toda su regla. El equilibrio entre Terra
+    Kitchen y Bar el Bosque es de la CENA y se calcula sobre quien duerme en casa; meter
+    un tercer destino que nadie pidio desbalancearia los dos que si se reparten.
+
+    Y SOLO ALMUERZO, no por capricho: un destino de CENA que no participa del equilibrio
+    sacaria pax de la cuenta sin que nadie lo note -- que es exactamente el error que el
+    comedor del staff vino a arreglar."""
+    conn = comun.base_limpia()
+    cargar(_grupo(3))
+    miembros = _quien_es(conn)
+
+    # NADIE VA A TORTUGA SOLO. El reparto automatico no la usa nunca.
+    d = rest.distribuir(conn, HOY)
+    c.igual(d["almuerzo"]["tortuga"], [], "el reparto no manda a nadie a Tortuga")
+    c.igual(d["almuerzo"]["pax_tortuga"], 0, "ni un pax")
+    c.cierto("tortuga" not in d["cena"], "y en la cena Tortuga no existe")
+
+    # A MANO SI. Se mueve con el mismo camino que los otros dos.
+    rest.mover_grupo(conn, HOY, miembros[0], "ALMUERZO", rest.TORTUGA, solo_esta=True)
+    conn.commit()
+    d = rest.distribuir(conn, HOY)
+    c.igual([x["conf_no"] for x in d["almuerzo"]["tortuga"]], [miembros[0]],
+            "movido a mano, aparece en Tortuga")
+    # Y SALE DE LOS OTROS DOS: si se quedara, la cocina prepararia de mas.
+    en_otros = ([x["conf_no"] for x in d["almuerzo"]["terra_kitchen"]]
+                + [x["conf_no"] for x in d["almuerzo"]["bar_el_bosque"]])
+    c.cierto(miembros[0] not in en_otros, "y deja de estar en los otros dos")
+
+    # NO CUENTA EN EL TOTAL del almuerzo, igual que el comedor del staff: el total es lo
+    # que hay que preparar entre los dos restaurantes que el sistema reparte.
+    c.igual(d["almuerzo"]["total"],
+            d["almuerzo"]["pax_tk"] + d["almuerzo"]["pax_bosque"],
+            "el total del almuerzo no incluye a Tortuga")
+    c.cierto(d["almuerzo"]["pax_tortuga"] > 0, "aunque haya gente en Tortuga")
+
+    # LA CENA DE ESA MISMA RESERVA NO SE TOCA: el almuerzo y la cena van por separado.
+    en_cena = ([x["conf_no"] for x in d["cena"]["terra_kitchen"]]
+               + [x["conf_no"] for x in d["cena"]["bar_el_bosque"]])
+    c.cierto(miembros[0] in en_cena, "y sigue cenando en un restaurante principal")
+
+    # Y SE PUEDE TRAER DE VUELTA: mover a Tortuga no es una puerta de una sola direccion.
+    conn.execute("DELETE FROM restaurante_cambio WHERE conf_no = ? AND comida = ?",
+                 (miembros[0], "ALMUERZO"))
+    conn.commit()
+    d = rest.distribuir(conn, HOY)
+    c.igual(d["almuerzo"]["tortuga"], [], "devuelto al reparto, Tortuga queda vacia")
+    conn.close()
+
+    # LA CENA EN TORTUGA SE RECHAZA, y la regla vive en el modulo: la pantalla y el
+    # servidor tienen que decir lo mismo.
+    c.cierto(rest.destino_valido(rest.TORTUGA, "ALMUERZO"), "el almuerzo si")
+    c.cierto(not rest.destino_valido(rest.TORTUGA, "CENA"), "la cena no")
+    for otro in (rest.TERRA, rest.BOSQUE, rest.STAFF):
+        c.cierto(rest.destino_valido(otro, "CENA") and
+                 rest.destino_valido(otro, "ALMUERZO"),
+                 f"{otro} sigue valiendo para las dos comidas")
+
+    import main
+    import inspect
+    fuente = inspect.getsource(main.restaurantes_cambiar)
+    c.cierto("destino_valido" in fuente,
+             "el servidor lo rechaza, no solo la pantalla esconde el boton")
+    # SE RECHAZA DE VERDAD, no se avisa y se guarda igual.
+    c.cierto("HTTPException" in fuente.split("destino_valido")[1][:300],
+             "y lo rechaza con un error, en vez de aceptarlo callado")
+
+    with open(os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto('const TORTUGA = "Tortuga";' in pantalla,
+             "el nombre esta en UN solo sitio de la pantalla")
+    c.cierto("A Tortuga" in pantalla, "y existe el boton de mover")
+    # EL BOTON SOLO EN EL ALMUERZO: un boton que al tocarlo contesta que no se puede es
+    # un boton muerto, y en esta pantalla ya hubo uno.
+    i = pantalla.find('onclick="cambiarRestaurante(\'${d.fecha}\',\'${x.conf_no}\',\'${comida}\',\'${TORTUGA}\')"')
+    c.cierto(i > 0, "el boton manda a Tortuga")
+    c.cierto("!esCena" in pantalla[max(0, i - 400):i],
+             "y solo sale cuando NO es la cena")
+    c.cierto("function detalleTortuga(" in pantalla,
+             "y hay donde ver quienes estan y traerlos de vuelta")
+    # ENGANCHADA, no solo escrita: una funcion que nadie llama no abre ninguna pantalla,
+    # y la tarjeta se quedaria muda al tocarla sin dar ningun error.
+    c.cierto('if (cual === "tortuga") { detalleTortuga(); return; }' in pantalla,
+             "y la tarjeta de verdad la abre")
+    c.cierto("detalleRest('tortuga')" in pantalla, "la tarjeta existe y lleva ahi")
+    # Y SE PUEDE VOLVER AL REPARTO desde esa misma lista, sin saltar a otra pantalla.
+    det = pantalla[pantalla.find("function detalleTortuga("):]
+    det = det[:det.find("\nasync function")]
+    c.cierto("devolverAlReparto(" in det and "'tortuga'" in det,
+             "y al devolver a alguien se vuelve a la lista de Tortuga, no a otra")
 
 
 def la_alergia_sale_en_restaurantes_y_NO_en_amenidades(c):
@@ -1731,6 +1833,7 @@ PRUEBAS = [
     a_quien_ya_separaron_a_mano_no_se_le_pisa,
     a_quien_tiene_cena_privada_no_se_la_lleva_el_grupo,
     la_cena_privada_se_puede_mover_y_cuenta_donde_quede,
+    a_tortuga_solo_se_le_asignan_almuerzos,
     el_que_ya_se_fue_no_se_mueve,
     mover_dos_veces_no_duplica_filas,
     un_movimiento_manual_no_mueve_a_nadie_mas,

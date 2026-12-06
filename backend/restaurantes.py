@@ -68,7 +68,37 @@ NOMBRE_ANTERIOR_BOSQUE = "Vitrales"
 # así que se mueve, se deshace y se ve con lo que ya existe. Lo único que cambia es que
 # quien está aquí sale de los totales y del equilibrio.
 STAFF = "Comedor staff"
-RESTAURANTES = (TERRA, BOSQUE, STAFF)
+
+# TORTUGA: el tercer restaurante, y SOLO DE ALMUERZO. Lo pidió el lodge así: «la única
+# diferencia es que a este botón solo se le asignarán almuerzos de forma manual».
+#
+# NO ENTRA EN EL REPARTO AUTOMÁTICO, y esa es toda su regla. El equilibrio entre Terra
+# Kitchen y Bar el Bosque es de la CENA y se calcula sobre quién duerme en casa; meter
+# aquí un tercer destino que nadie pidió desbalancearía los dos que sí se reparten. A
+# Tortuga se va porque alguien lo decide, nunca porque el sistema lo decida.
+#
+# Y SOLO ALMUERZO, no por capricho: la cena es la comida que el sistema reparte y
+# equilibra, y un destino de cena que no participa del equilibrio sacaría pax de la
+# cuenta sin que nadie lo note — que es justamente el error que el comedor del staff
+# vino a arreglar. Si algún día se sirven cenas ahí, se agrega a PASOS de la cena con su
+# capacidad y su sitio en el equilibrio, no colándolo por la puerta de al lado.
+TORTUGA = "Tortuga"
+
+RESTAURANTES = (TERRA, BOSQUE, STAFF, TORTUGA)
+
+# A dónde se puede mandar a alguien en cada comida. Vive aquí y no en la pantalla porque
+# es una regla de cómo come el lodge, no de cómo se dibuja un botón — y porque la
+# pantalla y el servidor tienen que decir lo mismo: un botón que al tocarlo contesta que
+# no se puede es un botón muerto, y en este proyecto ya hubo uno.
+DESTINOS_POR_COMIDA = {
+    "CENA": (TERRA, BOSQUE, STAFF),
+    "ALMUERZO": (TERRA, BOSQUE, STAFF, TORTUGA),
+}
+
+
+def destino_valido(restaurante, comida):
+    """Si a ese restaurante se le puede mandar esa comida."""
+    return restaurante in DESTINOS_POR_COMIDA.get((comida or "CENA").upper(), ())
 
 CAP_CENA_TK = 30
 CAP_CENA_BOSQUE = 45
@@ -1098,11 +1128,16 @@ def distribuir(conn, fecha, cache=None):
     # Los de tour almuerzan en el hotel al regresar, así que cuentan como en casa.
     # El comedor del staff va por comida, igual que los otros dos: a alguien se le puede
     # mandar el almuerzo al comedor y dejarle la cena en el restaurante.
-    alm_tk, alm_bosque, alm_staff = [], [], []
+    alm_tk, alm_bosque, alm_staff, alm_tortuga = [], [], [], []
     for r in en_casa + entradas:
         m = manuales.get((r["conf_no"], "ALMUERZO"))
         if m and m["restaurante"] == STAFF:
             alm_staff.append(r)
+            continue
+        # TORTUGA SOLO POR DECISIÓN DE ALGUIEN. Va antes del reparto y sale de él: el
+        # sistema nunca manda a nadie aquí, así que quien está es porque lo movieron.
+        if m and m["restaurante"] == TORTUGA:
+            alm_tortuga.append(r)
             continue
         if r["tipo"] == "ENTRA":
             (alm_tk if (m and m["restaurante"] == TERRA) else alm_bosque).append(r)
@@ -1196,6 +1231,12 @@ def distribuir(conn, fecha, cache=None):
             "cap_tk": CAP_ALMUERZO_TK,
             "comedor_staff": salida(alm_staff, "almuerzo"),
             "pax_staff": _pax(_agrupar(alm_staff)),
+            # TORTUGA VA APARTE Y NO SUMA EN 'total', igual que el comedor del staff: el
+            # total es lo que hay que preparar entre los dos restaurantes que el sistema
+            # reparte, y meter aquí a quien come en otro sitio haría que la cocina
+            # preparara de más. Se devuelve para poder enseñarlo y traerlo de vuelta.
+            "tortuga": salida(alm_tortuga, "almuerzo"),
+            "pax_tortuga": _pax(_agrupar(alm_tortuga)),
             "fijada_a_mano": congelada["almuerzo"],
         },
         "notas": notas,

@@ -6146,6 +6146,12 @@ async function loadRestaurantes(fecha) {
           <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">
             ${(d.cena.comedor_staff || []).length} hab. en la cena${
               (d.almuerzo.pax_staff || 0) ? ` · ${d.almuerzo.pax_staff} en el almuerzo` : ""}</p></div>
+        <!-- TORTUGA: solo almuerzo, y solo a mano. Su tarjeta dice «almuerzo» en vez de
+             un número suelto, para que nadie la lea como un tercer destino de la cena. -->
+        <div class="stat" onclick="detalleRest('tortuga')"><p class="stat-label">Tortuga</p>
+          <p class="stat-value">${d.almuerzo.pax_tortuga || 0}</p>
+          <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">
+            ${(d.almuerzo.tortuga || []).length} hab. · solo almuerzo</p></div>
         <div class="stat" onclick="detalleRest('alergias')"
              style="${(d.restricciones || []).length ? 'border-color:var(--warn-text);' : ''}position:relative;">
           <p class="stat-label">Alergias</p>
@@ -6517,6 +6523,15 @@ function notasReserva(x) {
 // desaparecería de las tres listas. Tiene que decir lo mismo que restaurantes.STAFF.
 const COMEDOR_STAFF = "Comedor staff";
 
+// TORTUGA: el tercer restaurante, y SOLO DE ALMUERZO. Lo pidió el lodge: «la única
+// diferencia es que a este botón solo se le asignarán almuerzos de forma manual».
+//
+// Por eso el botón «A Tortuga» aparece en el almuerzo y no en la cena. El servidor lo
+// rechaza igual —ver restaurantes.DESTINOS_POR_COMIDA—, y las dos cosas hacen falta: sin
+// la regla del servidor, esconder el botón no impide la petición; sin esconder el botón,
+// se ofrecería algo que al tocarlo contesta que no, y eso enseña a desconfiar del resto.
+const TORTUGA = "Tortuga";
+
 // Quiénes NO comen hoy en los restaurantes principales.
 //
 // Lo pidió el lodge: «hay reservas que no comen en los restaurantes principales y se
@@ -6565,7 +6580,43 @@ function detalleComedorStaff() {
   </div>`;
 }
 
-async function devolverAlReparto(fecha, confNo, comida) {
+// Quiénes almuerzan hoy en Tortuga.
+//
+// UNA SOLA COMIDA, al contrario que el comedor del staff: a Tortuga solo se le asignan
+// almuerzos. Enseñar una sección de cena vacía sugeriría que algún día va a tener, y lo
+// que hay que entender de esta pantalla es que no.
+function detalleTortuga() {
+  const d = window._restData;
+  const panel = document.getElementById("rest-detalle");
+  const puedo = puedeEscribir("restaurantes");
+  const lista = d.almuerzo.tortuga || [];
+
+  panel.innerHTML = `<div class="detail-panel">
+    <p style="font-weight:600;margin:0 0 4px;">Tortuga · almuerzo del ${d.fecha}</p>
+    <p style="font-size:12px;color:var(--muted);margin:0 0 6px;">
+      Solo almuerzos, y solo a mano: el sistema nunca manda a nadie aquí. No cuentan
+      para el reparto ni para el equilibrio de Terra Kitchen y Bar el Bosque.</p>
+    ${!lista.length ? `<p class="empty" style="padding:14px 0;">
+      Hoy nadie almuerza en Tortuga.<small>Para mandar a alguien, usá el botón
+      «A Tortuga» en la lista del almuerzo.</small></p>` : `
+    <table>
+      <tr><th>Hab.</th><th>Huésped</th><th>Pax</th><th>Régimen</th>${puedo ? "<th></th>" : ""}</tr>
+      ${lista.map(x => `<tr>
+        <td><strong>${x.room_no || "—"}</strong>${etiquetaGrupo(x.conf_no)}</td>
+        <td>${escaparHTML(x.nombre || "")}</td>
+        <td>${x.pax}${marcaNinos(x.ninos)}</td>
+        <td style="font-size:11.5px;color:var(--muted);">${escaparHTML(x.regimen_texto || "—")}</td>
+        ${puedo ? `<td style="white-space:nowrap;">
+          <button class="btn" title="Lo devuelve al reparto automático de los dos restaurantes"
+            onclick="devolverAlReparto('${d.fecha}','${x.conf_no}','ALMUERZO','tortuga')"
+            >Devolver al reparto</button>
+        </td>` : ""}
+      </tr>`).join("")}
+    </table>`}
+  </div>`;
+}
+
+async function devolverAlReparto(fecha, confNo, comida, volverA) {
   const res = await fetchAuth(
     `${API}/api/restaurantes/cambiar?fecha=${fecha}&conf_no=${confNo}&comida=${comida}`,
     { method: "DELETE" });
@@ -6576,7 +6627,9 @@ async function devolverAlReparto(fecha, confNo, comida) {
   }
   avisar("Vuelve al reparto automático");
   await loadRestaurantes(fecha);
-  detalleRest("comedor_staff");
+  // Se vuelve a la lista de la que salió: devolviendo a alguien desde Tortuga, caer en
+  // la del comedor del staff sería mandar a quien está trabajando a otra pantalla.
+  detalleRest(volverA || "comedor_staff");
 }
 
 // Suelta la foto del día: vuelve a equilibrarse solo, conservando los cambios que puso
@@ -6863,6 +6916,7 @@ function detalleRest(cual) {
   if (cual === "regimen") { detalleRegimen(); return; }
   if (cual === "solo_desayuno") { detalleRegimen("SOLO_DESAYUNO"); return; }
   if (cual === "comedor_staff") { detalleComedorStaff(); return; }
+  if (cual === "tortuga") { detalleTortuga(); return; }
   if (cual === "alergias") { detalleAlergias(); return; }
   if (cual === "desayunos") { detalleDesayunos(); return; }
 
@@ -6953,6 +7007,11 @@ function detalleRest(cual) {
              que corresponda — y es ahí donde tiene que contar. -->
         ${puedeEscribir("restaurantes") ? `<td style="white-space:nowrap;">
           <button class="btn" onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','${destino}')">A ${destino.split(' ')[0]}</button>
+          <!-- «A Tortuga» SOLO EN EL ALMUERZO: a Tortuga solo se le asignan almuerzos.
+               El servidor lo rechaza igual, pero un botón que al tocarlo contesta que no
+               es un botón muerto, y en esta pantalla ya hubo uno. -->
+          ${!esCena ? `<button class="btn" title="Almuerza en Tortuga: sale del reparto y deja de contar para el equilibrio"
+             onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','${TORTUGA}')">A Tortuga</button>` : ""}
           <button class="btn" title="No come en los restaurantes principales: sale del reparto y deja de contar para el equilibrio"
              onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','${COMEDOR_STAFF}')">A staff</button></td>` : ""}
       </tr>`).join("")}
