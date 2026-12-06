@@ -417,6 +417,38 @@ def texto_salida(punto, vuelo=None, hora=None, logistica=None):
     }
 
 
+def texto_cambio_habitacion(de=None, a=None, ficha=None):
+    """El bloque de la mudanza dentro del lodge, para el itinerario del huésped.
+
+    POR QUÉ VA ESCRITO EN EL DOCUMENTO. El huésped tiene que saber que el día 3 duerme
+    en otro cuarto: es lo único de su estadía que cambia sin que él lo pida. Antes de
+    esto recibía DOS itinerarios, y el primero cerraba con «Departure Day — boat to
+    Sierpe» el día del cambio. Leía que se iba del lodge.
+
+    ES UNA FILA, NO UN AVISO APARTE: mismo formato que todo lo demás, porque va en la
+    misma tabla y el huésped la lee igual que lee un tour.
+
+    LO QUE EL LODGE ESCRIBA EN EL CATÁLOGO MANDA, campo por campo — es la misma regla
+    que `texto_tour`. Si hay una entrada «Room change» en Información extra, su texto
+    gana; si no, sale este, que dice lo que se sabe sin inventar ninguna hora ni ninguna
+    política de equipaje.
+    """
+    puesto = {k: _limpio(v) for k, v in (ficha or {}).items()
+              if k in ("nombre", "duracion", "horario", "detalles") and _limpio(v)}
+    entre = ""
+    if de and a:
+        entre = f"From room {de} to room {a}"
+    elif a:
+        entre = f"To room {a}"
+    return {
+        "nombre": puesto.get("nombre") or "Room change",
+        "duracion": puesto.get("duracion", ""),
+        "horario": puesto.get("horario") or entre,
+        "detalles": puesto.get("detalles", entre if puesto.get("horario") else ""),
+        "requiere_revision": False,
+    }
+
+
 # Horarios del lodge (segunda página del itinerario)
 HORARIOS_LODGE = [
     ("Breakfast", "5:45 a.m. – 9:00 a.m."),

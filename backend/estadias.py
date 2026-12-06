@@ -1,0 +1,651 @@
+"""Una estadía puede estar repartida en varias reservas. Aquí vive esa definición.
+
+EL CASO. El huésped está en la 6 dos noches y pasa a la 8 otras dos. En Opera eso es un
+check-out y un check-in: DOS reservas, con dos números distintos. Para la operación del
+lodge es UNA estadía con un cambio de habitación en medio.
+
+Pasa de dos maneras y las dos tienen que funcionar:
+
+  · PACTADO DE ANTES. La reserva ya viene partida en dos desde que se hizo. Hay días
+    para detectarlo y preguntarlo.
+  · POR UN DAÑO, EL MISMO DÍA. Se rompe algo en la 6 y hay que mover al huésped ya. No
+    hay tiempo de detectar nada: lo dice una persona, y el sistema tiene que poder
+    arreglar un itinerario que QUIZÁ YA SE MANDÓ. Por eso `ligar()` existe y no es un
+    complemento del detector: es la otra mitad.
+
+QUÉ COSTABA NO SABERLO. Medido sobre el código, el día del cambio:
+
+  · Transporte apartaba un cupo de bote para una salida que no ocurre y otro para una
+    entrada que tampoco. Eso es plata y es un asiento que alguien más necesitaba.
+  · El comedor le daba una SEGUNDA cena de bienvenida, y la rotación Terra Kitchen /
+    Bar el Bosque arrancaba de cero: el huésped podía cenar en Terra la noche 1 y la 3
+    de una misma estadía.
+  · El huésped recibía DOS itinerarios. El primero cerraba con «departure, boat to
+    Sierpe» el día del cambio. Es lo que lee el huésped, y es falso.
+  · Se le volvía a pedir el pasaporte que ya había dado.
+
+POR QUÉ UNA TABLA Y NO FUSIONAR LAS RESERVAS. Opera sigue mandando las dos, y la carga
+hace `INSERT OR REPLACE INTO reserva`: cualquier fusión se deshace sola en la siguiente
+sincronización, sin dar error y sin que nadie se entere. El camino que SÍ sobrevive ya
+está probado en esta casa —es el de `grupo_id`, que el cargador vuelve a escribir a
+propósito en cada ciclo y solo si recepción lo confirmó—. Esto se guarda igual: aparte,
+y pegado a la decisión de una persona.
+
+POR QUÉ SE PREGUNTA Y NO SE APLICA SOLO. El falso positivo aquí no es cosmético: dos
+familias distintas con el mismo apellido, una que sale de la 6 el día que la otra entra
+a la 8, quedarían unidas — y un huésped recibiría el itinerario del otro. Es la misma
+razón que ya está escrita en sugerencias.py, pero más cara.
+
+LO QUE ESTO **NO** CAMBIA: HOUSEKEEPING. La 6 hay que limpiarla y la 8 hay que
+prepararla. Eso sí son dos cosas de verdad, y el error sería que «es una sola estadía»
+quisiera decir «es uno solo de todo».
+"""
+import datetime
+import re
+import unicodedata
+
+import grupos
+
+PENDIENTE = "PENDIENTE"
+CONFIRMADO = "CONFIRMADO"
+DESCARTADO = "DESCARTADO"
+
+
+class CambioInvalido(Exception):
+    """Lo que se pidió ligar no puede ser una sola estadía."""
+
+
+# ---------------------------------------------------------------------------
+# Las dos preguntas, en SQL
+# ---------------------------------------------------------------------------
+#
+# Casi todo lo que estaba mal el día del cambio estaba mal por lo mismo: una consulta
+# que pregunta «¿quién llega hoy?» o «¿quién sale hoy?» mirando arr_date y dep_date. Con
+# estas dos condiciones esas consultas siguen diciendo lo mismo y además dejan de contar
+# la mudanza como un viaje.
+#
+# Se escriben UNA vez y se pegan a cada consulta, igual que `VIVA` en main.py. Repartir
+# la regla por nueve consultas es cómo se desalinean: la que falta no da error, cuenta
+# de más, y contar de más es la forma de fallar que nadie revisa.
+
+def llegada_real(alias="reserva"):
+    """SQL: cierto si esta reserva es una llegada de verdad y no la segunda mitad.
+
+    `alias` es como se llama la tabla reserva en esa consulta: unas la escriben
+    `FROM reserva` y otras `FROM reserva r`.
+    """
+    return _sin_contraparte(alias, "conf_no_siguiente", "conf_no_anterior")
+
+
+def salida_real(alias="reserva"):
+    """SQL: cierto si esta reserva es una salida de verdad y no una mudanza."""
+    return _sin_contraparte(alias, "conf_no_anterior", "conf_no_siguiente")
+
+
+def _sin_contraparte(alias, lado_propio, lado_otro):
+    """El empalme solo cuenta si la OTRA reserva sigue viva.
+
+    Hace falta de verdad: si Opera cancela la segunda mitad, el empalme se quedaría
+    tapando la salida de la primera y el huésped no aparecería yéndose nunca — ni en el
+    bote, ni en la hoja del día. Un cuarto que se desocupa y que el sistema cree ocupado
+    no da ningún error: simplemente no se vuelve a vender esa noche.
+    """
+    return (f"NOT EXISTS (SELECT 1 FROM estadia_tramo _t "
+            f"JOIN reserva _r ON _r.conf_no = _t.{lado_otro} "
+            f"WHERE _t.estado = '{CONFIRMADO}' "
+            f"AND _t.{lado_propio} = {alias}.conf_no "
+            f"AND _r.res_status != 'CANCELADA')")
+
+
+# ---------------------------------------------------------------------------
+# Las cadenas
+# ---------------------------------------------------------------------------
+
+def _enlaces(conn):
+    """({anterior: siguiente}, {siguiente: anterior}, {(a,b): fecha}), solo confirmados.
+
+    Las dos reservas tienen que seguir VIVAS. Es la misma razón que explica
+    `_sin_contraparte`: si Opera cancela una mitad, el empalme dejaría a la otra sin
+    salida o sin llegada, y un cuarto que se desocupa y el sistema cree ocupado no da
+    ningún error — simplemente no se vuelve a vender esa noche.
+    """
+    adelante, atras, fechas = {}, {}, {}
+    try:
+        filas = conn.execute(
+            """SELECT t.conf_no_anterior, t.conf_no_siguiente, t.fecha
+               FROM estadia_tramo t
+               JOIN reserva a ON a.conf_no = t.conf_no_anterior
+               JOIN reserva b ON b.conf_no = t.conf_no_siguiente
+               WHERE t.estado = ?
+                 AND a.res_status != 'CANCELADA'
+                 AND b.res_status != 'CANCELADA'
+               ORDER BY t.id""", (CONFIRMADO,)).fetchall()
+    except Exception:
+        # Una base sin la tabla todavía no puede dejar al lodge sin pantallas.
+        return {}, {}, {}
+    for f in filas:
+        a, b = str(f["conf_no_anterior"]), str(f["conf_no_siguiente"])
+        # Un solo siguiente y un solo anterior: `ligar` ya lo impide, pero una base
+        # tocada a mano no, y una cadena con bifurcación no tiene orden.
+        if a in adelante or b in atras:
+            continue
+        adelante[a], atras[b] = b, a
+        fechas[(a, b)] = f["fecha"]
+    return adelante, atras, fechas
+
+
+def cadenas(conn):
+    """Las estadías partidas, cada una como lista de conf_no EN ORDEN.
+
+    Las reservas sueltas no salen: una estadía de una reserva no es una cadena, igual
+    que un grupo de una habitación no es un grupo.
+    """
+    adelante, atras, _ = _enlaces(conn)
+    salida = []
+    for inicio in sorted(set(adelante) - set(atras)):
+        cadena, visto, actual = [inicio], {inicio}, inicio
+        while actual in adelante:
+            actual = adelante[actual]
+            if actual in visto:
+                break          # un ciclo no es una estadía; se corta y no se cuelga
+            visto.add(actual)
+            cadena.append(actual)
+        if len(cadena) > 1:
+            salida.append(cadena)
+    return salida
+
+
+def mapa(conn):
+    """{conf_no: ficha} con todo lo que una pantalla necesita saber de una vez.
+
+    De una vez porque el comedor reparte treinta días seguidos y la hoja del día
+    resuelve sesenta avisos: una consulta por reserva es una consulta por reserva.
+
+    Cada ficha trae:
+      · `cadena`  — los conf_no de la estadía entera, en orden.
+      · `ancla`   — el primero. Es donde vive el itinerario de toda la estadía.
+      · `anterior` / `siguiente` — con quién empalma, o None.
+      · `llegada_real` / `salida_real` — las dos preguntas.
+      · `fecha_cambio_entrante` / `fecha_cambio_saliente` — cuándo se muda.
+    """
+    adelante, atras, fechas = _enlaces(conn)
+    fichas = {}
+    for cadena in cadenas(conn):
+        for i, conf in enumerate(cadena):
+            anterior = cadena[i - 1] if i else None
+            siguiente = cadena[i + 1] if i + 1 < len(cadena) else None
+            fichas[conf] = {
+                "cadena": list(cadena),
+                "ancla": cadena[0],
+                "anterior": anterior,
+                "siguiente": siguiente,
+                "llegada_real": anterior is None,
+                "salida_real": siguiente is None,
+                "fecha_cambio_entrante": fechas.get((anterior, conf)) if anterior else None,
+                "fecha_cambio_saliente": fechas.get((conf, siguiente)) if siguiente else None,
+            }
+    return fichas
+
+
+def cadena_de(conn, conf_no):
+    """La estadía entera de esta reserva, en orden. Sola si no está partida."""
+    ficha = mapa(conn).get(str(conf_no))
+    return list(ficha["cadena"]) if ficha else [str(conf_no)]
+
+
+def ancla(conn, conf_no):
+    """Dónde vive el itinerario de esta estadía: la PRIMERA reserva de la cadena.
+
+    El itinerario se guarda por número de reserva. Si cada mitad guardara el suyo serían
+    dos documentos otra vez, y editar uno no se vería en el otro — que es exactamente lo
+    que se está arreglando. Así que todo lo que toca itinerarios pasa primero por aquí.
+    """
+    return cadena_de(conn, conf_no)[0]
+
+
+def ventana_efectiva(conn, conf_no):
+    """(desde, hasta) de ESTA reserva dentro de su estadía, en DD-MM-YY.
+
+    `hasta` se recorta a la llegada de la siguiente. Hace falta para el caso en que el
+    cambio se pacta con una noche de traslape —el huésped tiene las dos habitaciones
+    para mover el equipaje con calma—: sin recortar, esa noche el comedor contaría dos
+    veces a la misma gente y la ocupación diría que hay un cuarto más lleno.
+    """
+    ficha = mapa(conn).get(str(conf_no))
+    fila = conn.execute("SELECT arr_date, dep_date FROM reserva WHERE conf_no = ?",
+                        (str(conf_no),)).fetchone()
+    if not fila:
+        return None, None
+    desde, hasta = fila["arr_date"], fila["dep_date"]
+    if ficha and ficha["siguiente"]:
+        otra = conn.execute("SELECT arr_date FROM reserva WHERE conf_no = ?",
+                            (ficha["siguiente"],)).fetchone()
+        if otra and otra["arr_date"]:
+            hasta = _menor(hasta, otra["arr_date"])
+    return desde, hasta
+
+
+def _menor(a, b):
+    """La menor de dos fechas DD-MM-YY. Si una no se puede leer, manda la otra."""
+    fa, fb = _fecha(a), _fecha(b)
+    if not fa:
+        return b
+    if not fb:
+        return a
+    return a if fa <= fb else b
+
+
+# ---------------------------------------------------------------------------
+# Detección
+# ---------------------------------------------------------------------------
+
+# CÓMO RECONOCER EL TEXTO DEL CAMBIO: no se escribe aquí, se pregunta donde ya estaba.
+#
+# `pdf_parser.es_un_cambio_de_habitacion` ya existía y ya sabe leerlo — se escribió
+# cuando el lodge reportó que esas notas ensuciaban la lista de puntos de embarque
+# pendientes. Volver a escribir la regla aquí es cómo se desalinean: el día que alguien
+# ajuste una de las dos, el sistema reconocería el cambio en una pantalla y no en la
+# otra, sin dar ningún error.
+#
+# DÓNDE LO ESCRIBE EL LODGE, medido y citado en pdf_parser: en el MISMO campo del punto
+# de embarque, porque es donde se escribe lo que pasa ese día.
+#
+#     Entrada: In house se pasan de treehouse a agujas  rsvs 597482971 y 597484019
+#     Salida:  Se pasan el 24/11 a Agujas room rsv 597370448
+#
+# Y —esto es lo que lo vuelve fiable— CITA EL NÚMERO DE LA OTRA RESERVA. No hay que
+# adivinar por nombre: el par viene escrito.
+_NUMERO_RSV = re.compile(r"\d{6,}")
+
+
+def _fecha(ddmmyy):
+    try:
+        d, m, y = str(ddmmyy).split("-")
+        return datetime.date(2000 + int(y), int(m), int(d))
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _nombre_normalizado(texto):
+    """'Lopez Martinez, Ana María' -> 'LOPEZ MARTINEZ ANA MARIA'.
+
+    Sin tildes, sin comas y sin espacios de más, porque el mismo nombre llega escrito de
+    las dos formas según de dónde salga la reserva.
+    """
+    sin_tildes = "".join(c for c in unicodedata.normalize("NFKD", texto or "")
+                         if not unicodedata.combining(c))
+    return " ".join(sin_tildes.replace(",", " ").upper().split())
+
+
+def _hab(reserva):
+    return (reserva.get("room_no") or "").lstrip("0")
+
+
+def _reservas(conn):
+    return [dict(r) for r in conn.execute(
+        """SELECT conf_no, room_no, nombre_principal, arr_date, dep_date, adl, chl,
+                  notas_libres, notas_operacion,
+                  punto_entrada_sin_confirmar, punto_salida_sin_confirmar
+           FROM reserva WHERE res_status != 'CANCELADA'""").fetchall()]
+
+
+def _misma_persona(a, b):
+    """(sí/no, confianza, por qué). Lo que decide si vale la pena preguntar.
+
+    EL NOMBRE COMPLETO ES EL PISO, no el apellido. Dos familias Rodríguez, una que sale
+    de la 6 el día que la otra entra a la 8, es una coincidencia que de verdad pasa; por
+    apellido solo, la pantalla se llenaría de preguntas y dejaría de mirarse.
+    """
+    na, nb = _nombre_normalizado(a["nombre_principal"]), _nombre_normalizado(b["nombre_principal"])
+    if not na or not nb:
+        return False, None, ""
+    pax_a = (a["adl"] or 0) + (a["chl"] or 0)
+    pax_b = (b["adl"] or 0) + (b["chl"] or 0)
+    if na == nb:
+        if pax_a == pax_b:
+            return True, "ALTA", f"{a['nombre_principal']} · mismo nombre y {pax_a} pax en las dos"
+        return True, "MEDIA", (f"{a['nombre_principal']} · mismo nombre, pero "
+                               f"{pax_a} pax en una y {pax_b} en la otra")
+    # Apellido igual y primer nombre igual: cubre «LOPEZ MARTINEZ, ANA» contra
+    # «LOPEZ, ANA», que es la misma persona escrita de dos maneras.
+    ap_a, ap_b = grupos.apellido_de(a["nombre_principal"]), grupos.apellido_de(b["nombre_principal"])
+    pila_a = _nombre_normalizado((a["nombre_principal"] or "").split(",")[-1]).split()
+    pila_b = _nombre_normalizado((b["nombre_principal"] or "").split(",")[-1]).split()
+    comparten_apellido = bool(ap_a) and (ap_a in ap_b or ap_b in ap_a)
+    if comparten_apellido and pila_a and pila_b and pila_a[0] == pila_b[0]:
+        return True, "MEDIA", f"{a['nombre_principal']} / {b['nombre_principal']} · nombre parecido"
+    return False, None, ""
+
+
+def _por_la_nota(filas, por_conf):
+    """Los pares que el propio reporte deja escritos, citando la otra reserva.
+
+    Es la señal más fuerte que hay y no se parece a las demás: no se deduce de nada, lo
+    escribió una persona y además puso el número. Es el mismo nivel de confianza que
+    `sugerencias` le da a «viene con rsv 594008465».
+    """
+    import pdf_parser as _pp
+
+    salida = []
+    for r in filas:
+        # El lado por el que está escrito dice la DIRECCIÓN: lo que se anota en la
+        # salida apunta hacia dónde se va; lo que se anota en la entrada, de dónde viene.
+        for campo, soy_el_anterior in (("punto_salida_sin_confirmar", True),
+                                       ("punto_entrada_sin_confirmar", False)):
+            texto = r.get(campo)
+            if not _pp.es_un_cambio_de_habitacion(texto):
+                continue
+            citadas = [n for n in _NUMERO_RSV.findall(str(texto))
+                       if n != str(r["conf_no"]) and n in por_conf]
+            if not citadas:
+                continue
+            # Citar VARIAS es ambiguo: suele ser un grupo de cuartos mudándose junto, y
+            # de ahí no sale solo quién empalma con quién. Se propone igual —es mejor
+            # preguntar que perderlo— pero marcado, para que se lea con cuidado.
+            confianza = "ALTA" if len(citadas) == 1 else "MEDIA"
+            limpio = " ".join(str(texto).split())[:160]
+            for otra in citadas:
+                a, b = (r, por_conf[otra]) if soy_el_anterior else (por_conf[otra], r)
+                salida.append((a, b, "nota", limpio, confianza))
+    return salida
+
+
+def _por_nombre_y_fechas(filas):
+    """Los pares que nadie escribió: sale de una habitación el día que entra a otra."""
+    por_llegada = {}
+    for r in filas:
+        por_llegada.setdefault(r["arr_date"], []).append(r)
+
+    salida = []
+    for a in filas:
+        if not a["dep_date"]:
+            continue
+        for b in por_llegada.get(a["dep_date"], []):
+            # SALE DE UNA Y ENTRA A OTRA. Misma habitación no es una mudanza, y una
+            # reserva no empalma consigo misma.
+            if b["conf_no"] == a["conf_no"] or _hab(a) == _hab(b):
+                continue
+            es, confianza, detalle = _misma_persona(a, b)
+            if es:
+                salida.append((a, b, "nombre_y_fechas", detalle, confianza))
+    return salida
+
+
+def _propuestas(filas):
+    """Los pares sospechosos: (anterior, siguiente, fecha, motivo, detalle, confianza).
+
+    La fecha del cambio es la LLEGADA de la que continúa: es el día en que el huésped
+    duerme en el cuarto nuevo, y es la que hay que escribirle en el itinerario.
+    """
+    por_conf = {str(r["conf_no"]): r for r in filas}
+    vistos, salida = set(), []
+    # La nota va primero a propósito: si el mismo par sale por los dos caminos, se queda
+    # con el que lo dice escrito.
+    for a, b, motivo, detalle, confianza in (_por_la_nota(filas, por_conf)
+                                             + _por_nombre_y_fechas(filas)):
+        # LA DIRECCIÓN LA DECIDEN LAS FECHAS, no cómo esté redactada la nota. Al revés,
+        # el itinerario abriría con la salida y cerraría con la llegada.
+        fa, fb = _fecha(a["arr_date"]), _fecha(b["arr_date"])
+        if fa and fb and fb < fa:
+            a, b = b, a
+        par = (str(a["conf_no"]), str(b["conf_no"]))
+        if par in vistos or par[0] == par[1]:
+            continue
+        vistos.add(par)
+        salida.append((par[0], par[1], b["arr_date"], motivo, detalle, confianza))
+    return salida
+
+
+def detectar(conn):
+    """Anota las sospechas nuevas. Devuelve cuántas se agregaron.
+
+    No vuelve a preguntar lo ya contestado —ni lo confirmado ni lo descartado—: la clave
+    es el par de reservas, así que subir el reporte otra vez no repite la pregunta.
+    """
+    filas = _reservas(conn)
+    if len(filas) < 2:
+        return 0
+    conocidas = {(str(r["conf_no_anterior"]), str(r["conf_no_siguiente"]))
+                 for r in conn.execute(
+                     "SELECT conf_no_anterior, conf_no_siguiente FROM estadia_tramo")}
+    # Lo que ya empalma por otro lado no se vuelve a proponer: una reserva con
+    # continuación confirmada no puede tener dos.
+    adelante, atras, _ = _enlaces(conn)
+
+    nuevas = 0
+    for anterior, siguiente, fecha, motivo, detalle, confianza in _propuestas(filas):
+        if (anterior, siguiente) in conocidas:
+            continue
+        if anterior in adelante or siguiente in atras:
+            continue
+        conn.execute(
+            """INSERT INTO estadia_tramo
+               (conf_no_anterior, conf_no_siguiente, fecha, estado, motivo, detalle, confianza)
+               VALUES (?,?,?,?,?,?,?)""",
+            (anterior, siguiente, fecha, PENDIENTE, motivo, detalle, confianza))
+        conocidas.add((anterior, siguiente))
+        nuevas += 1
+    return nuevas
+
+
+# ---------------------------------------------------------------------------
+# Lo que ve la pantalla
+# ---------------------------------------------------------------------------
+
+TEXTO_MOTIVO = {
+    "nota": "La reserva dice que hay un cambio de habitación",
+    "nombre_y_fechas": "Sale de una habitación el día que entra a otra, con el mismo nombre",
+    "manual": "Lo marcó recepción",
+}
+
+
+def pendientes(conn):
+    """Las sospechas sin contestar, con los datos de las dos habitaciones."""
+    reservas = {str(r["conf_no"]): dict(r) for r in conn.execute(
+        """SELECT conf_no, room_no, nombre_principal, arr_date, dep_date, adl, chl
+           FROM reserva WHERE res_status != 'CANCELADA'""").fetchall()}
+
+    salida = []
+    for t in conn.execute(
+            "SELECT * FROM estadia_tramo WHERE estado = ? ORDER BY confianza, id",
+            (PENDIENTE,)):
+        a = reservas.get(str(t["conf_no_anterior"]))
+        b = reservas.get(str(t["conf_no_siguiente"]))
+        # Si alguna se canceló o desapareció, la sospecha ya no tiene sentido.
+        if not a or not b:
+            continue
+        salida.append({
+            "id": t["id"],
+            "fecha": t["fecha"],
+            "motivo": t["motivo"],
+            "motivo_texto": TEXTO_MOTIVO.get(t["motivo"], t["motivo"]),
+            "detalle": t["detalle"],
+            "confianza": t["confianza"],
+            "desde": _resumen_de(a),
+            "hacia": _resumen_de(b),
+        })
+    return salida
+
+
+def confirmados(conn):
+    """Los cambios ya confirmados, para poder verlos y deshacerlos."""
+    reservas = {str(r["conf_no"]): dict(r) for r in conn.execute(
+        """SELECT conf_no, room_no, nombre_principal, arr_date, dep_date, adl, chl
+           FROM reserva""").fetchall()}
+    salida = []
+    for t in conn.execute(
+            "SELECT * FROM estadia_tramo WHERE estado = ? ORDER BY fecha, id",
+            (CONFIRMADO,)):
+        a = reservas.get(str(t["conf_no_anterior"]))
+        b = reservas.get(str(t["conf_no_siguiente"]))
+        if not a or not b:
+            continue
+        salida.append({
+            "id": t["id"], "fecha": t["fecha"], "motivo": t["motivo"],
+            "motivo_texto": TEXTO_MOTIVO.get(t["motivo"], t["motivo"]),
+            "desde": _resumen_de(a), "hacia": _resumen_de(b),
+            "resuelto_por": t["resuelto_por"], "resuelto_en": t["resuelto_en"],
+        })
+    return salida
+
+
+def _resumen_de(r):
+    return {"conf_no": str(r["conf_no"]), "room_no": r["room_no"],
+            "nombre": r["nombre_principal"], "arr_date": r["arr_date"],
+            "dep_date": r["dep_date"], "pax": (r["adl"] or 0) + (r["chl"] or 0)}
+
+
+# ---------------------------------------------------------------------------
+# Decisiones
+# ---------------------------------------------------------------------------
+
+def _revisar(conn, anterior, siguiente):
+    """Que estas dos reservas PUEDAN ser una sola estadía. Explota si no."""
+    anterior, siguiente = str(anterior), str(siguiente)
+    if anterior == siguiente:
+        raise CambioInvalido("Una reserva no puede continuar en sí misma.")
+    filas = {str(r["conf_no"]): dict(r) for r in conn.execute(
+        """SELECT conf_no, room_no, arr_date, dep_date, res_status FROM reserva
+           WHERE conf_no IN (?,?)""", (anterior, siguiente))}
+    if anterior not in filas or siguiente not in filas:
+        raise CambioInvalido("Alguna de las dos reservas no existe.")
+    if any(f["res_status"] == "CANCELADA" for f in filas.values()):
+        raise CambioInvalido("Una reserva cancelada no es parte de ninguna estadía.")
+
+    # EL ORDEN IMPORTA Y NO SE ADIVINA. Al revés, el itinerario abriría con la salida.
+    fa = _fecha(filas[anterior]["arr_date"])
+    fb = _fecha(filas[siguiente]["arr_date"])
+    if fa and fb and fb < fa:
+        raise CambioInvalido(
+            "La habitación que continúa tiene que entrar después, no antes. "
+            "Revisá cuál de las dos va primero.")
+
+    adelante, atras, _ = _enlaces(conn)
+    if adelante.get(anterior) and adelante[anterior] != siguiente:
+        raise CambioInvalido(
+            f"La reserva {anterior} ya continúa en la {adelante[anterior]}.")
+    if atras.get(siguiente) and atras[siguiente] != anterior:
+        raise CambioInvalido(
+            f"La reserva {siguiente} ya viene de la {atras[siguiente]}.")
+
+    # NINGÚN CICLO. 6 -> 8 -> 6 no es una estadía y dejaría colgado a quien la recorra.
+    visto, actual = {siguiente}, siguiente
+    while actual in adelante:
+        actual = adelante[actual]
+        if actual == anterior:
+            raise CambioInvalido("Eso dejaría la estadía dando vueltas sobre sí misma.")
+        if actual in visto:
+            break
+        visto.add(actual)
+    return filas
+
+
+def ligar(conn, anterior, siguiente, usuario=None, motivo="manual", detalle=None):
+    """Deja escrito que estas dos reservas son UNA estadía. Devuelve el id del tramo.
+
+    Es lo que usa el botón de recepción cuando el cambio pasa hoy por un daño y no hubo
+    tiempo de detectar nada. Y también lo que usa `confirmar`, para que la decisión
+    escriba exactamente lo mismo por los dos caminos.
+    """
+    anterior, siguiente = str(anterior), str(siguiente)
+    filas = _revisar(conn, anterior, siguiente)
+    fecha = filas[siguiente]["arr_date"]
+
+    ya = conn.execute(
+        "SELECT id FROM estadia_tramo WHERE conf_no_anterior = ? AND conf_no_siguiente = ?",
+        (anterior, siguiente)).fetchone()
+    if ya:
+        conn.execute(
+            """UPDATE estadia_tramo SET estado = ?, fecha = ?, motivo = ?,
+               detalle = COALESCE(?, detalle),
+               resuelto_en = datetime('now'), resuelto_por = ? WHERE id = ?""",
+            (CONFIRMADO, fecha, motivo, detalle, usuario, ya["id"]))
+        return ya["id"]
+
+    cur = conn.execute(
+        """INSERT INTO estadia_tramo
+           (conf_no_anterior, conf_no_siguiente, fecha, estado, motivo, detalle,
+            confianza, resuelto_en, resuelto_por)
+           VALUES (?,?,?,?,?,?,?,datetime('now'),?)""",
+        (anterior, siguiente, fecha, CONFIRMADO, motivo, detalle, "ALTA", usuario))
+    return cur.lastrowid
+
+
+def confirmar(conn, tramo_id, usuario=None):
+    """Recepción dice que sí: las dos reservas pasan a ser una estadía."""
+    t = conn.execute("SELECT * FROM estadia_tramo WHERE id = ?", (tramo_id,)).fetchone()
+    if not t or t["estado"] != PENDIENTE:
+        return None
+    ligar(conn, t["conf_no_anterior"], t["conf_no_siguiente"], usuario=usuario,
+          motivo=t["motivo"])
+    return dict(conn.execute("SELECT * FROM estadia_tramo WHERE id = ?",
+                             (tramo_id,)).fetchone())
+
+
+TIPO_AVISO = "POSIBLE_CAMBIO_HABITACION"
+
+
+def avisar(conn):
+    """Pone un aviso por cada sospecha sin contestar, y retira los ya contestados.
+
+    POR QUÉ UN AVISO Y NO SOLO UN RECUADRO EN RESERVAS. La pregunta de «¿vienen juntas?»
+    vive dentro de la pantalla de Reservas, y para un grupo alcanza: si nadie la
+    contesta hoy, se contesta mañana. Para un cambio de habitación no — si nadie abre
+    Reservas antes del día del cambio, el itinerario YA SE MANDÓ y el cupo del bote ya
+    se apartó. Los avisos salen en el dashboard y tienen fecha, así que esto aparece
+    todos los días desde que el huésped llega hasta el día de la mudanza.
+
+    El aviso apunta a la reserva que termina (`referencia_texto`): de ahí saca su
+    ventana de fechas el dashboard. Ver alertas.py.
+    """
+    abiertas = {}
+    for s in pendientes(conn):
+        abiertas[str(s["desde"]["conf_no"])] = s
+
+    ya = {str(a["referencia_texto"]): a["id"] for a in conn.execute(
+        "SELECT id, referencia_texto FROM alerta WHERE tipo = ? AND resuelto = 0",
+        (TIPO_AVISO,))}
+
+    # Lo contestado deja de avisar. Un aviso que no se puede cerrar se deja de mirar, y
+    # entonces tampoco se mira el que sí importaba.
+    for conf, alerta_id in ya.items():
+        if conf not in abiertas:
+            conn.execute("UPDATE alerta SET resuelto = 1 WHERE id = ?", (alerta_id,))
+
+    puestos = 0
+    for conf, s in abiertas.items():
+        if conf in ya:
+            continue
+        conn.execute(
+            """INSERT INTO alerta (tipo, referencia_texto, mensaje) VALUES (?,?,?)""",
+            (TIPO_AVISO, conf,
+             f"¿La hab. {s['desde']['room_no']} se pasa a la "
+             f"{s['hacia']['room_no']} el {s['fecha']}? "
+             f"{s['desde']['nombre']} · confirmalo en Reservas para que el sistema lo "
+             f"trate como un cambio de habitación y no como una salida y una entrada."))
+        puestos += 1
+    return puestos
+
+
+def descartar(conn, tramo_id, usuario=None):
+    """Recepción dice que no. No se vuelve a preguntar por este par."""
+    conn.execute(
+        """UPDATE estadia_tramo SET estado = ?, resuelto_en = datetime('now'),
+           resuelto_por = ? WHERE id = ? AND estado = ?""",
+        (DESCARTADO, usuario, tramo_id, PENDIENTE))
+    return True
+
+
+def deshacer(conn, tramo_id, usuario=None):
+    """Vuelve a separarlas. Esta decisión se puede equivocar y pesa más que la de grupos.
+
+    Queda DESCARTADO y no borrado: así el detector no la vuelve a proponer mañana, que
+    sería preguntar otra vez lo que alguien ya contestó.
+    """
+    t = conn.execute("SELECT * FROM estadia_tramo WHERE id = ?", (tramo_id,)).fetchone()
+    if not t or t["estado"] != CONFIRMADO:
+        return None
+    conn.execute(
+        """UPDATE estadia_tramo SET estado = ?, resuelto_en = datetime('now'),
+           resuelto_por = ? WHERE id = ?""", (DESCARTADO, usuario, tramo_id))
+    return dict(t)

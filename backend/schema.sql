@@ -111,6 +111,43 @@ CREATE TABLE IF NOT EXISTS grupo (
     creado_en TEXT DEFAULT (datetime('now'))
 );
 
+-- CAMBIO DE HABITACION A MITAD DE ESTADIA: dos reservas que son UNA estadia.
+--
+-- El huesped esta en la 6 dos noches y pasa a la 8 otras dos. En Opera eso es un
+-- check-out y un check-in --dos reservas con dos numeros distintos-- y para la operacion
+-- del lodge es una sola estadia con una mudanza en medio. Lo pidio el lodge.
+--
+-- POR QUE UNA TABLA Y NO FUSIONAR LAS RESERVAS. Opera sigue mandando las dos, y la carga
+-- hace INSERT OR REPLACE INTO reserva: cualquier fusion se deshace sola en la siguiente
+-- sincronizacion, sin dar error. El camino que SI sobrevive ya esta probado aqui --es el
+-- de grupo_id, que el cargador vuelve a escribir a proposito y solo si recepcion lo
+-- confirmo--. Esto se guarda igual: aparte, y pegado a la decision de una persona.
+--
+-- UNA FILA POR EMPALME, no por estadia: 6 -> 8 -> 12 son dos filas. Pensarlo como cadena
+-- desde el principio es gratis; retrofitearlo despues, no.
+--
+-- La clave es el PAR de reservas (UNIQUE), asi que volver a subir el reporte no repite
+-- la pregunta y lo que se descarto una vez no vuelve a preguntarse nunca.
+CREATE TABLE IF NOT EXISTS estadia_tramo (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conf_no_anterior TEXT NOT NULL,     -- la reserva que "termina"
+    conf_no_siguiente TEXT NOT NULL,    -- la que continua la misma estadia
+    fecha TEXT,                         -- DD-MM-YY en que se muda
+    estado TEXT NOT NULL DEFAULT 'PENDIENTE',  -- PENDIENTE | CONFIRMADO | DESCARTADO
+    motivo TEXT,                        -- 'nota' | 'nombre_y_fechas' | 'manual'
+    detalle TEXT,                       -- lo que se le ensena a recepcion al preguntar
+    confianza TEXT,                     -- 'ALTA' | 'MEDIA'
+    creado_en TEXT DEFAULT (datetime('now')),
+    resuelto_en TEXT,
+    resuelto_por TEXT,
+    UNIQUE (conf_no_anterior, conf_no_siguiente)
+);
+
+CREATE INDEX IF NOT EXISTS idx_estadia_anterior
+    ON estadia_tramo (conf_no_anterior, estado);
+CREATE INDEX IF NOT EXISTS idx_estadia_siguiente
+    ON estadia_tramo (conf_no_siguiente, estado);
+
 -- Reservas
 CREATE TABLE IF NOT EXISTS reserva (
     conf_no TEXT PRIMARY KEY,

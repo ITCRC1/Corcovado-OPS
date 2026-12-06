@@ -21,6 +21,7 @@ import auth
 import tours_pax
 import alertas as _alertas
 import horas as _horas
+import estadias as _est
 
 app = FastAPI(title="Sistema de Operación Hotelera - Sierpe/Drake")
 
@@ -262,10 +263,17 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
     yy = yymmdd(fecha)   # formato comparable cronológicamente
     # Las canceladas no entran ni salen. 'en_casa' ya las dejaba fuera y estas dos no,
     # así que el mismo día podía decir que entraban 6 y que había 4 en casa.
+    #
+    # Y UNA MUDANZA NO ES NI UNA ENTRADA NI UNA SALIDA. Cuando el huésped pasa de la 6 a
+    # la 8 a mitad de estadía, Opera lo manda como dos reservas —un check-out y un
+    # check-in— y este día decía que entraba uno y salía otro. No sale del lodge y no
+    # llega de ninguna parte: ya está aquí. Ver estadias.py.
     entran = conn.execute(
-        f"SELECT * FROM reserva WHERE arr_date = ? AND {VIVA}", (dd,)).fetchall()
+        f"SELECT * FROM reserva WHERE arr_date = ? AND {VIVA} "
+        f"AND {_est.llegada_real()}", (dd,)).fetchall()
     salen = conn.execute(
-        f"SELECT * FROM reserva WHERE dep_date = ? AND {VIVA}", (dd,)).fetchall()
+        f"SELECT * FROM reserva WHERE dep_date = ? AND {VIVA} "
+        f"AND {_est.salida_real()}", (dd,)).fetchall()
     en_casa = conn.execute(
         # Se cuenta por fechas de estadía, no por estado: el PMS marca CKIN solo
         # cuando el huésped ya ingresó, así que exigirlo dejaba en cero cualquier
@@ -659,6 +667,11 @@ def desayunos_del_dia(conn, fecha):
     """
     import restaurantes as rest
     dd, yy = ddmmyy(fecha), yymmdd(fecha)
+    # A ESTA CONSULTA **NO** SE LE PONE EL FILTRO DE MUDANZA, y es a propósito. Aquí no
+    # se pregunta quién viaja sino quién DESAYUNA, y el que se muda desayuna. El día del
+    # cambio solo entra la reserva que termina —la que continúa llega hoy y por eso no
+    # cumple `arr_date < hoy`—, así que la cuenta ya sale bien: una vez, en la 6, que es
+    # donde el huésped amanece. Filtrarla lo dejaría sin desayuno.
     filas = [dict(r) for r in conn.execute(
         f"""SELECT conf_no, room_no, nombre_principal, adl, chl, regimen, dep_date
             FROM reserva
@@ -667,8 +680,11 @@ def desayunos_del_dia(conn, fecha):
                                AND (dep_date IS NULL OR {sql_fecha('dep_date')} >= ?)))
             ORDER BY """ + _habs.ORDEN, (dd, yy, yy)).fetchall()]
     rest.marcar_quien_ya_vino(conn, fecha, [filas], "DESAYUNO")
+    # Lo que SÍ cambia es la etiqueta: al que se muda no hay que correrle el desayuno
+    # para que alcance el bote, porque no se va a ningún lado.
+    sigue = {c for c, f in _est.mapa(conn).items() if f["siguiente"]}
     for f in filas:
-        f["sale_hoy"] = f.get("dep_date") == dd
+        f["sale_hoy"] = f.get("dep_date") == dd and str(f["conf_no"]) not in sigue
     return filas
 
 
@@ -695,16 +711,23 @@ def _datos_del_resumen(fecha):
     # acordó recepción en vez de salir dos horas antes. Sin ellas aquí, el Resumen y la
     # hoja del día seguían restando las dos horas mientras Transporte ya no lo hacía —y
     # son dos pantallas de la misma operación. Ver traslados.hora_de_traslado.
+    #
+    # Y LA MUDANZA NO VIAJA. Estas dos listas son las que arman las corridas de bote y
+    # los puntos de embarque: de aquí salen los cupos. Un huésped que pasa de la 6 a la 8
+    # apartaba un asiento para una salida que no ocurre y otro para una entrada que
+    # tampoco — asientos que alguien más necesitaba ese día. Ver estadias.py.
     ingresos = lista(
-        """SELECT conf_no, room_no, nombre_principal, adl, chl, arr_time, punto_entrada,
+        f"""SELECT conf_no, room_no, nombre_principal, adl, chl, arr_time, punto_entrada,
                   hora_entrada_fija, vuelo_entrada, hora_vuelo_entrada, nota_ingreso,
                   notas_libres
            FROM reserva WHERE arr_date = ? AND res_status != 'CANCELADA'
+             AND {_est.llegada_real()}
            ORDER BY """ + _habs.ORDEN, (dd,))
     salidas = lista(
-        """SELECT conf_no, room_no, nombre_principal, adl, chl, punto_salida,
+        f"""SELECT conf_no, room_no, nombre_principal, adl, chl, punto_salida,
                   hora_salida_fija, vuelo_salida, hora_vuelo_salida, nota_salida
            FROM reserva WHERE dep_date = ? AND res_status != 'CANCELADA'
+             AND {_est.salida_real()}
            ORDER BY """ + _habs.ORDEN, (dd,))
     # La cuenta vive en desayunos_del_dia, que es la que mira también Restaurantes.
     desayunos = desayunos_del_dia(conn, fecha)
@@ -2288,6 +2311,11 @@ def transporte(fecha: str = None, desde: str = None, hasta: str = None, user: di
         cond_e = f"{sql_fecha('arr_date')} BETWEEN ? AND ?"
         cond_s = f"{sql_fecha('dep_date')} BETWEEN ? AND ?"
         params_e = params_s = (yymmdd(desde), yymmdd(hasta))
+    # EL QUE SE MUDA NO VIAJA. Pasar de la 6 a la 8 a mitad de estadía llega a esta
+    # pantalla como una salida y una entrada, y de aquí salen los cupos del bote: dos
+    # asientos apartados para dos viajes que no existen. Ver estadias.py.
+    cond_e += f" AND {_est.llegada_real()}"
+    cond_s += f" AND {_est.salida_real()}"
     # El 'ORDER BY rowid' conserva el orden que esta pantalla ha mostrado siempre.
     # Estas dos consultas no ordenaban nada, así que las filas salían en el orden en que
     # se recorría la tabla, que es el orden en que se importaron. Al haber índice de
@@ -2874,6 +2902,187 @@ def confirmar_sugerencia(sugerencia_id: int,
     # El itinerario del huésped y el reparto del comedor cambian con el grupo.
     _publicar_en_segundo_plano()
     return {"status": "ok", "grupo_id": grupo_id}
+
+
+# ---------- CAMBIO DE HABITACIÓN A MITAD DE ESTADÍA ----------
+#
+# Dos reservas que son UNA estadía. Lo pidió el lodge: «a nivel de Opera se maneja como
+# un check out y un check in en la nueva habitación, pero para nosotros a nivel operativo
+# debería manejarse como un simple cambio de habitación».
+#
+# El porqué de cada decisión está en estadias.py. Aquí van las puertas, y lo que hay que
+# rehacer cuando alguien contesta: el itinerario del huésped, que puede haberse mandado ya.
+
+def _rehacer_itinerarios(conn, conf_nos, motivo):
+    """Rearma el itinerario de estas estadías después de ligarlas o separarlas.
+
+    LO EDITADO A MANO NO SE PISA. Es la regla que ya aplica el sistema cuando se quita
+    un tour: ahí hay texto de una persona y no hay forma segura de saber qué parte
+    corresponde a qué. Se le agrega lo que falta, se le quitan las filas repetidas y se
+    avisa para que recepción lo revise antes de mandarlo.
+
+    Hace falta porque el cambio puede confirmarse TARDE —se rompe algo en la 6 y hay que
+    mover al huésped hoy—, cuando el itinerario ya existe y quizá ya se mandó.
+    """
+    import json as _j
+    hechos = []
+    for conf_no in {_est.ancla(conn, c) for c in conf_nos}:
+        datos = itin.datos_de_reserva(conn, conf_no)
+        if not datos:
+            continue
+        actuales, _ = itin.construir_itinerario(datos)
+        fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?",
+                            (conf_no,)).fetchone()
+        if not fila or not dict(fila)["editado"]:
+            _guardar_itinerario(conn, conf_no, datos["nombre_bienvenida"], actuales,
+                                editado=0)
+            hechos.append({"conf_no": conf_no, "resultado": "regenerado"})
+            continue
+        d = dict(fila)
+        guardadas = _j.loads(d["filas_json"])
+        faltantes = itin.detectar_faltantes(guardadas, actuales)
+        combinadas, _repetidas = itin.quitar_duplicadas(
+            itin.incorporar_faltantes(guardadas, faltantes))
+        _guardar_itinerario(
+            conn, conf_no, d["nombre_bienvenida"], combinadas, editado=1,
+            aviso=(f"{motivo} El itinerario estaba editado a mano, así que se le agregó "
+                   f"lo nuevo pero no se le quitó nada. Revisá el día de llegada y el de "
+                   f"salida antes de volver a mandarlo."))
+        hechos.append({"conf_no": conf_no, "resultado": "revisar a mano"})
+    return hechos
+
+
+def _limpiar_itinerarios_sueltos(conn, cadena):
+    """Borra el itinerario de las mitades que ya no son el ancla.
+
+    Si se quedaran, el huésped tendría dos documentos otra vez — y el de la segunda
+    mitad seguiría abriendo con una llegada que no existe.
+    """
+    sobran = [c for c in cadena[1:]]
+    if not sobran:
+        return 0
+    marcas = ",".join("?" * len(sobran))
+    return conn.execute(
+        f"DELETE FROM itinerario WHERE conf_no IN ({marcas})", sobran).rowcount
+
+
+@app.get("/api/estadias/cambios")
+def cambios_de_habitacion(user: dict = Depends(exige("reservas"))):
+    """Lo que hay por contestar y lo ya confirmado, para la pantalla de Reservas.
+
+    Se vuelve a detectar al pedirlo —igual que las sugerencias de grupo— para que
+    aparezcan también los cambios que surgen de una corrección hecha a mano y no solo
+    los de la última importación.
+    """
+    conn = get_connection()
+    try:
+        _est.detectar(conn)
+        _est.avisar(conn)
+        conn.commit()
+        return {"pendientes": _est.pendientes(conn),
+                "confirmados": _est.confirmados(conn)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/estadias/cambios/{tramo_id}/confirmar")
+def confirmar_cambio_habitacion(tramo_id: int,
+                                user: dict = Depends(exige("reservas", escribir=True))):
+    """Sí es un cambio de habitación: las dos reservas pasan a ser una sola estadía."""
+    conn = get_connection()
+    try:
+        try:
+            t = _est.confirmar(conn, tramo_id, user.get("username"))
+        except _est.CambioInvalido as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if not t:
+            raise HTTPException(status_code=404, detail="Ese cambio ya fue contestado")
+        cadena = _est.cadena_de(conn, t["conf_no_anterior"])
+        _limpiar_itinerarios_sueltos(conn, cadena)
+        hechos = _rehacer_itinerarios(
+            conn, [t["conf_no_anterior"]],
+            "Se confirmó que es un cambio de habitación y las dos reservas pasaron a ser "
+            "un solo itinerario.")
+        _est.avisar(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    _publicar_en_segundo_plano()
+    return {"status": "ok", "itinerarios": hechos}
+
+
+@app.post("/api/estadias/cambios/{tramo_id}/descartar")
+def descartar_cambio_habitacion(tramo_id: int,
+                                user: dict = Depends(exige("reservas", escribir=True))):
+    """No es un cambio de habitación. No se vuelve a preguntar por este par."""
+    conn = get_connection()
+    try:
+        _est.descartar(conn, tramo_id, user.get("username"))
+        _est.avisar(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "ok"}
+
+
+@app.post("/api/estadias/cambios/{tramo_id}/deshacer")
+def deshacer_cambio_habitacion(tramo_id: int,
+                               user: dict = Depends(exige("reservas", escribir=True))):
+    """Vuelve a separarlas. Esta decisión se puede equivocar y pesa más que la de grupos.
+
+    Al separarlas cada reserva recupera su propio itinerario — con su llegada y su
+    salida—, que es como estaba antes de confirmar.
+    """
+    conn = get_connection()
+    try:
+        t = _est.deshacer(conn, tramo_id, user.get("username"))
+        if not t:
+            raise HTTPException(status_code=404, detail="Ese cambio no está confirmado")
+        hechos = _rehacer_itinerarios(
+            conn, [t["conf_no_anterior"], t["conf_no_siguiente"]],
+            "Se deshizo el cambio de habitación y cada reserva volvió a tener su propio "
+            "itinerario.")
+        _est.avisar(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    _publicar_en_segundo_plano()
+    return {"status": "ok", "itinerarios": hechos}
+
+
+@app.post("/api/estadias/cambios/ligar")
+def ligar_cambio_habitacion(payload: dict,
+                            user: dict = Depends(exige("reservas", escribir=True))):
+    """Marca a mano que una reserva continúa en otra habitación.
+
+    ES LA MITAD QUE IMPORTA CUANDO EL CAMBIO ES DE HOY. Se rompe algo en la 6 y hay que
+    mover al huésped ya: no hay nada que detectar con días de anticipación, lo sabe una
+    persona y tiene que poder decirlo en el momento — aunque el itinerario ya se haya
+    mandado.
+    """
+    anterior = str(payload.get("conf_no_anterior") or "").strip()
+    siguiente = str(payload.get("conf_no_siguiente") or "").strip()
+    if not anterior or not siguiente:
+        raise HTTPException(status_code=400,
+                            detail="Hay que elegir las dos reservas.")
+    conn = get_connection()
+    try:
+        try:
+            _est.ligar(conn, anterior, siguiente, usuario=user.get("username"))
+        except _est.CambioInvalido as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        cadena = _est.cadena_de(conn, anterior)
+        _limpiar_itinerarios_sueltos(conn, cadena)
+        hechos = _rehacer_itinerarios(
+            conn, [anterior],
+            "Se marcó un cambio de habitación y las dos reservas pasaron a ser un solo "
+            "itinerario.")
+        _est.avisar(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    _publicar_en_segundo_plano()
+    return {"status": "ok", "itinerarios": hechos}
 
 
 @app.post("/api/grupos/sugerencias/{sugerencia_id}/descartar")
@@ -6022,6 +6231,7 @@ def _reflejar_punto_en_itinerario(conn, conf_no, tipo):
     o de salida de ese itinerario quedó diciendo el punto viejo, y lo cambia quien lo
     escribió. Es la misma regla que ya se aplica al quitar un tour o una cita de spa.
     """
+    conf_no = _est.ancla(conn, conf_no)   # un itinerario por estadía, no por reserva
     fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
     if not fila:
         return "sin itinerario guardado"
@@ -6067,14 +6277,18 @@ def transporte_pendientes(fecha: str = None, desde: str = None, hasta: str = Non
     """
     conn = get_connection()
     cond, params = "", []
+    # NO SE PIDE EL PUNTO DE UN VIAJE QUE NO EXISTE. El que pasa de la 6 a la 8 no entra
+    # ni sale por ningún lado, así que preguntarle por dónde viaja es trabajo inventado
+    # — y esta lista vale justamente porque se puede cerrar. Ver estadias.py.
+    llega, sale = _est.llegada_real(), _est.salida_real()
     if fecha:
-        cond = (" AND ((punto_entrada IS NULL AND arr_date = ?)"
-                "   OR (punto_salida IS NULL AND dep_date = ?))")
+        cond = (f" AND ((punto_entrada IS NULL AND arr_date = ? AND {llega})"
+                f"   OR (punto_salida IS NULL AND dep_date = ? AND {sale}))")
         params = [ddmmyy(fecha), ddmmyy(fecha)]
     elif desde and hasta:
-        cond = (f" AND ((punto_entrada IS NULL"
+        cond = (f" AND ((punto_entrada IS NULL AND {llega}"
                 f"        AND {sql_fecha('arr_date')} BETWEEN ? AND ?)"
-                f"   OR (punto_salida IS NULL"
+                f"   OR (punto_salida IS NULL AND {sale}"
                 f"        AND {sql_fecha('dep_date')} BETWEEN ? AND ?))")
         params = [yymmdd(desde), yymmdd(hasta), yymmdd(desde), yymmdd(hasta)]
     rows = conn.execute(
@@ -6956,7 +7170,24 @@ import json as _json
 import itinerario as itin
 
 
+# UN ITINERARIO POR ESTADÍA, NO POR RESERVA.
+#
+# El documento se guarda por número de reserva. Cuando el huésped se muda de la 6 a la 8
+# son DOS reservas, así que cada mitad guardaría el suyo — y volverían a ser dos
+# documentos, que es justo lo que se está arreglando: editar uno no se vería en el otro.
+#
+# Todo lo que lee o escribe un itinerario pasa por estas dos funciones, y las dos
+# resuelven primero el ANCLA: la primera reserva de la cadena. Para una reserva sin
+# cambio de habitación el ancla es ella misma, así que no cambia nada. Ver estadias.py.
+
+def _itinerario_guardado(conn, conf_no):
+    """La fila del itinerario de ESTA estadía, o None."""
+    return conn.execute("SELECT * FROM itinerario WHERE conf_no = ?",
+                        (_est.ancla(conn, conf_no),)).fetchone()
+
+
 def _guardar_itinerario(conn, conf_no, nombre, filas, editado=0, aviso=None, idioma=None):
+    conf_no = _est.ancla(conn, conf_no)
     if idioma is None:
         prev = conn.execute("SELECT idioma FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
         idioma = dict(prev)["idioma"] if prev else "en"
@@ -7180,6 +7411,7 @@ def _reflejar_tour_en_itinerario(conn, conf_no, quitado=None):
     equivocada le quita al huésped algo que sí va a hacer. Se avisa y decide recepción,
     que es lo mismo que el sistema ya hace cuando el reporte cambia.
     """
+    conf_no = _est.ancla(conn, conf_no)   # un itinerario por estadía, no por reserva
     fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
     datos = itin.datos_de_reserva(conn, conf_no)
     if not datos:
@@ -7313,6 +7545,7 @@ def cambiar_fecha_tour(tour_id: int, fecha: str, user: dict = Depends(exige("age
 def _actualizar_itinerario_por_fecha(conn, conf_no, tour_codigo, fecha_vieja, fecha_nueva):
     """Mueve la fila del itinerario que corresponde a ese tour a la fecha nueva,
     conservando cualquier texto que recepción haya ajustado a mano."""
+    conf_no = _est.ancla(conn, conf_no)   # un itinerario por estadía, no por reserva
     fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
     if not fila:
         return "sin itinerario"
@@ -7361,8 +7594,14 @@ def _actualizar_itinerario_por_fecha(conn, conf_no, tour_codigo, fecha_vieja, fe
 
 @app.get("/api/reservas/{conf_no}/itinerario")
 def obtener_itinerario(conf_no: str, user: dict = Depends(exige("reservas"))):
-    """Devuelve el itinerario de la reserva. Si aún no existe, lo genera al momento."""
+    """Devuelve el itinerario de la ESTADÍA. Si aún no existe, lo genera al momento.
+
+    Si la reserva es la segunda mitad de un cambio de habitación, se abre el documento
+    de la estadía entera: es uno solo, y abrirlo por cualquiera de las dos habitaciones
+    tiene que enseñar lo mismo.
+    """
     conn = get_connection()
+    conf_no = _est.ancla(conn, conf_no)
     fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
     datos = itin.datos_de_reserva(conn, conf_no)
     if not datos:
@@ -7459,6 +7698,7 @@ def incorporar_cambios_itinerario(conf_no: str, user: dict = Depends(exige("rese
     """Agrega al itinerario editado lo que la reserva trae de nuevo, conservando
     todas las ediciones manuales que recepción ya había hecho."""
     conn = get_connection()
+    conf_no = _est.ancla(conn, conf_no)   # un itinerario por estadía, no por reserva
     fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
     datos = itin.datos_de_reserva(conn, conf_no)
     if not fila or not datos:
@@ -7480,6 +7720,7 @@ def incorporar_cambios_itinerario(conf_no: str, user: dict = Depends(exige("rese
 @app.get("/api/reservas/{conf_no}/itinerario/pdf")
 def descargar_itinerario(conf_no: str, user: dict = Depends(exige("reservas"))):
     conn = get_connection()
+    conf_no = _est.ancla(conn, conf_no)   # un PDF por estadía, no por reserva
     fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
     datos = itin.datos_de_reserva(conn, conf_no)
     conn.close()
@@ -7543,8 +7784,11 @@ def _pagina_huesped(room_no: str):
     reserva = qrh.ocupante_actual(conn, room_no)
     filas, nombre, idioma_pag = [], "", "en"
     if reserva:
+        # EL QR DE LA 8 ENSEÑA LA ESTADÍA ENTERA, no solo la mitad que se vive ahí. El
+        # huésped que se mudó escanea el código de su cuarto nuevo y tiene que seguir
+        # viendo sus tours de los primeros días y su día de salida. Ver estadias.py.
         it = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?",
-                          (reserva["conf_no"],)).fetchone()
+                          (_est.ancla(conn, reserva["conf_no"]),)).fetchone()
         if it:
             d = dict(it)
             filas = _json.loads(d["filas_json"])

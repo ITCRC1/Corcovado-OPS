@@ -1342,6 +1342,14 @@ def load_batch(batch, fuente_pdf="Arrivals__Detailed.PDF", marcar_ausentes_como_
     import sugerencias
     sugerencias.detectar(conn)
 
+    # Y LOS CAMBIOS DE HABITACIÓN: una reserva que sale el día que otra entra, con el
+    # mismo huésped. Se detecta aquí, al cargar, y no al abrir una pantalla, porque el
+    # aviso tiene que llegar ANTES del día del cambio — después el itinerario ya se
+    # mandó y el cupo del bote ya se apartó. Ver estadias.py.
+    import estadias
+    estadias.detectar(conn)
+    estadias.avisar(conn)
+
     conn.commit()
 
     # Se genera el itinerario de bienvenida de cada reserva importada, para que quede

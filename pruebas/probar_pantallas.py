@@ -401,10 +401,17 @@ def quien_se_va_hoy_no_esta_en_casa(c):
     # la que miran las DOS pantallas que la necesitan —el Resumen, de donde sale la hoja
     # del dia, y Restaurantes, donde el lodge la pidio para el control del salon—. Lo que
     # se comprueba sigue siendo lo mismo: que ahi el que se va cuenta.
+    #
+    # Se recorta la funcion ENTERA —hasta el proximo `def` pegado al margen— en vez de
+    # contar caracteres: con una ventana fija, el dia que alguien escriba un comentario
+    # largo dentro, la consulta se sale de la ventana y la prueba falla sin que nadie
+    # haya tocado la regla. Paso de verdad al agregar la nota de la mudanza.
     i = servidor.find("def desayunos_del_dia(")
     c.cierto(i > 0, "se encuentra la consulta de los desayunos")
     if i > 0:
-        c.cierto(">= ?" in servidor[i:i + 1600],
+        sig = re.search(r"\n(?=def |@app\.)", servidor[i:])
+        cuerpo = servidor[i:i + sig.start()] if sig else servidor[i:]
+        c.cierto(">= ?" in cuerpo,
                  "los desayunos SI incluyen a quien se va: desayuna antes del bote")
 
     with open(os.path.join(RAIZ, "backend", "informe.py"), encoding="utf-8") as f:

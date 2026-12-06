@@ -306,6 +306,14 @@ def construir_filas(datos):
         enmedio.append((s["fecha"] or "", _minuto_de_inicio(info["horario"]),
                         len(enmedio), info))
 
+    # LA MUDANZA VA EN SU DÍA, entre lo demás, no al principio ni al final: el huésped
+    # lee su itinerario como la agenda del día, y el cambio de cuarto pasa ese día como
+    # pasa un tour. Ver catalogo_itinerario.texto_cambio_habitacion.
+    for c in datos.get("cambios_de_habitacion", []):
+        info = cat.texto_cambio_habitacion(c.get("de"), c.get("a"), c.get("ficha"))
+        enmedio.append((c.get("fecha") or "", _minuto_de_inicio(info["horario"]),
+                        len(enmedio), info))
+
     # Los BT: UNA fila por día, no una por movimiento de bote. Ver texto_traslado_extra.
     #
     # Se quitan las horas repetidas antes de agruparlas porque la misma reserva puede
@@ -511,13 +519,46 @@ def generar_pdf(datos, idioma="en"):
 # ---------------------------------------------------------------------------
 
 def datos_de_reserva(conn, conf_no):
-    """Reúne de la base de datos todo lo que necesita el itinerario."""
-    r = conn.execute("SELECT * FROM reserva WHERE conf_no = ?", (conf_no,)).fetchone()
-    if not r:
+    """Reúne de la base de datos todo lo que necesita el itinerario.
+
+    UNA ESTADÍA, UN DOCUMENTO. Cuando el huésped se muda de la 6 a la 8 a mitad de
+    estadía, Opera manda DOS reservas —un check-out y un check-in— y el huésped recibía
+    dos itinerarios: el primero cerraba con «Departure Day, boat to Sierpe» el día del
+    cambio, y el segundo abría con la llegada. Leía que se iba del lodge, y sus tours
+    quedaban repartidos entre los dos papeles.
+
+    SE ARREGLA AQUÍ Y NO EN CADA PANTALLA, a propósito: todo lo que toca itinerarios
+    —abrirlo, regenerarlo, incorporar cambios, el PDF, el QR del huésped, reflejar un
+    tour nuevo— pasa por esta función. Arreglándola quedan arreglados los seis caminos
+    de una vez, en vez de seis sitios que después se desalinean.
+
+    Qué sale de dónde en una estadía partida: la LLEGADA de la primera, la SALIDA de la
+    última, y los tours, el spa y los botes de TODAS. Ver estadias.py.
+    """
+    import estadias as est
+
+    cadena = est.cadena_de(conn, conf_no)
+    marcas = ",".join("?" * len(cadena))
+    filas = {str(f["conf_no"]): dict(f) for f in conn.execute(
+        f"SELECT * FROM reserva WHERE conf_no IN ({marcas})", cadena)}
+    if str(conf_no) not in filas:
         return None
-    r = dict(r)
-    huespedes = [dict(h)["nombre_completo"] for h in conn.execute(
-        "SELECT nombre_completo FROM huesped WHERE conf_no = ?", (conf_no,))]
+    # Si algún eslabón ya no está, se sigue con los que sí: un itinerario a medias es
+    # mejor que ninguno.
+    cadena = [c for c in cadena if c in filas]
+    marcas = ",".join("?" * len(cadena))
+    r = filas[cadena[0]]            # la primera manda: el saludo y el día de llegada
+    ultima = filas[cadena[-1]]      # la última: el día de salida y por dónde se va
+
+    # Los huéspedes de TODA la estadía, sin repetir y en orden. Repetidos, el saludo del
+    # documento diría dos veces el mismo nombre.
+    huespedes, vistos = [], set()
+    for h in conn.execute(
+            f"SELECT nombre_completo FROM huesped WHERE conf_no IN ({marcas})", cadena):
+        nombre = dict(h)["nombre_completo"]
+        if nombre and nombre not in vistos:
+            vistos.add(nombre)
+            huespedes.append(nombre)
     # El horario del catálogo viene para poder rellenar la hora de las fichas que la
     # tienen en blanco: un tour agregado desde la pantalla de Catálogo trae su hora ahí,
     # y sin esto el itinerario del huésped seguía diciendo «___» aunque estuviera puesta.
@@ -539,7 +580,7 @@ def datos_de_reserva(conn, conf_no):
                   COALESCE(tc.itin_detalles, '') AS itin_detalles
            FROM tour_asignado ta
            LEFT JOIN tour_catalogo tc ON tc.codigo = ta.tour_codigo
-           WHERE ta.conf_no = ? ORDER BY ta.fecha""", (conf_no,))]
+           WHERE ta.conf_no IN (""" + marcas + ") ORDER BY ta.fecha", cadena)]
 
     # Las citas de spa CONFIRMADAS. Solo esas: una solicitud que el spa todavía no
     # confirmó no se le puede prometer al huésped en su itinerario — si después no
@@ -552,9 +593,9 @@ def datos_de_reserva(conn, conf_no):
         spa = [dict(s) for s in conn.execute(
             """SELECT c.fecha, c.hora, c.minutos, s.nombre AS tratamiento
                FROM spa_cita c LEFT JOIN spa_servicio s ON s.codigo = c.servicio_codigo
-               WHERE c.conf_no = ? AND c.estado IN ('CONFIRMADA','HECHA')
+               WHERE c.conf_no IN (""" + marcas + """) AND c.estado IN ('CONFIRMADA','HECHA')
                  AND c.hora IS NOT NULL
-               ORDER BY c.fecha, c.hora""", (conf_no,))]
+               ORDER BY c.fecha, c.hora""", cadena)]
     except Exception:
         # Una base sin las tablas del spa (antes de migrar) no puede dejar sin
         # itinerario a nadie.
@@ -567,7 +608,7 @@ def datos_de_reserva(conn, conf_no):
     try:
         traslados = [dict(t) for t in conn.execute(
             """SELECT fecha, hora FROM traslado_extra
-               WHERE conf_no = ? ORDER BY fecha, hora""", (conf_no,))]
+               WHERE conf_no IN (""" + marcas + ") ORDER BY fecha, hora", cadena)]
     except Exception:
         traslados = []     # una base sin la tabla no deja sin itinerario a nadie
 
@@ -580,15 +621,44 @@ def datos_de_reserva(conn, conf_no):
         except ValueError:
             return dd
 
+    # LAS MUDANZAS, una por empalme. El huésped tiene que leer que el día 3 duerme en
+    # otro cuarto: es lo único de su estadía que cambia sin que él lo pida.
+    #
+    # La redacción puede estar escrita en el Catálogo, en Información extra, con el
+    # nombre «Room change». Es la misma regla que las descripciones de los tours: lo que
+    # el lodge escribió en la pantalla manda sobre lo que está escrito en el código.
+    try:
+        ficha_cambio = conn.execute(
+            """SELECT nombre, duracion, horario, detalles FROM itin_extra
+               WHERE activo = 1 AND LOWER(TRIM(nombre)) IN ('room change','cambio de habitación',
+                                                            'cambio de habitacion')
+               ORDER BY orden, id LIMIT 1""").fetchone()
+        ficha_cambio = dict(ficha_cambio) if ficha_cambio else None
+    except Exception:
+        ficha_cambio = None     # base sin la tabla todavía
+
+    cambios = []
+    for anterior, siguiente in zip(cadena, cadena[1:]):
+        cambios.append({
+            "fecha": filas[siguiente]["arr_date"],
+            "de": filas[anterior]["room_no"],
+            "a": filas[siguiente]["room_no"],
+            "ficha": ficha_cambio,
+        })
+
     return {
         "nombre_bienvenida": nombre_bienvenida(r["nombre_principal"], huespedes),
-        "arr_date_iso": a_iso(r["arr_date"]), "dep_date_iso": a_iso(r["dep_date"]),
-        "punto_entrada": r["punto_entrada"], "punto_salida": r["punto_salida"],
+        # LA LLEGADA ES DE LA PRIMERA Y LA SALIDA DE LA ÚLTIMA. Es lo que convierte dos
+        # medios documentos en uno: sin esto el papel cerraba el día del cambio.
+        "arr_date_iso": a_iso(r["arr_date"]), "dep_date_iso": a_iso(ultima["dep_date"]),
+        "punto_entrada": r["punto_entrada"], "punto_salida": ultima["punto_salida"],
         "vuelo_entrada": r.get("vuelo_entrada"), "hora_vuelo_entrada": r.get("hora_vuelo_entrada"),
-        "vuelo_salida": r.get("vuelo_salida"), "hora_vuelo_salida": r.get("hora_vuelo_salida"),
+        "vuelo_salida": ultima.get("vuelo_salida"),
+        "hora_vuelo_salida": ultima.get("hora_vuelo_salida"),
         "tours": tours,
         "spa": spa,
         "traslados_extra": traslados,
+        "cambios_de_habitacion": cambios,
     }
 
 

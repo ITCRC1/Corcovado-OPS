@@ -147,18 +147,49 @@ def _reservas_base(conn, cache=None):
     if cache is not None and "base" in cache:
         return cache["base"]
 
-    base = []
-    for fila in conn.execute(
+    # QUÉ RESERVAS SON UNA SOLA ESTADÍA. Vive en estadias.py, que es la MISMA definición
+    # que usan el bote y la hoja del día. Si el comedor decidiera por su cuenta quién se
+    # muda, un huésped podría no viajar en la hoja del día y sí estrenar bienvenida aquí.
+    import estadias as est
+    cadenas = est.mapa(conn)
+    fechas = {}
+
+    crudas = [dict(f) for f in conn.execute(
         """SELECT conf_no, room_no, nombre_principal, adl, chl, arr_date, dep_date,
                   grupo_id, block_code, forzar_restaurante, regimen,
                   bebidas_incluidas, cortesia
-           FROM reserva WHERE res_status != 'CANCELADA'""").fetchall():
-        r = dict(fila)
-        llega, sale = _a_fecha(r["arr_date"]), _a_fecha(r["dep_date"])
+           FROM reserva WHERE res_status != 'CANCELADA'""").fetchall()]
+    for r in crudas:
+        fechas[str(r["conf_no"])] = (_a_fecha(r["arr_date"]), _a_fecha(r["dep_date"]))
+
+    base = []
+    for r in crudas:
+        llega, sale = fechas[str(r["conf_no"])]
         if not llega:
             continue          # sin fecha de llegada no se puede ubicar: se descarta
         r["pax"] = (r["adl"] or 0) + (r["chl"] or 0)
-        r["noches"] = (sale - llega).days if sale else 1
+
+        # --- La estadía entera, que puede ser más larga que esta reserva ---
+        ficha = cadenas.get(str(r["conf_no"]))
+        r["ancla"] = ficha["ancla"] if ficha else str(r["conf_no"])
+        r["viene_de"] = bool(ficha and ficha["anterior"])
+        r["continua"] = bool(ficha and ficha["siguiente"])
+        llega_estadia = fechas.get(ficha["cadena"][0], (llega, None))[0] if ficha else llega
+        sale_estadia = fechas.get(ficha["cadena"][-1], (None, sale))[1] if ficha else sale
+        r["llega_estadia"] = llega_estadia or llega
+        r["sale_estadia"] = sale_estadia or sale
+        # HASTA DÓNDE MANDA ESTA MITAD. Se recorta a la llegada de la siguiente, para el
+        # caso en que el cambio se pacta con una noche de traslape —el huésped tiene las
+        # dos habitaciones para mover el equipaje—: sin recortar, esa noche el comedor
+        # contaría dos veces a la misma gente y pediría mesa de más.
+        r["hasta_efectivo"] = sale
+        if ficha and ficha["siguiente"]:
+            otra = fechas.get(ficha["siguiente"], (None, None))[0]
+            if otra and (not sale or otra < sale):
+                r["hasta_efectivo"] = otra
+
+        r["noches"] = ((r["sale_estadia"] - r["llega_estadia"]).days
+                       if r["sale_estadia"] else 1)
         # La clave de grupo vive en grupos.py: es la MISMA que usan las pantallas para
         # mostrar que varias habitaciones viajan juntas. Si aquí se separaran de otra
         # forma, el comedor y la pantalla se contradirían.
@@ -178,42 +209,77 @@ def _reservas_del_dia(conn, fecha, cache=None):
     """
     entradas, en_casa, salidas = [], [], []
     for plantilla, llega, sale in _reservas_base(conn, cache):
+        # UN CAMBIO DE HABITACIÓN NO ES UNA ENTRADA NI UNA SALIDA. Si no se mira,
+        # el día del cambio el huésped recibe una SEGUNDA cena de bienvenida en Terra
+        # Kitchen —ya tuvo la suya— y el reparto lo cuenta dos veces: una saliendo de la
+        # 6 y otra entrando a la 8.
+        #
+        # Desde que la siguiente mitad empieza, manda ella: esta se calla. Así el día del
+        # traslape no hay dos filas para la misma gente.
+        if plantilla["continua"] and plantilla["hasta_efectivo"] \
+                and fecha >= plantilla["hasta_efectivo"]:
+            continue
+
         # Solo se copia lo que este día usa. Los campos que se agregan abajo dependen de
         # la fecha, así que cada día necesita su propia copia y no se puede tocar la
         # plantilla compartida.
-        if llega == fecha:
-            r = dict(plantilla)
-            r["tipo"] = "ENTRA"
-            r["noche_estadia"] = 1
-            r["noches_restantes"] = (sale - fecha).days if sale else 1
-            entradas.append(r)
-        elif sale and llega < fecha < sale:
-            r = dict(plantilla)
-            r["tipo"] = "EN_CASA"
-            r["noche_estadia"] = (fecha - llega).days + 1
-            r["noches_restantes"] = (sale - fecha).days
-            en_casa.append(r)
-        elif sale == fecha:
-            r = dict(plantilla)
-            r["tipo"] = "SALE"
-            salidas.append(r)
+        if llega == fecha and not plantilla["viene_de"]:
+            entradas.append(_del_dia(plantilla, fecha, "ENTRA"))
+        elif sale == fecha and not plantilla["continua"]:
+            salidas.append(_del_dia(plantilla, fecha, "SALE"))
+        elif sale and llega <= fecha < sale:
+            # `llega <= fecha` y no `llega < fecha`: la mitad que continúa LLEGA hoy y
+            # está en casa hoy — es la noche de la mudanza, no una llegada. Para todo lo
+            # demás da igual, porque la llegada ya se quedó en la rama de arriba.
+            en_casa.append(_del_dia(plantilla, fecha, "EN_CASA"))
     return entradas, en_casa, salidas
 
 
+def _del_dia(plantilla, fecha, tipo):
+    """Una copia de la reserva para ESE día, con lo que cambia según el día.
+
+    LAS NOCHES SE CUENTAN SOBRE LA ESTADÍA ENTERA, no sobre este número de reserva. Es
+    lo que hace que la rotación Terra Kitchen / Bar el Bosque siga contando a través de
+    un cambio de habitación: si volviera a empezar, el huésped podría cenar en Terra la
+    noche 1 y la 3 de lo que para él es una sola estadía.
+    """
+    r = dict(plantilla)
+    r["tipo"] = tipo
+    llega_est, sale_est = r["llega_estadia"], r["sale_estadia"]
+    r["noche_estadia"] = 1 if tipo == "ENTRA" else (fecha - llega_est).days + 1
+    r["noches_restantes"] = (sale_est - fecha).days if sale_est else 1
+    return r
+
+
 def _historial(conn, hasta_fecha):
-    """Cuántas cenas tuvo cada reserva en cada restaurante hasta esa fecha.
+    """Cuántas cenas tuvo cada ESTADÍA en cada restaurante hasta esa fecha.
 
     Se lee del histórico congelado, que es la única fuente confiable: recalcular
     el pasado daría resultados distintos si entre medio cambió la ocupación.
+
+    POR ESTADÍA Y NO POR RESERVA. El huésped que pasa de la 6 a la 8 tiene dos números
+    de reserva; contando por número, la rotación arrancaba de cero el día del cambio y
+    podía mandarlo a Terra Kitchen la noche 1 y la 3 de lo que para él es una sola
+    estadía. Se acumula sobre el ancla —la primera reserva de la cadena—, que es también
+    donde vive su itinerario. Para una reserva sin cambios el ancla es ella misma, así
+    que esto no cambia nada en los otros 99 casos de cada 100.
     """
+    import estadias as est
+    cadenas = est.mapa(conn)
+
+    def ancla_de(conf_no):
+        ficha = cadenas.get(str(conf_no))
+        return ficha["ancla"] if ficha else str(conf_no)
+
     conteo = {}
     for r in conn.execute(
         "SELECT conf_no, cena, era_entrada, fecha FROM restaurante_historico WHERE fecha < ?",
         (_iso(hasta_fecha),),
     ).fetchall():
         d = dict(r)
-        c = conteo.setdefault(d["conf_no"], {"tk": 0, "bosque": 0, "noches": 0,
-                                             "debe_bienvenida": False})
+        c = conteo.setdefault(ancla_de(d["conf_no"]),
+                              {"tk": 0, "bosque": 0, "noches": 0,
+                               "debe_bienvenida": False})
         if d["cena"] == TERRA:
             c["tk"] += 1
         elif d["cena"] == BOSQUE:
@@ -222,7 +288,13 @@ def _historial(conn, hasta_fecha):
             c["noches"] += 1
         # Si el día que entró no cenó en Terra Kitchen, quedó debiendo su
         # cena de bienvenida, sin importar si fue por capacidad o por balanceo.
-        if d["era_entrada"] and d["cena"] and d["cena"] != TERRA:
+        #
+        # «ERA ENTRADA» SOLO VALE EN EL ANCLA. Las noches ya congeladas antes de que se
+        # confirmara el cambio tienen marcada como entrada la llegada de la segunda
+        # mitad, que no lo era: sin esto, confirmar el cambio le inventaría al huésped
+        # una bienvenida que ya tuvo.
+        if (d["era_entrada"] and d["cena"] and d["cena"] != TERRA
+                and ancla_de(d["conf_no"]) == str(d["conf_no"])):
             c["debe_bienvenida"] = True
     return conteo
 
@@ -1058,7 +1130,10 @@ def distribuir(conn, fecha, cache=None):
 
     # Prioridad para Terra Kitchen: rezagados, entradas, en casa por rotación
     def prioridad(r):
-        h = hist.get(r["conf_no"], {})
+        # Por el ANCLA: el historial se acumula sobre la estadía entera, no sobre este
+        # número de reserva. Para una reserva sin cambio de habitación, el ancla es ella
+        # misma. Ver _historial.
+        h = hist.get(r.get("ancla") or r["conf_no"], {})
         debe = h.get("debe_bienvenida", False)
         if debe:
             # Entre rezagados, primero el que se va antes
