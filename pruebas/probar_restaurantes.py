@@ -1825,6 +1825,273 @@ def la_tarjeta_tambien_sale_como_imagen(c):
              f"y liviana ({buf.getbuffer().nbytes // 1024} KB)")
 
 
+# ---------------------------------------------------------------------------
+# El rango: cuanta gente habra en full board y en solo desayunos
+# ---------------------------------------------------------------------------
+# Lo pidio el lodge: «un filtro de fechas por rango, para saber cuantas personas vamos a
+# tener en solo desayunos y fullboard en x cantidad de meses». Se compra con eso, y la
+# compra viaja en bote: pedir de mas o de menos se paga una semana despues.
+
+def _rango_regimen(desde, hasta):
+    """El rango POR EL ENDPOINT, que es por donde entra de verdad."""
+    import main
+    return main.restaurantes_regimen(desde=desde.isoformat(), hasta=hasta.isoformat(),
+                                     user=USUARIO)
+
+
+# Como se escribe cada regimen en el reporte. Se pasa el TEXTO y no la llave a proposito:
+# el regimen lo detecta el cargador leyendo el reporte, y una prueba que lo escribiera a
+# mano en la base pasaria el dia que el detector se desenganche.
+TEXTO_DE_REGIMEN = {
+    "PENSION_COMPLETA": "PAQUETE 4N/5D+FULLBOARD",
+    "SOLO_DESAYUNO": "Paquete 4N/5D+Breakfast",
+}
+
+
+def _con_regimen(conf_no, hab, llega, noches, regimen, adl=2, nombre=None):
+    return reserva(conf_no, hab, ddmmyy(llega),
+                   ddmmyy(llega + datetime.timedelta(days=noches)),
+                   adl=adl, notas=TEXTO_DE_REGIMEN[regimen],
+                   nombre_principal=nombre or f"Huesped {conf_no}")
+
+
+def el_rango_cuenta_personas_aparte_de_las_noches_servidas(c):
+    """«Cuantas personas vamos a tener en full board» tiene DOS respuestas buenas, y la
+    pantalla tiene que dar las dos.
+
+    Dos huespedes que se quedan cinco noches son DOS personas y DIEZ desayunos. El numero
+    que sirve depende de para que se pregunta —cuanta gente recibimos, cuanto hay que
+    comprar— y dar solo el segundo llamandolo «personas» multiplica por cinco lo que se
+    le pide al proveedor. Es el error caro de esta pantalla, porque no se nota: el numero
+    es grande y plausible.
+    """
+    conn = comun.base_limpia()
+    lote = [_con_regimen(900100, "05", HOY, 5, "PENSION_COMPLETA", adl=2)]
+    cargar(lote, vistas=lote)
+    c.igual(conn.execute(
+        "SELECT regimen FROM reserva WHERE conf_no = '900100'").fetchone()[0],
+        "PENSION_COMPLETA", "el cargador le puso el regimen leyendo el reporte")
+    conn.close()
+
+    d = _rango_regimen(HOY, HOY + datetime.timedelta(days=9))
+    fb = d["totales"]["PENSION_COMPLETA"]
+    c.igual(fb["personas"], 2, "son dos personas, no diez")
+    c.igual(fb["estadias"], 1, "en una sola estadia")
+    c.igual(fb["pax"], 10, "y diez noches-huesped, que es lo que se sirve")
+
+
+def el_rango_cuenta_los_dos_rubros_por_separado(c):
+    """Los dos que pidio el lodge, cada uno con lo suyo. No se pueden mezclar: el de full
+    board come tres veces en el lodge y el de solo desayuno una, asi que sumarlos daria
+    una compra para gente que no va a comer."""
+    conn = comun.base_limpia()
+    lote = [_con_regimen(900110, "05", HOY, 2, "PENSION_COMPLETA", adl=2),
+            _con_regimen(900111, "06", HOY, 2, "SOLO_DESAYUNO", adl=3)]
+    cargar(lote, vistas=lote)
+    conn.close()
+
+    d = _rango_regimen(HOY, HOY + datetime.timedelta(days=4))
+    c.igual(d["totales"]["PENSION_COMPLETA"]["personas"], 2, "dos en full board")
+    c.igual(d["totales"]["SOLO_DESAYUNO"]["personas"], 3, "tres en solo desayunos")
+    c.igual(d["totales"]["PENSION_COMPLETA"]["pax"], 4, "cuatro comidas de full board")
+    c.igual(d["totales"]["SOLO_DESAYUNO"]["pax"], 6, "seis desayunos sueltos")
+
+
+def una_mudanza_no_duplica_gente_en_el_rango(c):
+    """El huesped que pasa de la 6 a la 8 tiene DOS numeros de reserva y es UNA persona.
+
+    Y el caso que de verdad duele es el del traslape, que el lodge pacta a menudo: el
+    huesped tiene las dos habitaciones la noche del cambio para mover el equipaje. Sin
+    mirar la estadia, esa noche el rango lo cuenta dos veces —cuatro pax donde hay dos—
+    y encima lo cuenta como dos personas distintas en el total del mes.
+
+    Se apoya en la MISMA definicion de estadia que usan el bote y la hoja del dia. Si el
+    comedor decidiera por su cuenta quien se muda, el mismo huesped podria viajar una vez
+    y comer dos.
+    """
+    import estadias as est
+    conn = comun.base_limpia()
+    # Sale de la 6 el dia +3 y entra a la 8 el +2: una noche con las dos habitaciones.
+    lote = [_con_regimen(900120, "06", HOY, 3, "PENSION_COMPLETA",
+                         adl=2, nombre="Tillman, John"),
+            _con_regimen(900121, "08", HOY + datetime.timedelta(days=2), 2,
+                         "PENSION_COMPLETA", adl=2, nombre="Tillman, John")]
+    cargar(lote, vistas=lote)
+    est.ligar(conn, "900120", "900121", usuario="pruebas")
+    est.avisar(conn)
+    conn.commit()
+    conn.close()
+
+    d = _rango_regimen(HOY, HOY + datetime.timedelta(days=6))
+    fb = d["totales"]["PENSION_COMPLETA"]
+    c.igual(fb["personas"], 2, "sigue siendo una pareja, no dos parejas")
+    c.igual(fb["estadias"], 1, "y una sola estadia, aunque sean dos reservas")
+    # Dia por dia: la noche del traslape cuenta UNA vez, no dos.
+    por_dia = {x["fecha"]: x["resumen"].get("PENSION_COMPLETA", {}).get("pax", 0)
+               for x in d["dias"]}
+    traslape = (HOY + datetime.timedelta(days=2)).isoformat()
+    c.igual(por_dia[traslape], 2,
+            "la noche del cambio se sirve a dos personas, no a cuatro")
+    c.igual(fb["pax"], 8, "y en todo el rango son ocho noches-huesped, no diez")
+
+
+def si_la_estadia_encoge_se_cuenta_a_todos_los_que_estuvieron(c):
+    """La pareja llega a la 6 y a la 8 sigue uno solo: el otro se fue antes. En el rango
+    siguen siendo DOS personas, porque las dos estuvieron.
+
+    Se guarda el mayor pax de la estadia y no el ultimo: quedarse con el ultimo contaria
+    de menos a una familia que si estuvo entera, y es el numero con el que se compra.
+    Las noches servidas no se tocan — esas se cuentan dia por dia y ya bajan solas."""
+    import estadias as est
+    conn = comun.base_limpia()
+    lote = [_con_regimen(900150, "06", HOY, 2, "PENSION_COMPLETA",
+                         adl=2, nombre="Reed, Ana"),
+            _con_regimen(900151, "08", HOY + datetime.timedelta(days=2), 2,
+                         "PENSION_COMPLETA", adl=1, nombre="Reed, Ana")]
+    cargar(lote, vistas=lote)
+    est.ligar(conn, "900150", "900151", usuario="pruebas")
+    est.avisar(conn)
+    conn.commit()
+    conn.close()
+
+    d = _rango_regimen(HOY, HOY + datetime.timedelta(days=6))
+    fb = d["totales"]["PENSION_COMPLETA"]
+    c.igual(fb["personas"], 2, "estuvieron dos, aunque solo una siguiera")
+    # Dos noches de dos + dos noches de una.
+    c.igual(fb["pax"], 6, "pero se sirven seis comidas, no ocho: eso si baja")
+
+
+def el_rango_se_agrupa_por_mes(c):
+    """Mirar seis meses dia por dia son ciento ochenta filas: no se lee, se cierra. Lo que
+    se compra se compra por mes, asi que el mes es la fila.
+
+    Y el total del rango NO es la suma de los meses en personas: quien llega el 26 de
+    febrero y se va el 2 de marzo esta en los dos meses y es una sola persona. Es una
+    resta que alguien va a hacer mirando la pantalla, asi que tiene que estar bien de los
+    dos lados — y dicho, que es la otra mitad.
+    """
+    conn = comun.base_limpia()
+    # Un ano adelante para que las fechas caigan donde se quiere sin depender de hoy.
+    entra = datetime.date(HOY.year + 1, 2, 26)
+    lote = [_con_regimen(900130, "05", entra, 4, "PENSION_COMPLETA", adl=2)]
+    cargar(lote, vistas=lote)
+    conn.close()
+
+    d = _rango_regimen(datetime.date(HOY.year + 1, 2, 1),
+                       datetime.date(HOY.year + 1, 3, 31))
+    meses = {m["mes"]: m for m in d["meses"]}
+    c.igual(sorted(meses), [f"{HOY.year + 1}-02", f"{HOY.year + 1}-03"],
+            "el rango sale partido en los dos meses")
+    c.igual(meses[f"{HOY.year + 1}-02"]["etiqueta"], f"febrero {HOY.year + 1}",
+            "con el mes escrito como se lee, no como clave")
+
+    feb = meses[f"{HOY.year + 1}-02"]["resumen"]["PENSION_COMPLETA"]
+    mar = meses[f"{HOY.year + 1}-03"]["resumen"]["PENSION_COMPLETA"]
+    c.igual(feb["pax"], 6, "tres noches de febrero por dos personas")
+    c.igual(mar["pax"], 2, "y una de marzo")
+    c.igual(feb["personas"], 2, "la pareja esta en febrero")
+    c.igual(mar["personas"], 2, "y tambien en marzo: no se parte por la mitad")
+
+    total = d["totales"]["PENSION_COMPLETA"]
+    c.igual(total["pax"], feb["pax"] + mar["pax"],
+            "en noches-huesped el total SI es la suma de los meses")
+    c.igual(total["personas"], 2,
+            "en personas NO: la misma pareja no son cuatro por cruzar un mes")
+
+    # Y los meses cuadran con los dias, que es de donde salen.
+    por_mes = {}
+    for dia in d["dias"]:
+        por_mes[dia["fecha"][:7]] = por_mes.get(dia["fecha"][:7], 0) \
+            + dia["resumen"].get("PENSION_COMPLETA", {}).get("pax", 0)
+    c.igual(por_mes, {f"{HOY.year + 1}-02": 6, f"{HOY.year + 1}-03": 2},
+            "cada mes suma exactamente lo que suman sus dias")
+
+
+def el_rango_llega_al_ano_y_avisa_cuando_recorta(c):
+    """Con el tope viejo de 92 dias no se llegaba ni a la mitad de la temporada, y lo que
+    se pidio fue «x cantidad de meses». Lo que no puede pasar es que un rango mas largo
+    se recorte EN SILENCIO: el numero saldria bajo y parecería bueno."""
+    conn = comun.base_limpia()
+    conn.close()
+
+    d = _rango_regimen(HOY, HOY + datetime.timedelta(days=365))
+    c.igual(len(d["dias"]), 366, "un ano entero se cuenta completo")
+    c.igual(d["recortado"], False, "y no hace falta recortarlo")
+
+    largo = _rango_regimen(HOY, HOY + datetime.timedelta(days=800))
+    c.igual(largo["recortado"], True, "mas alla del tope se recorta")
+    c.igual(len(largo["dias"]), largo["tope_dias"],
+            "hasta el tope exacto, y la pantalla sabe cual es para decirlo")
+
+
+def un_rango_largo_no_arrastra_la_lista_de_quien_es_quien(c):
+    """La lista de habitacion por habitacion y dia por dia solo viaja en los rangos
+    cortos. Un ano serian miles de filas que nadie abre, bajando por el internet del
+    lodge — y los totales, que son lo que se mira, no cambian ni un pax."""
+    conn = comun.base_limpia()
+    lote = [_con_regimen(900140, "05", HOY, 3, "PENSION_COMPLETA", adl=2)]
+    cargar(lote, vistas=lote)
+    conn.close()
+
+    corto = _rango_regimen(HOY, HOY + datetime.timedelta(days=6))
+    c.igual(corto["con_lista"], True, "un rango corto trae el detalle")
+    c.cierto(corto["dias"][0]["categorias"].get("PENSION_COMPLETA"),
+             "y ahi esta quien es quien")
+
+    largo = _rango_regimen(HOY, HOY + datetime.timedelta(days=120))
+    c.igual(largo["con_lista"], False, "uno largo no lo trae")
+    c.igual([x for x in largo["dias"] if x["categorias"]], [],
+            "ningun dia arrastra la lista")
+    c.igual(largo["totales"]["PENSION_COMPLETA"]["pax"],
+            corto["totales"]["PENSION_COMPLETA"]["pax"],
+            "y los totales son los mismos: lo que se quita es el detalle, no el conteo")
+
+
+def el_filtro_de_rango_esta_donde_se_encuentra_y_cuenta_los_dos_rubros(c):
+    """El filtro ya existia, escondido debajo de la lista de habitaciones: con el lodge
+    lleno habia que pasar veinte filas para llegar a el, y se pidio como si no existiera.
+    Sube arriba del detalle.
+
+    Y cuenta LOS DOS RUBROS que se pidieron, no las cinco categorias: cinco columnas no
+    caben en el telefono con el que se mira esto."""
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+
+    c.cierto('const RUBROS_RANGO = ["PENSION_COMPLETA", "SOLO_DESAYUNO"]' in pantalla,
+             "los dos rubros estan nombrados en un solo sitio")
+    c.cierto("const cols = soloEste ? [soloEste] : RUBROS_RANGO;" in pantalla,
+             "y son los que el rango enseña cuando no se eligio uno")
+    # Estrechar la tabla de arriba no puede quitarle a nadie lo que ya miraba: el dia por
+    # dia, que va plegado, sigue enseñando todos los regimenes que haya.
+    c.cierto("const colsDia = soloEste ? [soloEste] : ORDEN_REGIMEN.filter(r => d.totales[r]);"
+             in pantalla,
+             "el dia por dia sigue enseñando todos los regimenes, como antes")
+    c.cierto("${colsDia.map(r => `<th>${nombre(r)}</th>`).join(\"\")}" in pantalla,
+             "y es el que usa esa tabla, no el estrecho")
+    c.cierto("function rangoDeMeses(" in pantalla, "hay botones de meses")
+    c.cierto("[1, 3, 6, 12].map" in pantalla, "de 1, 3, 6 y 12 meses")
+    c.cierto("function masMesesISO(" in pantalla,
+             "y la fecha final se calcula en meses, no en dias sueltos")
+
+    # El filtro vive DENTRO del detalle del regimen y ARRIBA de la lista: es lo que hace
+    # que se encuentre. Si vuelve a bajar, esta prueba lo dice.
+    cuerpo = pantalla.split("function detalleRegimen(soloEste)")[1]
+    cuerpo = cuerpo.split("function rangoDeMeses(")[0]
+    for pieza in ('id="rg-desde"', 'id="rg-hasta"', 'id="rg-rango"'):
+        c.cierto(pieza in cuerpo, f"{pieza} esta en el detalle del regimen")
+    # Con `.find()` y no `.index()`: si la pieza no esta, esto tiene que dar un FALLO que
+    # se lea, no una excepcion que tape de que iba la prueba.
+    donde_rango = cuerpo.find('id="rg-rango"')
+    donde_lista = cuerpo.find("etiquetaGrupo(x.conf_no)")
+    c.cierto(0 <= donde_rango < donde_lista,
+             "y va ARRIBA de la lista de habitaciones, no al final")
+
+    # Las dos cifras se enseñan juntas: una sola se lee como la otra.
+    c.cierto("pax-noche" in pantalla and "personas" in pantalla,
+             "la pantalla distingue personas de noches servidas")
+
+
 PRUEBAS = [
     el_reparto_automatico_no_parte_un_grupo,
     mover_una_habitacion_del_grupo_las_mueve_todas,
@@ -1849,6 +2116,14 @@ PRUEBAS = [
     el_comedor_del_staff_va_por_comida,
     el_comedor_del_staff_esta_en_la_pantalla_y_se_puede_deshacer,
     el_boton_de_solo_desayunos_usa_el_mismo_detalle_que_full_board,
+    el_rango_cuenta_personas_aparte_de_las_noches_servidas,
+    el_rango_cuenta_los_dos_rubros_por_separado,
+    una_mudanza_no_duplica_gente_en_el_rango,
+    si_la_estadia_encoge_se_cuenta_a_todos_los_que_estuvieron,
+    el_rango_se_agrupa_por_mes,
+    el_rango_llega_al_ano_y_avisa_cuando_recorta,
+    un_rango_largo_no_arrastra_la_lista_de_quien_es_quien,
+    el_filtro_de_rango_esta_donde_se_encuentra_y_cuenta_los_dos_rubros,
     a_la_tercera_mesa_de_la_misma_hora_se_avisa,
     un_grupo_es_UNA_mesa_y_no_dispara_el_aviso,
     el_aviso_mira_SOLO_el_mismo_restaurante,

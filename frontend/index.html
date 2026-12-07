@@ -736,6 +736,21 @@ function finMesSiguienteISO() {
   const d = new Date(new Date().getFullYear(), new Date().getMonth()+2, 0);
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
+// El último día de un rango de N MESES que empieza en `iso`. «Tres meses desde el 7 de
+// diciembre» termina el 6 de marzo, no el 7: el rango incluye las dos puntas, y si
+// terminara el 7 ese día se contaría en los dos rangos seguidos.
+//
+// El 31 necesita cuidado aparte: sumarle un mes a un 31 de enero da el 3 de marzo
+// —febrero no tiene 31 y el navegador se pasa de largo— y el rango saldría más largo de
+// lo que se pidió. Cuando eso ocurre se retrocede al último día del mes que tocaba.
+function masMesesISO(iso, n) {
+  const d = new Date(iso + "T00:00:00");
+  const dia = d.getDate();
+  d.setMonth(d.getMonth() + n);
+  if (d.getDate() !== dia) d.setDate(0);
+  d.setDate(d.getDate() - 1);
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
 
 // Cada pantalla tiene su PROPIO filtro de fechas, independiente de las demás:
 // si eliges una fecha en Reservas, no afecta a Transporte ni a Agenda.
@@ -6676,6 +6691,17 @@ const NOMBRE_REGIMEN = {
   SIN_DATO: "El PDF no indicó el régimen",
 };
 
+// LOS DOS RUBROS QUE SE CUENTAN POR RANGO. Lo pidió el lodge: «cuántas personas vamos a
+// tener en solo desayunos y fullboard en x cantidad de meses, que aplique solo para
+// estos 2 rubros».
+//
+// Son los dos que deciden la compra: el de full board come tres veces en el lodge y el
+// de solo desayuno una, así que entre los dos está casi toda la diferencia de lo que hay
+// que traer en bote. Las otras tres categorías siguen saliendo en la lista del día —ahí
+// se usan para servir— pero no en el rango: cinco columnas no caben en el teléfono con
+// el que se mira esto, y ninguna de las tres cambia un pedido.
+const RUBROS_RANGO = ["PENSION_COMPLETA", "SOLO_DESAYUNO"];
+
 // Las restricciones alimentarias de quien come esta noche.
 //
 // Se muestran POR ESTADÍA, no por la fecha de la amenidad: una alergia no es de un día.
@@ -7261,6 +7287,24 @@ function detalleRegimen(soloEste) {
       soloEste ? NOMBRE_REGIMEN[soloEste] : "Régimen de comidas"} · ${F.fecha}</p>
     <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
       Habitaciones que comen en el lodge ese día: quien entra y quien está en casa.</p>
+
+    <!-- EL RANGO VA ARRIBA, no al final. Estaba debajo de la lista de habitaciones y con
+         el lodge lleno había que pasar veinte filas para llegar a él: se pidió como si
+         no existiera. Lo que se mira a diario es la lista de abajo; lo que hay que poder
+         ENCONTRAR es esto, que se usa una vez al mes y desde el menú de nadie. -->
+    <div class="filterbar" style="background:var(--card-alt,#F4F1E8);border:1px solid var(--border);
+         border-radius:var(--r-sm);padding:9px 11px;margin:0 0 10px;gap:6px;flex-wrap:wrap;">
+      <span style="font-size:12.5px;font-weight:600;">Cuántos habrá:</span>
+      <input type="date" id="rg-desde" value="${F.fecha}">
+      <span style="font-size:12px;color:var(--muted);">a</span>
+      <input type="date" id="rg-hasta" value="${masMesesISO(F.fecha, 3)}">
+      <button class="btn" onclick="verRegimenRango('${soloEste || ""}')">Contar</button>
+      <span style="font-size:12px;color:var(--muted);">o</span>
+      ${[1, 3, 6, 12].map(m => `<button class="btn" onclick="rangoDeMeses(${m}, '${
+        soloEste || ""}')">${m} ${m === 1 ? "mes" : "meses"}</button>`).join("")}
+    </div>
+    <div id="rg-rango"></div>
+
     ${!grupos.length ? `<p class="empty" style="padding:14px 0;">Ninguna habitación de
       las que comen hoy tiene este régimen.<small>Si una debería tenerlo, se corrige en
       Opera: la nota de la reserva manda sobre el plan de tarifa.</small></p>` : ""}
@@ -7282,45 +7326,122 @@ function detalleRegimen(soloEste) {
           <td>${x.tipo === 'ENTRA' ? '<span class="est est-ent">entra</span>' : ''}</td>
         </tr>`).join("")}
       </table>`).join("")}
-
-    <div class="filterbar" style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px;">
-      <span style="font-size:12.5px;color:var(--muted);">Ver por rango:</span>
-      <input type="date" id="rg-desde" value="${F.fecha}">
-      <input type="date" id="rg-hasta" value="${masDiasISO(7)}">
-      <button class="btn" onclick="verRegimenRango('${soloEste || ""}')">Ver rango</button>
-    </div>
-    <div id="rg-rango"></div>
   </div>`;
 }
+
+// Los botones de meses. Cuentan DESDE LA FECHA QUE SE ESTÁ MIRANDO, no desde hoy: quien
+// se para en el 1 de marzo para planear la temporada quiere tres meses desde marzo, no
+// tres meses desde el día en que abrió la pantalla.
+function rangoDeMeses(n, soloEste) {
+  const desde = document.getElementById("rg-desde").value || FILTROS.restaurantes.fecha;
+  document.getElementById("rg-desde").value = desde;
+  document.getElementById("rg-hasta").value = masMesesISO(desde, n);
+  verRegimenRango(soloEste);
+}
+
+// Una casilla que falta es un cero, no un hueco. Sin esto, un mes sin nadie en solo
+// desayunos dejaba la celda vacía y se leía como que la pantalla falló.
+const CASILLA_REGIMEN_VACIA = {habitaciones: 0, pax: 0, personas: 0, estadias: 0};
 
 async function verRegimenRango(soloEste) {
   const desde = document.getElementById("rg-desde").value;
   const hasta = document.getElementById("rg-hasta").value;
   const caja = document.getElementById("rg-rango");
+  if (!desde || !hasta) {
+    caja.innerHTML = `<p class="empty" style="padding:12px;">Faltan las fechas del rango.</p>`;
+    return;
+  }
   caja.innerHTML = `<p class="empty" style="padding:12px;">Contando…</p>`;
-  const d = await (await fetchAuth(`${API}/api/restaurantes/regimen?desde=${desde}&hasta=${hasta}`)).json();
-  // Con un régimen elegido, el rango enseña solo esa columna: quien abrió «Solo
-  // desayunos» para contar los suyos no tiene por qué buscarlos entre cinco columnas.
-  const cols = ORDEN_REGIMEN.filter(r => d.totales[r] && (!soloEste || r === soloEste));
+  let d;
+  try {
+    const resp = await fetchAuth(
+      `${API}/api/restaurantes/regimen?desde=${desde}&hasta=${hasta}`);
+    if (!resp.ok) throw new Error(`el servidor respondió ${resp.status}`);
+    d = await resp.json();
+  } catch (e) {
+    // Un rango de meses tarda, y el internet del lodge se cae. Sin esto la pantalla se
+    // quedaba en «Contando…» para siempre y no había forma de saber si seguía contando.
+    if (document.body.contains(caja)) {
+      caja.innerHTML = `<p class="empty" style="padding:12px;">No se pudo contar el rango.
+        <small>${escaparHTML(e.message || e)}</small></p>`;
+    }
+    return;
+  }
+  // Contar un año tarda alrededor de un segundo, y en ese segundo se puede haber cambiado
+  // de día o cerrado la tarjeta: el panel que se iba a llenar ya no existe. Sin mirarlo,
+  // la respuesta llega y revienta sobre un elemento nulo.
+  if (!document.body.contains(caja)) return;
+  // Con un régimen elegido, solo ese. Sin elegir, los dos rubros de compras —y SIEMPRE
+  // los dos, aunque uno venga en cero.
+  const cols = soloEste ? [soloEste] : RUBROS_RANGO;
+  // El dia por dia sigue enseñando TODOS los regímenes que haya, como antes. Va plegado,
+  // así que no le quita sitio a lo que se pidió, y quien lo abría para mirar los que no
+  // son de compras —el «sin dato», que son reservas por corregir en Opera— no se queda
+  // sin eso por haber estrechado la tabla de arriba.
+  const colsDia = soloEste ? [soloEste] : ORDEN_REGIMEN.filter(r => d.totales[r]);
+  const casilla = (resumen, r) =>
+    Object.assign({}, CASILLA_REGIMEN_VACIA, (resumen || {})[r] || {});
+  const nombre = r => (NOMBRE_REGIMEN[r] || r).split(" · ")[0];
+  const celda = v => `${v.personas} pers. <span style="font-size:11px;color:var(--muted);">·
+    ${v.pax} pax-noche</span>`;
+
   caja.innerHTML = `
-    <p style="font-weight:600;font-size:13px;margin:14px 0 4px;">Del ${d.desde} al ${d.hasta}</p>
-    <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px;">
-      Cada día cuenta aparte: quien se queda tres noches suma tres veces, que es lo que
-      importa para el servicio.${d.recortado ? " El rango se recortó a 92 días." : ""}</p>
-    <table>
-      <tr><th>Fecha</th>${cols.map(r => `<th>${NOMBRE_REGIMEN[r].split(" · ")[0]}</th>`).join("")}</tr>
-      ${d.dias.map(dia => `<tr>
-        <td>${dia.fecha}</td>
+    <div style="border:1px solid var(--border);border-radius:var(--r-sm);padding:11px 12px;margin:0 0 14px;">
+      <p style="font-weight:600;font-size:13px;margin:0 0 2px;">Del ${d.desde} al ${d.hasta}
+        <span style="font-weight:400;color:var(--muted);">· ${d.dias.length} días</span></p>
+      ${d.recortado ? `<p style="font-size:11.5px;color:var(--warn-text);margin:2px 0 0;">
+        El rango se recortó a ${d.tope_dias} días.</p>` : ""}
+
+      <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:9px 0 0;">
         ${cols.map(r => {
-          const v = dia.resumen[r];
-          return `<td>${v ? `${v.pax} pax <span style="font-size:11px;color:var(--muted);">(${v.habitaciones} hab.)</span>` : "—"}</td>`;
+          const t = casilla(d.totales, r);
+          return `<div class="stat">
+            <p class="stat-label">${nombre(r)}</p>
+            <p class="stat-value">${t.personas}</p>
+            <p style="font-size:11px;color:var(--muted);margin:2px 0 0;">
+              personas · ${t.pax} pax-noche</p></div>`;
         }).join("")}
-      </tr>`).join("")}
-      <tr style="font-weight:600;background:var(--surface-2, #F3F1EA);">
-        <td>Total</td>
-        ${cols.map(r => `<td>${d.totales[r].pax} pax <span style="font-size:11px;">(${d.totales[r].habitaciones} hab.)</span></td>`).join("")}
-      </tr>
-    </table>`;
+      </div>
+
+      <!-- LAS DOS CIFRAS, SIEMPRE JUNTAS Y SIEMPRE EXPLICADAS. «Cuántas personas vamos a
+           tener» tiene dos respuestas buenas, y la que sirve depende de para qué se
+           pregunta. Enseñar una sola sin decir cuál es la forma segura de que alguien
+           le pida al proveedor cinco veces lo que necesita. -->
+      <p style="font-size:11.5px;color:var(--muted);margin:9px 0 0;line-height:1.45;">
+        <strong>Personas</strong> es gente distinta: quien se queda cinco noches cuenta
+        una vez. <strong>Pax-noche</strong> es lo que se sirve: ese mismo huésped son
+        cinco desayunos. Para comprar, el que manda es el segundo.</p>
+
+      <table style="margin-top:10px;">
+        <tr><th>Mes</th>${cols.map(r => `<th>${nombre(r)}</th>`).join("")}</tr>
+        ${(d.meses || []).map(m => `<tr>
+          <td>${escaparHTML(m.etiqueta)}</td>
+          ${cols.map(r => `<td>${celda(casilla(m.resumen, r))}</td>`).join("")}
+        </tr>`).join("")}
+        <tr style="font-weight:600;background:var(--surface-2, #F3F1EA);">
+          <td>Todo el rango</td>
+          ${cols.map(r => `<td>${celda(casilla(d.totales, r))}</td>`).join("")}
+        </tr>
+      </table>
+      <p style="font-size:11px;color:var(--muted);margin:5px 0 0;line-height:1.4;">
+        La fila de abajo no es la suma de los meses en personas, y está bien: quien llega
+        el 28 de febrero y se va el 3 de marzo sale en los dos meses y es una sola
+        persona. En pax-noche sí suma.</p>
+
+      <details style="margin-top:10px;">
+        <summary style="font-size:12.5px;cursor:pointer;">Ver día por día</summary>
+        <table style="margin-top:6px;">
+          <tr><th>Fecha</th>${colsDia.map(r => `<th>${nombre(r)}</th>`).join("")}</tr>
+          ${d.dias.map(dia => `<tr>
+            <td>${dia.fecha}</td>
+            ${colsDia.map(r => {
+              const v = casilla(dia.resumen, r);
+              return `<td>${v.pax ? `${v.pax} pax <span style="font-size:11px;color:var(--muted);">(${v.habitaciones} hab.)</span>` : "—"}</td>`;
+            }).join("")}
+          </tr>`).join("")}
+        </table>
+      </details>
+    </div>`;
 }
 
 function detalleRest(cual) {

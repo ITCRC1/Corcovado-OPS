@@ -8884,10 +8884,34 @@ def restaurantes_cena_privada(payload: dict, user: dict = Depends(current_user))
     return {"status": "ok"}
 
 
+# Cuántos días como mucho puede abarcar el rango de régimen. El lodge mira MESES para
+# comprar —«cuántas personas vamos a tener en solo desayunos y full board en x cantidad
+# de meses»— y con 92 días no se llegaba ni a la mitad de la temporada.
+#
+# No es caro: las reservas se leen UNA vez para todo el rango y cada día solo recorre esa
+# lista que ya está en memoria. Medido sobre una tabla de 6000 reservas —más de las que
+# el lodge llega a tener— un año entero son 1,05 s y 101 KB de respuesta.
+TOPE_DIAS_REGIMEN = 400
+
+# Hasta aquí viaja el detalle de QUIÉNES son, habitación por habitación y día por día.
+# Más allá nadie lo lee, y pesa: con la lista son ~1,8 KB por día, así que un año serían
+# unos 700 KB bajando por el internet del lodge para una tabla de la que solo se miran
+# los totales del mes. Sin ella, ese mismo año son 101 KB.
+TOPE_DIAS_CON_LISTA = 31
+
+
+def _sumar_regimen(destino, resumen):
+    """Acumula el resumen de un día sobre un acumulador (el del mes o el del rango)."""
+    for clave, valor in resumen.items():
+        acum = destino.setdefault(clave, {"habitaciones": 0, "pax": 0})
+        acum["habitaciones"] += valor["habitaciones"]
+        acum["pax"] += valor["pax"]
+
+
 @app.get("/api/restaurantes/regimen")
 def restaurantes_regimen(fecha: str = None, desde: str = None, hasta: str = None,
                          user: dict = Depends(exige("restaurantes"))):
-    """Quiénes tienen las comidas incluidas y quiénes no, día por día.
+    """Quiénes tienen las comidas incluidas y quiénes no, día por día y mes por mes.
 
     Para un solo día basta con lo que ya devuelve /api/restaurantes; esto existe para
     poder mirar un rango: cuántos huéspedes con pensión completa hay cada día de la
@@ -8895,8 +8919,26 @@ def restaurantes_regimen(fecha: str = None, desde: str = None, hasta: str = None
 
     Se cuentan los que comen ese día —quien entra y quien está en casa—, igual que el
     reparto. Los que salen no cuentan: el bote se va de madrugada.
+
+    DOS CIFRAS DISTINTAS, Y HAY QUE DAR LAS DOS. «Cuántas personas vamos a tener en
+    full board en marzo» tiene dos respuestas buenas y una mala:
+
+      · `pax`          noches-huésped. Es lo que se SIRVE y lo que se compra: quien se
+                       queda cinco noches son cinco desayunos.
+      · `personas`     gente distinta. Es lo que se RECIBE: ese mismo huésped es una
+                       persona, no cinco.
+
+    La mala es dar solo la primera y leerla como gente: el número sale cinco veces más
+    grande de lo que es, y con eso se le pide al proveedor. Van las dos, nombradas
+    distinto, para que no haya que adivinar cuál se está mirando.
+
+    Las personas se cuentan por ESTADÍA y no por número de reserva: el huésped que se
+    muda de la 6 a la 8 tiene dos reservas y es una sola persona. Es la misma definición
+    de estadía que usan el bote y la hoja del día —ver estadias.py—, que es justo lo que
+    evita que el comedor cuente a nadie dos veces.
     """
     import restaurantes as rest
+    import traducciones as tr
 
     hoy = datetime.date.today()
     if fecha:
@@ -8906,22 +8948,27 @@ def restaurantes_regimen(fecha: str = None, desde: str = None, hasta: str = None
         fin = datetime.date.fromisoformat(hasta) if hasta else inicio
     if fin < inicio:
         inicio, fin = fin, inicio
-    # Tope de tres meses: cada día es una lectura aparte y nadie planea más allá.
-    TOPE_DIAS = 92
-    recortado = (fin - inicio).days + 1 > TOPE_DIAS
+    recortado = (fin - inicio).days + 1 > TOPE_DIAS_REGIMEN
     if recortado:
-        fin = inicio + datetime.timedelta(days=TOPE_DIAS - 1)
+        fin = inicio + datetime.timedelta(days=TOPE_DIAS_REGIMEN - 1)
+    con_lista = (fin - inicio).days + 1 <= TOPE_DIAS_CON_LISTA
 
     conn = get_connection()
     try:
-        dias, totales = [], {}
-        d = inicio
+        dias, totales, meses = [], {}, {}
+        # régimen -> mes -> {estadía: pax}. Se guarda la estadía y no un contador para
+        # poder contar gente distinta sin repetirla: la misma clave en dos días del mes
+        # es la misma persona, y al sumar los meses para el total se repite la operación
+        # sobre la unión, no sobre las sumas.
+        quienes = {}
         # Las reservas se leen una sola vez para todo el rango. Antes era una lectura de
         # la tabla completa por cada día: pedir tres meses eran 92 recorridos de toda la
-        # historia de reservas. El tope de 92 días sigue puesto igual.
+        # historia de reservas.
         cache = {}
+        d = inicio
         while d <= fin:
             entradas, en_casa, _ = rest._reservas_del_dia(conn, d, cache)
+            clave_mes = d.strftime("%Y-%m")
             categorias = {}
             for r in entradas + en_casa:
                 clave = r.get("regimen") or "SIN_DATO"
@@ -8930,26 +8977,64 @@ def restaurantes_regimen(fecha: str = None, desde: str = None, hasta: str = None
                     "nombre": r["nombre_principal"], "pax": r["pax"],
                     "tipo": r["tipo"],
                 })
+                vistos = quienes.setdefault(clave, {}).setdefault(clave_mes, {})
+                ancla = str(r.get("ancla") or r["conf_no"])
+                # El mayor pax de la estadía, no el último: una mudanza puede dejar la
+                # segunda mitad con menos gente y quedarse con ese número sería contar
+                # de menos a una familia que sí estuvo entera.
+                vistos[ancla] = max(vistos.get(ancla, 0), r["pax"])
             resumen = {k: {"habitaciones": len(v), "pax": sum(x["pax"] for x in v)}
                        for k, v in categorias.items()}
-            for k, v in resumen.items():
-                acum = totales.setdefault(k, {"habitaciones": 0, "pax": 0})
-                acum["habitaciones"] += v["habitaciones"]
-                acum["pax"] += v["pax"]
+            _sumar_regimen(totales, resumen)
+            mes = meses.setdefault(clave_mes, {"dias": 0, "resumen": {}})
+            mes["dias"] += 1
+            _sumar_regimen(mes["resumen"], resumen)
             dias.append({"fecha": d.isoformat(), "resumen": resumen,
-                         "categorias": categorias})
+                         "categorias": categorias if con_lista else {}})
             d += datetime.timedelta(days=1)
     finally:
         conn.close()
 
+    # La gente distinta, una vez por mes y una vez para todo el rango. El total NO es la
+    # suma de los meses: quien llega el 28 de febrero y se va el 3 de marzo está en los
+    # dos meses y es una sola persona.
+    for regimen, por_mes in quienes.items():
+        del_rango = {}
+        for clave_mes, vistos in por_mes.items():
+            casilla = meses[clave_mes]["resumen"].setdefault(
+                regimen, {"habitaciones": 0, "pax": 0})
+            casilla["personas"] = sum(vistos.values())
+            casilla["estadias"] = len(vistos)
+            for ancla, pax in vistos.items():
+                del_rango[ancla] = max(del_rango.get(ancla, 0), pax)
+        casilla = totales.setdefault(regimen, {"habitaciones": 0, "pax": 0})
+        casilla["personas"] = sum(del_rango.values())
+        casilla["estadias"] = len(del_rango)
+
+    nombres = tr.MESES["es"]
+    lista_meses = []
+    for clave_mes in sorted(meses):
+        anio, numero = clave_mes.split("-")
+        lista_meses.append({
+            "mes": clave_mes,
+            "etiqueta": f"{nombres[int(numero) - 1]} {anio}",
+            "dias": meses[clave_mes]["dias"],
+            "resumen": meses[clave_mes]["resumen"],
+        })
+
     return {
         "desde": inicio.isoformat(), "hasta": fin.isoformat(),
         "dias": dias,
-        # En un rango los totales suman noche-huésped, no personas distintas: alguien
-        # que se queda tres noches cuenta tres veces. Es lo que sirve para el servicio.
+        "meses": lista_meses,
+        # `pax` suma noches-huésped y `personas` cuenta gente distinta. Ver el docstring:
+        # son dos preguntas distintas y las dos se hacen en el lodge.
         "totales": totales,
         "textos": rest.TEXTO_REGIMEN,
         "recortado": recortado,
+        "tope_dias": TOPE_DIAS_REGIMEN,
+        # Si es falso, `dias[].categorias` viene vacío: el rango es largo y la lista de
+        # quién es quién no viaja. Los totales y los resúmenes no cambian.
+        "con_lista": con_lista,
     }
 
 
