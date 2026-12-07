@@ -37,9 +37,11 @@ la prenda y el plazo del mismo día: cambiar la lista o el IVA afecta a los pedi
 nunca a los ya cotizados.
 """
 import os
-import json
+import re
 import secrets
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
+
+import config_archivo
 
 CONFIG_PATH = os.path.join(
     os.environ.get("HOTEL_DATA_DIR") or os.path.join(os.path.dirname(__file__), "..", "data"),
@@ -93,19 +95,20 @@ ESTADOS_ABIERTOS = ("SOLICITADO", "CONFIRMADO", "RECOGIDO")
 # Configuración
 # ---------------------------------------------------------------------------
 
-def cargar_config():
+def _leer_config():
+    """La configuración y EN QUÉ ESTADO estaba el archivo. Ver config_archivo."""
     cfg = dict(CONFIG_POR_DEFECTO)
-    if os.path.exists(CONFIG_PATH):
-        try:
-            with open(CONFIG_PATH, encoding="utf-8-sig") as f:
-                guardada = json.load(f)
-            if isinstance(guardada, dict):
-                cfg.update({k: v for k, v in guardada.items() if k in CONFIG_POR_DEFECTO})
-        except (OSError, ValueError):
-            # Un archivo torcido no puede dejar a housekeeping sin horario: se siguen
-            # usando los valores por defecto.
-            pass
-    return cfg
+    guardada, estado = config_archivo.leer(CONFIG_PATH)
+    if isinstance(guardada, dict):
+        cfg.update({k: v for k, v in guardada.items() if k in CONFIG_POR_DEFECTO})
+    return cfg, estado
+
+
+def cargar_config():
+    """Un archivo torcido no puede dejar a housekeeping sin horario: se siguen usando
+    los valores por defecto. Quien necesite saber que estaba torcido —porque va a
+    escribir un secreto encima— usa _leer_config()."""
+    return _leer_config()[0]
 
 
 def _escribir_config(cfg):
@@ -114,10 +117,8 @@ def _escribir_config(cfg):
     La usa el enlace general: cambiarlo no tiene nada que ver con el horario, y pasarlo
     por guardar_config() lo obligaría a revalidar horas que nadie tocó.
     """
-    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in cfg.items() if k in CONFIG_POR_DEFECTO},
-                  f, ensure_ascii=False, indent=2)
+    config_archivo.escribir(
+        CONFIG_PATH, {k: v for k, v in cfg.items() if k in CONFIG_POR_DEFECTO})
     return cfg
 
 
@@ -176,10 +177,7 @@ def guardar_config(cfg):
             "La hora tope tiene que caer dentro del horario de recolección: si está "
             "fuera, o no la alcanza nadie o la alcanzan todos.")
 
-    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(limpia, f, ensure_ascii=False, indent=2)
-    return limpia
+    return config_archivo.escribir(CONFIG_PATH, limpia)
 
 
 # ---------------------------------------------------------------------------
@@ -441,17 +439,67 @@ def token_general(crear=True):
     El código va en la configuración y no en una tabla porque es UNO solo. Se puede
     cambiar desde la pantalla, y al cambiarlo el anterior deja de servir — que es lo que
     hace falta si el enlace se filtra fuera del hotel.
+
+    NO SE ACUÑA UNO NUEVO SOBRE UN ARCHIVO QUE NO SE PUDO LEER. Es la línea que convirtió
+    un enlace roto en un enlace perdido: el archivo de configuración quedó ilegible tras
+    un despliegue, aquí no se miraba, y la primera persona que abrió la pantalla escribió
+    un código nuevo encima. Los QR pegados en los cuartos y lo mandado por WhatsApp
+    dejaron de abrir para siempre, sin que nada fallara en ninguna pantalla.
+
+    Con el archivo roto se devuelve None y se deja todo como está: un enlace que hoy no
+    abre se puede devolver con poner_token_general(); uno que se pisó, no.
     """
-    cfg = cargar_config()
+    cfg, estado = _leer_config()
     actual = (cfg.get("token_general") or "").strip()
     if actual:
         return actual
-    if not crear:
+    if not crear or estado == config_archivo.ILEGIBLE:
         return None
     nuevo = secrets.token_urlsafe(9)
     cfg["token_general"] = nuevo
     _escribir_config(cfg)
     return nuevo
+
+
+# Cómo es un código de enlace: lo que produce secrets.token_urlsafe. El largo se deja
+# ancho a propósito —los de hoy miden 12— para que un código viejo de otro tamaño se
+# pueda devolver igual.
+FORMA_DEL_CODIGO = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+def codigo_de_enlace(valor):
+    """El código suelto, venga suelto o dentro de la dirección entera.
+
+    Se acepta la dirección completa porque es lo que la gente tiene a mano: el mensaje de
+    WhatsApp que sí abría. Pedirle a recepción que recorte la última parte de una URL es
+    pedirle que se equivoque.
+    """
+    texto = (valor or "").strip().strip('"').strip("'")
+    texto = texto.split("?")[0].split("#")[0].rstrip("/")
+    if "/" in texto:
+        texto = texto.rsplit("/", 1)[-1]
+    return texto if FORMA_DEL_CODIGO.match(texto) else None
+
+
+def poner_token_general(valor):
+    """Devuelve a servir un enlace que YA se había mandado.
+
+    Hace falta porque el código se puede perder del lado del servidor —se perdió— y
+    entonces no alcanza con generar otro: hay QR impresos y pegados en los cuartos, y
+    mensajes mandados a huéspedes que están en casa. Volver a poner el de antes los
+    revive todos; generar uno nuevo obliga a reimprimir y a reenviar.
+
+    No lo inventa nadie: se pega el enlace que la gente ya tiene.
+    """
+    codigo = codigo_de_enlace(valor)
+    if not codigo:
+        raise ValueError(
+            "Eso no parece un enlace de lavandería. Pegá el enlace completo, el que "
+            "termina en /housekeeping/general/…")
+    cfg = cargar_config()
+    cfg["token_general"] = codigo
+    _escribir_config(cfg)
+    return codigo
 
 
 def rehacer_token_general():

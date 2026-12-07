@@ -507,6 +507,48 @@ def las_sugerencias_salen_de_lo_que_ya_se_uso(c):
     conn.close()
 
 
+def el_enlace_pegado_en_la_pared_no_se_puede_perder(c):
+    """ESTE QR ESTA PEGADO EN TRECE AREAS. Si el codigo del enlace se pierde, no se
+    repara desde una pantalla: hay que volver a imprimir y volver a pegar.
+
+    Lo que lo perdia estaba en lavanderia, que tiene el mismo mecanismo: el archivo
+    donde vive el codigo quedaba a medias tras un corte, el que lo leia no se enteraba
+    —se quedaba con los valores por defecto— y el siguiente que abria la pantalla
+    acuñaba un codigo nuevo ENCIMA. Dos cosas lo evitan: que el archivo se escriba
+    aparte y se mueva —nunca a medias—, y que sobre un archivo ilegible no se acuñe
+    nada. Ver config_archivo y probar_housekeeping.
+    """
+    comun.base_limpia().close()
+    import config_archivo
+    import mantenimiento as mt
+
+    ruta = mt._ruta_config()
+    for r in (ruta, ruta + ".bak"):
+        if os.path.exists(r):
+            os.remove(r)
+
+    codigo = mt.token()
+    c.cierto(codigo, "el codigo se acuña la primera vez que hace falta")
+    # Se guarda una segunda vez —lo que pasa en cuanto alguien toca algo—: ese guardado
+    # es el que deja copia del anterior.
+    mt._escribir_config(mt.cargar_config())
+
+    with open(ruta, "w", encoding="utf-8") as f:              # cero bytes, como tras un corte
+        f.write("")
+    c.igual(mt.token_valido(codigo), True,
+            "con el archivo vacio el QR de la pared sigue abriendo")
+
+    for r in (ruta, ruta + ".bak"):                           # ahora sin copia que leer
+        os.remove(r)
+    with open(ruta, "w", encoding="utf-8") as f:
+        f.write("{roto")
+    c.igual(mt.token(), None, "sobre un archivo ilegible NO se acuña otro codigo")
+    with open(ruta, encoding="utf-8") as f:
+        c.igual(f.read(), "{roto", "y lo roto se deja como esta, por si se puede leer")
+    c.igual(config_archivo.estado(ruta), config_archivo.ILEGIBLE,
+            "lo ilegible se distingue de lo que no existe: solo asi se puede frenar")
+
+
 PRUEBAS = [
     un_reporte_se_hace_sin_cuenta,
     el_enlace_publico_solo_abre_lo_que_tiene_que_abrir,
@@ -518,6 +560,7 @@ PRUEBAS = [
     las_sugerencias_salen_de_lo_que_ya_se_uso,
     la_pantalla_quedo_enganchada_donde_tenia_que_quedar,
     la_pagina_publica_se_puede_abrir_en_un_telefono,
+    el_enlace_pegado_en_la_pared_no_se_puede_perder,
 ]
 
 if __name__ == "__main__":

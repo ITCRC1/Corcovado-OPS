@@ -625,6 +625,268 @@ def una_habitacion_que_no_existe_no_pierde_el_pedido(c):
     conn.close()
 
 
+# ---------------------------------------------------------------------------
+# Que el enlace no se pueda PERDER
+# ---------------------------------------------------------------------------
+# Lo reporto el lodge con una foto del telefono de un huesped: el enlace de lavanderia
+# contestaba {"detail":"Enlace no vÃ¡lido"}. El codigo del enlace vive en un archivo JSON,
+# y `open(ruta,"w")` VACIA el archivo antes de escribir la primera letra: si el proceso
+# se muere en ese hueco —un despliegue corta el contenedor cuando quiere— queda un
+# archivo de cero bytes. Nadie se entera: el que lo lee se queda con los valores por
+# defecto y sigue.
+#
+# Lo que volvio la perdida definitiva fue la linea de al lado: la primera persona que
+# abrio la pantalla acuño un codigo NUEVO encima. Los QR pegados en los cuartos y lo
+# mandado por WhatsApp dejaron de abrir para siempre.
+
+def _olvidar_el_enlace():
+    """Borra el archivo de configuracion Y su copia, para partir de cero de verdad."""
+    import config_archivo
+    for ruta in (hk.CONFIG_PATH, hk.CONFIG_PATH + ".bak"):
+        if os.path.exists(ruta):
+            os.remove(ruta)
+    return config_archivo
+
+
+def _romper_el_archivo(contenido=""):
+    with open(hk.CONFIG_PATH, "w", encoding="utf-8") as f:
+        f.write(contenido)
+
+
+def un_archivo_a_medias_no_se_lleva_el_enlace(c):
+    """Lo que paso en el lodge. El archivo queda vacio o cortado, y el enlace tiene que
+    seguir abriendo: se lee la copia del guardado anterior."""
+    limpiar()
+    _olvidar_el_enlace()
+    token = hk.token_general()
+    # Guardar el horario: el segundo guardado es el que deja copia del primero, y asi es
+    # como esta el archivo en el lodge —el enlace se acuña una vez y encima se guarda el
+    # horario—. En el primer guardado no hay copia todavia, y ahi lo que protege es que
+    # ya no se escribe encima del archivo: se escribe aparte y se mueve.
+    hk.guardar_config({"abre": "07:00", "cierra": "18:00"})
+
+    _romper_el_archivo("")                      # cero bytes, como tras un corte
+    c.igual(hk.token_general_valido(token), True,
+            "con el archivo vacio el enlace sigue abriendo")
+
+    _romper_el_archivo('{"token_general": "stH')  # JSON cortado por la mitad
+    c.igual(hk.token_general_valido(token), True,
+            "y con el JSON cortado por la mitad, tambien")
+    c.igual(hk.token_general(), token, "es el MISMO, no uno nuevo")
+
+
+def con_el_archivo_roto_no_se_acuna_un_enlace_nuevo_encima(c):
+    """LA LINEA QUE CONVIRTIO UN ENLACE ROTO EN UN ENLACE PERDIDO.
+
+    Sin copia que leer, lo correcto NO es generar otro: un enlace que hoy no abre se
+    puede devolver pegando el que ya circula; uno que se piso, no vuelve. Asi que con el
+    archivo ilegible se devuelve None y no se escribe nada.
+    """
+    limpiar()
+    _olvidar_el_enlace()
+    _romper_el_archivo("{roto")                 # hay archivo, y no se entiende
+
+    c.igual(hk.token_general(), None,
+            "con el archivo ilegible no se inventa un codigo")
+    with open(hk.CONFIG_PATH, encoding="utf-8") as f:
+        c.igual(f.read(), "{roto", "y NO se escribe encima: lo roto se deja como esta")
+    c.igual(os.path.exists(hk.CONFIG_PATH + ".bak"), False,
+            "tampoco se guarda una copia de lo roto, que taparia la buena")
+
+
+def guardar_a_medias_deja_el_archivo_anterior_entero(c):
+    """La otra mitad: que el hueco no exista. Se escribe aparte y se mueve encima, asi
+    que en el disco hay o el viejo entero o el nuevo entero, nunca medio.
+
+    SE MIRA EL ARCHIVO EN CRUDO, no lo que devuelve cargar_config(). Mirando el valor
+    se mide la copia de respaldo y no la escritura: dejando el `open(ruta,"w")` de antes
+    —el bug original, tal cual— el archivo quedaba cortado por la mitad y la prueba
+    pasaba igual, porque el valor se leia de la copia. Lo destapo deshaciendo el cambio
+    a mano. Dos defensas distintas necesitan dos pruebas distintas.
+    """
+    import json
+    limpiar()
+    config_archivo = _olvidar_el_enlace()
+    token = hk.token_general()
+    hk.guardar_config({"abre": "07:00", "cierra": "18:00"})
+
+    original = config_archivo.json.dump
+
+    def dump_que_muere(datos, f, **kw):
+        f.write('{"token_general": "a')          # alcanza a escribir un pedazo
+        raise KeyboardInterrupt("aqui se apago el contenedor")
+
+    config_archivo.json.dump = dump_que_muere
+    try:
+        hk.guardar_config({"abre": "06:00", "cierra": "20:00"})
+    except KeyboardInterrupt:
+        pass
+    finally:
+        config_archivo.json.dump = original
+
+    # El archivo mismo, sin pasar por la copia: tiene que seguir siendo un JSON entero.
+    with open(hk.CONFIG_PATH, encoding="utf-8") as f:
+        crudo = f.read()
+    try:
+        en_disco = json.loads(crudo)
+    except ValueError:
+        en_disco = None
+    c.cierto(en_disco is not None,
+             "el archivo no queda cortado: se escribe aparte y se mueve encima")
+    c.igual((en_disco or {}).get("token_general"), token,
+            "con el enlace de antes adentro")
+    c.igual((en_disco or {}).get("abre"), "07:00",
+            "y el horario anterior, entero: o el viejo o el nuevo, nunca medio")
+
+    c.igual(hk.token_general(crear=False), token,
+            "el corte no se lleva el enlace")
+    c.igual(hk.cargar_config()["abre"], "07:00",
+            "ni deja el horario a medias")
+
+
+def se_puede_devolver_un_enlace_que_ya_se_habia_mandado(c):
+    """Generar otro NO alcanza cuando ya hay QR impresos y pegados en los cuartos y
+    mensajes mandados a huespedes que estan en casa. Lo que hace falta es poder poner de
+    vuelta el que la gente ya tiene — y se pega la direccion entera, que es lo que
+    recepcion tiene a mano."""
+    limpiar()
+    _olvidar_el_enlace()
+    viejo = hk.token_general()
+    hk.rehacer_token_general()
+    c.igual(hk.token_general_valido(viejo), False, "el de antes dejo de abrir")
+
+    hk.poner_token_general(
+        f"https://cwl-ops.up.railway.app/housekeeping/general/{viejo}")
+    c.igual(hk.token_general_valido(viejo), True,
+            "pegando la direccion entera, vuelve a abrir")
+
+    # Tambien el codigo suelto, y con la barra final o con parametros pegados detras,
+    # que es como queda al copiarlo de un navegador.
+    hk.rehacer_token_general()
+    hk.poner_token_general(f"  /housekeeping/general/{viejo}/?idioma=en  ")
+    c.igual(hk.token_general_valido(viejo), True,
+            "con barra final y parametros detras, igual")
+
+    for basura in ("", "no es un enlace", "https://ejemplo.com/", "corto"):
+        fallo = None
+        try:
+            hk.poner_token_general(basura)
+        except ValueError as e:
+            fallo = str(e)
+        c.cierto(fallo, f"«{basura}» no se acepta como enlace")
+    c.igual(hk.token_general_valido(viejo), True,
+            "y la basura no toco el que estaba puesto")
+
+
+def sin_codigo_la_pantalla_no_ensena_un_enlace_roto(c):
+    """Sin codigo que leer, la respuesta no puede traer «.../general/None»: alguien lo
+    mandaria por WhatsApp. Se dice que no hay, para que la pantalla ofrezca devolver el
+    que ya circula en vez de generar otro — que mataria los QR impresos."""
+    limpiar()
+    _olvidar_el_enlace()
+    _romper_el_archivo("{roto")
+    import main
+    usuario = {"id": 1, "usuario": "pruebas", "username": "pruebas", "rol": "ADMIN",
+               "permisos_json": None}
+    d = main.enlaces_hk(user=usuario)
+    c.igual(d["sin_codigo"], True, "la respuesta dice que no hay codigo")
+    c.igual(d["ruta_general"], "", "y no arma ningun enlace")
+    c.igual(d["qr"], "", "ni un QR que abriria a ninguna parte")
+    c.cierto("None" not in str(d), "la palabra «None» no viaja a la pantalla")
+
+
+def el_enlace_que_no_abre_le_contesta_al_huesped_una_pagina(c):
+    """LO QUE VEIA EL HUESPED: {"detail":"Enlace no vÃ¡lido"} en la pantalla del telefono.
+
+    Dos cosas mal en una linea. Es la respuesta de una API y no una pagina —ni el huesped
+    ni recepcion saben que hacer con ella— y los acentos salen rotos, porque FastAPI manda
+    `application/json` sin decir en que codificacion y el telefono lee los bytes UTF-8
+    como latin-1.
+
+    Las direcciones de `/api/` siguen dando JSON: esas las lee la pantalla, no una persona.
+    """
+    import asyncio
+    import main
+    from starlette.exceptions import HTTPException as HTTPBase
+
+    # Se pide EL QUE LA APP TIENE REGISTRADO, no la funcion por su nombre: si la linea
+    # que la engancha se cae, aqui sigue habiendo un manejador —el que trae FastAPI— y
+    # lo que falla es lo de abajo, que es lo que el huesped ve.
+    manejador = main.app.exception_handlers.get(HTTPBase)
+    c.cierto(manejador, "la app tiene un manejador para estos errores")
+
+    class _Pedido:
+        def __init__(self, ruta):
+            self.url = type("u", (), {"path": ruta})()
+
+    publica = asyncio.run(manejador(_Pedido("/housekeeping/general/loquesea"),
+                                    HTTPBase(status_code=404, detail="Enlace no válido")))
+    cuerpo = bytes(publica.body).decode("utf-8")
+    c.igual(publica.status_code, 404, "sigue siendo un 404")
+    c.cierto("text/html" in publica.headers.get("content-type", ""),
+             "pero le llega una pagina, no un JSON")
+    c.cierto("charset=utf-8" in publica.headers.get("content-type", ""),
+             "con la codificacion dicha, que es lo que rompia los acentos")
+    c.cierto('<meta charset="utf-8">' in cuerpo, "y escrita tambien en la pagina")
+    c.cierto("recepción" in cuerpo, "le dice que hacer: pedirle el enlace a recepcion")
+    c.cierto("front desk" in cuerpo, "y en ingles, que es como abre la pagina del huesped")
+    c.cierto("detail" not in cuerpo, "sin el JSON crudo por ningun lado")
+
+    api = asyncio.run(manejador(_Pedido("/api/housekeeping/enlaces"),
+                                HTTPBase(status_code=404, detail="Enlace no válido")))
+    c.cierto("application/json" in api.headers.get("content-type", ""),
+             "lo de /api/ sigue siendo JSON: eso lo lee la pantalla")
+
+
+def devolver_el_enlace_esta_a_mano_en_la_pantalla(c):
+    """Que `poner_token_general` funcione no sirve de nada si no hay desde donde usarla:
+    el lodge no entra por la API. El camino entero —boton, direccion y endpoint— tiene
+    que existir y estar enganchado, y el aviso de «no hay enlace» tiene que ofrecer
+    DEVOLVER antes que GENERAR: generar mata los QR impresos."""
+    import re
+    import main
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+
+    i = pantalla.find("async function restaurarEnlaceGeneralHk(")
+    c.cierto(i > 0, "la pantalla tiene la funcion que lo manda")
+    fn = pantalla[i:pantalla.find("\nasync function ", i + 1)]
+
+    j = pantalla.find("async function mostrarEnlacesHk(")
+    ventana = pantalla[j:pantalla.find("\n// ----------", j + 1)]
+
+    # SE SACAN LOS DOS EXTREMOS DEL CODIGO Y SE COMPARAN, en vez de escribirlos aqui a
+    # mano: si alguien cambia uno solo —la direccion o el id del campo— escribirlos aqui
+    # dejaria pasar el desajuste, que es justo lo que rompe el boton sin dar error.
+    m = re.search(r"\$\{API\}(/api/[A-Za-z0-9/_-]+)", fn)
+    c.cierto(m, "la funcion llama a una direccion del servidor")
+    rutas = {getattr(r, "path", "") for r in main.app.routes}
+    c.cierto(m and m.group(1) in rutas,
+             f"y el servidor atiende esa misma direccion ({m.group(1) if m else '?'})")
+
+    # Y NO PUEDE SER LA MISMA QUE «Cambiar el enlace»: son lo contrario. Enganchar
+    # «Devolverlo» a rehacer generaria uno nuevo —matando los QR impresos— con un
+    # mensaje diciendo que el de antes volvio a servir. Nada daria error.
+    i2 = pantalla.find("async function rehacerEnlaceGeneralHk(")
+    fn2 = pantalla[i2:pantalla.find("\n}\n", i2)]
+    m2 = re.search(r"\$\{API\}(/api/[A-Za-z0-9/_-]+)", fn2)
+    c.cierto(m and m2 and m.group(1) != m2.group(1),
+             "y no es la direccion de «Cambiar el enlace», que hace lo contrario")
+
+    campo = re.search(r'getElementById\("([^"]+)"\)', fn)
+    c.cierto(campo, "la funcion lee un campo de la ventana")
+    c.cierto(campo and f'id="{campo.group(1)}"' in ventana,
+             "y ese campo existe en la ventana con ese mismo id")
+
+    c.cierto("mostrarEnlacesHk()" in fn, "y vuelve a dibujar la ventana con el resultado")
+    c.cierto("restaurarEnlaceGeneralHk()" in ventana, "hay un boton que la llama")
+    # EL AVISO EN LUGAR DEL ENLACE. Sin el condicional, la ventana pintaria
+    # «…/housekeeping/general/» sin codigo y alguien lo mandaria.
+    c.cierto("${d.sin_codigo ?" in ventana,
+             "y cuando no hay codigo se avisa en vez de ensenar un enlace a medias")
+
+
 PRUEBAS = [
     la_hora_tope_decide_si_la_ropa_vuelve_hoy,
     sin_hora_tope_el_hotel_no_promete_nada,
@@ -665,6 +927,14 @@ PRUEBAS = [
     la_habitacion_escrita_se_empareja_con_la_reserva,
     la_habitacion_no_devuelve_a_quien_ya_se_fue,
     una_habitacion_que_no_existe_no_pierde_el_pedido,
+
+    un_archivo_a_medias_no_se_lleva_el_enlace,
+    con_el_archivo_roto_no_se_acuna_un_enlace_nuevo_encima,
+    guardar_a_medias_deja_el_archivo_anterior_entero,
+    se_puede_devolver_un_enlace_que_ya_se_habia_mandado,
+    sin_codigo_la_pantalla_no_ensena_un_enlace_roto,
+    el_enlace_que_no_abre_le_contesta_al_huesped_una_pagina,
+    devolver_el_enlace_esta_a_mano_en_la_pantalla,
 ]
 
 

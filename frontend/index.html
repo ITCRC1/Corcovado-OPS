@@ -7855,6 +7855,28 @@ async function rehacerEnlaceGeneralHk() {
   mostrarEnlacesHk();
 }
 
+// DEVOLVER UN ENLACE QUE YA SE HABÍA MANDADO. Hace falta porque el código se perdió una
+// vez del lado del servidor —el archivo donde vive quedó ilegible tras un despliegue— y
+// el enlace empezó a contestar «Enlace no válido» a todo el mundo. Generar otro no
+// alcanzaba: hay QR impresos y pegados en los cuartos y mensajes ya mandados a huéspedes
+// que están en casa. Pegando el de antes, todos vuelven a abrir de una.
+async function restaurarEnlaceGeneralHk() {
+  const campo = document.getElementById("hk-enlace-viejo");
+  const enlace = (campo && campo.value || "").trim();
+  if (!enlace) return avisar("Pegá el enlace que sí abría", true);
+  const res = await fetchAuth(`${API}/api/housekeeping/enlace-general/restaurar`,
+                              { method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ enlace }) });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    return avisar(d.detail || "No se pudo poner ese enlace", true);
+  }
+  avisar("Listo: el enlace de antes vuelve a abrir");
+  cerrarModalHk();
+  mostrarEnlacesHk();
+}
+
 async function loadHousekeeping(fecha, desde, hasta) {
   setActive(14);
   const F = FILTROS.housekeeping;
@@ -11048,11 +11070,21 @@ async function mostrarEnlacesHk() {
     <p style="font-size:13px;color:var(--muted);margin:6px 0 10px;">
       <strong>Uno solo para todo el hotel.</strong> Se copia y se pega en el grupo de
       WhatsApp: no hay que buscar cuál le toca a cada habitación.</p>
+    ${d.sin_codigo ? `
+      <!-- NO SE ENSEÑA UN ENLACE QUE NO SIRVE. Sin código el servidor no arma ninguno, y
+           esto dice por qué y qué hacer: generar uno nuevo mata los QR impresos, así que
+           lo primero que se ofrece es devolver el que ya está circulando. -->
+      <div style="background:var(--warn-bg);color:var(--warn-text);border-radius:8px;
+                  padding:11px 13px;margin-bottom:12px;font-size:12.5px;">
+        <strong>Ahora mismo no hay enlace.</strong> El código no se pudo leer en el
+        servidor, así que los que ya mandaste están contestando «enlace no válido».
+        Pegá abajo uno de los que sí abría y vuelve a servir — eso revive también los
+        QR impresos. Generar uno nuevo los deja muertos.</div>` : `
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
       <code style="flex:1;background:#F7FAF5;border:1px solid var(--border);border-radius:6px;
                    padding:11px 13px;font-size:13px;word-break:break-all;">${escaparHTML(window._hkGeneral)}</code>
       <button class="btn btn-primary" onclick="copiarEnlaceGeneralHk()">Copiar</button>
-    </div>
+    </div>`}
 
     <!-- EL MISMO ENLACE, PARA ESCANEAR. Lo pidió el lodge: «generar un código QR para el
          link de lavandería, y evitar enviar el link y que accedan por QR, más fácil».
@@ -11099,6 +11131,26 @@ async function mostrarEnlacesHk() {
     <p style="font-size:11.5px;color:var(--muted);margin:6px 0 0;">
       Genera uno nuevo y el anterior deja de abrir. Sirve si el enlace se filtró fuera
       del hotel. Hay que volver a mandarlo.</p>
+
+    <!-- VOLVER A UN ENLACE DE ANTES. El de arriba cambia el enlace; este lo devuelve.
+         Hace falta porque el código se perdió una vez del lado del servidor y el enlace
+         empezó a contestar «Enlace no válido» a todo el mundo: con QR ya pegados en los
+         cuartos y mensajes ya mandados, poder devolver el de antes es la diferencia
+         entre pegar una línea y reimprimir y reenviar todo. -->
+    <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
+      <p style="font-weight:600;font-size:13.5px;margin:0 0 2px;color:var(--forest-dark);">
+        ¿Un enlace que antes abría y ahora no?</p>
+      <p style="font-size:12.5px;color:var(--muted);margin:0 0 8px;">
+        Pegá acá el que mandaste —el del mensaje de WhatsApp o el del QR impreso— y
+        vuelve a servir, junto con todos los demás que lleven ese mismo código. No hay
+        que reimprimir nada.</p>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input id="hk-enlace-viejo" type="text" placeholder="https://…/housekeeping/general/…"
+               style="flex:1;min-width:210px;padding:9px 11px;font-size:13px;
+                      border:1px solid var(--border);border-radius:6px;">
+        <button class="btn" onclick="restaurarEnlaceGeneralHk()">Devolverlo</button>
+      </div>
+    </div>
   `);
 }
 

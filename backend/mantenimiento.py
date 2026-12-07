@@ -15,11 +15,11 @@ igual que la página de lavandería. El mucamo que encuentra una fuga reporta de
 teléfono; el seguimiento y el cierre viven dentro de la aplicación, con permiso.
 """
 import datetime
-import json
 import os
 import secrets
 
 import archivos
+import config_archivo
 from init_db import DB_PATH
 
 # EL CAMINO DE UN REPORTE. Tres estados y no más: cada estado que se agrega es uno que
@@ -70,22 +70,24 @@ def _ruta_config():
 
 
 def cargar_config():
-    try:
-        with open(_ruta_config(), encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+    datos, _ = config_archivo.leer(_ruta_config())
+    return datos if isinstance(datos, dict) else {}
 
 
 def _escribir_config(cfg):
-    with open(_ruta_config(), "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    config_archivo.escribir(_ruta_config(), cfg)
 
 
 def token(crear=True):
-    """El código del enlace público. Se crea solo la primera vez que hace falta."""
-    cfg = cargar_config()
-    if not cfg.get("token") and crear:
+    """El código del enlace público. Se crea solo la primera vez que hace falta.
+
+    NO SE ACUÑA UNO NUEVO SOBRE UN ARCHIVO ILEGIBLE, por lo mismo que en lavandería: ahí
+    esa línea convirtió un enlace roto en un enlace perdido, y este QR va pegado en trece
+    áreas. Ver housekeeping.token_general() y config_archivo.
+    """
+    datos, estado = config_archivo.leer(_ruta_config())
+    cfg = datos if isinstance(datos, dict) else {}
+    if not cfg.get("token") and crear and estado != config_archivo.ILEGIBLE:
         cfg["token"] = secrets.token_urlsafe(9)
         _escribir_config(cfg)
     return cfg.get("token")

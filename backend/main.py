@@ -76,6 +76,81 @@ class _GZipSaltandoBinarios(GZipMiddleware):
 
 app.add_middleware(_GZipSaltandoBinarios, minimum_size=1024, compresslevel=6)
 
+# ---------------------------------------------------------------------------
+# Lo que ve alguien de fuera cuando una dirección pública falla
+# ---------------------------------------------------------------------------
+# El huésped escanea el QR del cuarto o toca el enlace del grupo de WhatsApp, y lo que
+# le llegaba cuando algo iba mal era esto, tal cual, en la pantalla del teléfono:
+#
+#     {"detail":"Enlace no vÃ¡lido"}
+#
+# Dos cosas mal en una sola línea. La primera es que es la respuesta de una API, no una
+# página: el huésped no sabe qué hacer con ella y recepción tampoco. La segunda son los
+# acentos rotos: FastAPI manda `application/json` SIN decir en qué codificación, y el
+# teléfono lee los bytes UTF-8 como si fueran latin-1.
+#
+# Las direcciones que abre una persona desde fuera —lavandería, spa, mantenimiento, el
+# itinerario— contestan ahora una página que se entiende, en español y en inglés, porque
+# los huéspedes del lodge son internacionales. Las de `/api/` siguen contestando JSON:
+# esas las lee la pantalla, no una persona.
+from fastapi.responses import HTMLResponse as _HTMLResponse  # noqa: E402
+from starlette.exceptions import HTTPException as _HTTPExcepcionBase  # noqa: E402
+
+
+def _es_pagina_publica(ruta):
+    """Si esa dirección la abre una persona desde su teléfono, y no la pantalla."""
+    return not ruta.startswith("/api/")
+
+
+def _pagina_de_aviso(codigo, mensaje_es, mensaje_en):
+    """La página de un enlace que no abre. Sin menú, sin sesión y sin culpar a nadie.
+
+    Dice QUÉ HACER, que es lo único que le sirve a quien la está leyendo: el enlace de
+    lavandería cambia cuando alguien lo rehace, y el huésped no tiene forma de saberlo.
+    """
+    return _HTMLResponse(status_code=codigo, content=f"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Corcovado Wilderness Lodge</title>
+<style>
+  body {{ margin:0; padding:40px 22px; background:#F7F5EF; color:#2E3A2F;
+         font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+         line-height:1.5; }}
+  .caja {{ max-width:30rem; margin:0 auto; background:#fff; border:1px solid #E2DED2;
+           border-radius:14px; padding:26px 24px; }}
+  h1 {{ font-size:19px; margin:0 0 10px; color:#2F4F3A; }}
+  p {{ margin:0 0 12px; font-size:15px; }}
+  .en {{ color:#6A6A5E; font-size:14px; border-top:1px solid #E2DED2;
+         margin-top:18px; padding-top:14px; }}
+</style></head>
+<body><div class="caja">
+  <h1>Corcovado Wilderness Lodge</h1>
+  <p>{mensaje_es}</p>
+  <p class="en">{mensaje_en}</p>
+</div></body></html>""")
+
+
+@app.exception_handler(_HTTPExcepcionBase)
+async def _error_para_personas(request, exc):
+    from fastapi.responses import JSONResponse
+    if not _es_pagina_publica(request.url.path):
+        return JSONResponse(status_code=exc.status_code,
+                            content={"detail": exc.detail},
+                            headers=getattr(exc, "headers", None))
+    if exc.status_code == 404:
+        return _pagina_de_aviso(
+            404,
+            "Este enlace ya no está activo. Pedile a recepción el enlace o el código QR "
+            "más reciente y con gusto te atendemos.",
+            "This link is no longer active. Please ask the front desk for the current "
+            "link or QR code and we will be happy to help.")
+    return _pagina_de_aviso(
+        exc.status_code,
+        "No pudimos abrir esta página. Avisale a recepción y lo resolvemos.",
+        "We could not open this page. Please let the front desk know and we will sort "
+        "it out.")
+
+
 @app.get("/api/salud")
 def salud():
     """Comprobación de estado para el servidor donde está instalado el sistema.
@@ -5692,11 +5767,19 @@ def enlaces_hk(desde: str = None, hasta: str = None,
     404 sería romperle el pedido a alguien a mitad de su estadía, sin ganar nada.
     """
     base = (pub.cargar_config().get("base_url") or "").rstrip("/")
-    ruta = f"/housekeeping/general/{_hk.token_general()}"
+    # SIN CÓDIGO NO SE ARMA UN ENLACE. `token_general()` devuelve None cuando el archivo
+    # donde vive está ilegible y no hay copia — ahí NO acuña uno nuevo, a propósito, para
+    # no pisar el que quizá todavía se pueda devolver. Pegándolo igual, la pantalla
+    # enseñaría «…/housekeeping/general/None» y alguien lo mandaría por WhatsApp.
+    codigo = _hk.token_general()
+    ruta = f"/housekeeping/general/{codigo}" if codigo else ""
     # 'huespedes' se deja vacía y no se quita: la pantalla vieja que siga cargada en
     # algún navegador la recorre, y sin la clave reventaría en vez de mostrar la lista
     # vacía. Cuesta una línea y evita un error en la pantalla de alguien.
     return {"base_url": base, "ruta_general": ruta, "huespedes": [],
+            # Para que la pantalla sepa DECIR qué pasó en vez de enseñar un enlace roto:
+            # el código no se pudo leer y hay que devolver el que ya se mandó.
+            "sin_codigo": not codigo,
             # EL QR DEL MISMO ENLACE. Lo pidió el lodge: «generar un código QR para el
             # link de lavandería, y evitar enviar el link y que accedan por QR, más
             # fácil». Un enlace de 60 caracteres con un código dentro no se teclea: o se
@@ -5710,7 +5793,7 @@ def enlaces_hk(desde: str = None, hasta: str = None,
             #
             # Como data URI para que la pantalla lo pinte y lo deje descargar sin una
             # segunda petición con su token. Son ~1 KB.
-            "qr": _qr_data_uri(base + ruta) if (base or ruta) else ""}
+            "qr": _qr_data_uri(base + ruta) if ruta else ""}
 
 
 # ---------- La página del huésped ----------
@@ -6006,6 +6089,28 @@ def hk_rehacer_enlace_general(user: dict = Depends(exige("housekeeping", escribi
     """Cambia el enlace general. El anterior deja de abrir — que es el punto: sirve
     para cuando el enlace se filtró fuera del hotel."""
     return {"status": "ok", "token": _hk.rehacer_token_general()}
+
+
+@app.post("/api/housekeeping/enlace-general/restaurar")
+def hk_restaurar_enlace_general(payload: dict,
+                                user: dict = Depends(exige("housekeeping",
+                                                           escribir=True))):
+    """Vuelve a poner en servicio un enlace que YA se había mandado.
+
+    Hace falta porque el código se puede perder del lado del servidor, y pasó: el
+    archivo de configuración quedó ilegible tras un despliegue y el enlace empezó a
+    contestar «Enlace no válido». Generar otro no alcanza — hay QR impresos y pegados en
+    los cuartos, y mensajes mandados a huéspedes que están en casa—, así que lo que hace
+    falta es poder devolver el de antes.
+
+    Se pega el enlace entero, que es lo que recepción tiene a mano: el mensaje de
+    WhatsApp que sí abría.
+    """
+    try:
+        codigo = _hk.poner_token_general((payload or {}).get("enlace"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "ok", "token": codigo}
 
 
 @app.get("/housekeeping/{conf_no}/{token}", response_class=HTMLResponse)

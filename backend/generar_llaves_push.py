@@ -18,8 +18,9 @@ que volver a activar las notificaciones. Por eso se generan una vez y se guardan
 de crearse en cada arranque.
 """
 import os
-import json
 import base64
+
+import config_archivo
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -58,29 +59,27 @@ def cargar_o_crear(ruta):
 
     Devuelve (privada, publica), o (None, None) si el archivo no se pudo escribir —el
     sistema sigue arrancando, solo sin avisos, que es como estaba antes.
+
+    NO SE GENERAN LLAVES NUEVAS SOBRE UN ARCHIVO ILEGIBLE. Es el mismo caso que se llevó
+    el enlace de lavandería, y aquí cuesta lo mismo: las suscripciones de cada teléfono
+    están atadas a la llave pública, así que escribir otra encima deja a TODOS los
+    celulares sin avisos —en silencio, porque nada falla— y cada persona tiene que
+    volver a activarlos. Con el archivo roto se arranca sin avisos, que se nota y se
+    arregla; con llaves nuevas no se nota nada y no hay vuelta atrás. Ver config_archivo.
     """
-    # La LECTURA va en su propio try, y esto importa: si el archivo quedó a medio
-    # escribir (un corte de luz, un disco lleno), leerlo revienta. Antes ese error se
-    # mezclaba con los de escritura y el resultado era dejar los avisos apagados para
-    # siempre por un archivo roto que se podía rehacer solo. Ahora se rehace.
-    try:
-        if os.path.exists(ruta):
-            with open(ruta, encoding="utf-8") as f:
-                d = json.load(f)
-            if d.get("privada") and d.get("publica"):
-                return d["privada"], d["publica"]
-    except (OSError, ValueError, AttributeError):
-        pass
+    d, estado = config_archivo.leer(ruta)
+    if isinstance(d, dict) and d.get("privada") and d.get("publica"):
+        return d["privada"], d["publica"]
+    if estado == config_archivo.ILEGIBLE:
+        return None, None
 
     try:
         privada, publica = generar()
-        os.makedirs(os.path.dirname(ruta) or ".", exist_ok=True)
-        with open(ruta, "w", encoding="utf-8") as f:
-            json.dump({"privada": privada, "publica": publica,
-                       "_nota": ("Llaves de las notificaciones al celular. NO se suben "
-                                 "al repositorio. Si se borran, cada persona tiene que "
-                                 "volver a activar los avisos en su teléfono.")},
-                      f, indent=2)
+        config_archivo.escribir(
+            ruta, {"privada": privada, "publica": publica,
+                   "_nota": ("Llaves de las notificaciones al celular. NO se suben "
+                             "al repositorio. Si se borran, cada persona tiene que "
+                             "volver a activar los avisos en su teléfono.")})
         return privada, publica
     except (OSError, ValueError, KeyError):
         # Disco de solo lectura, archivo corrupto, permisos. No es motivo para que el
