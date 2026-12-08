@@ -396,7 +396,21 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
         conn.execute("""SELECT id, tipo, mensaje, referencia_id, referencia_texto
                         FROM alerta WHERE resuelto = 0""").fetchall(),
         fecha)
-    alertas = del_dia + sin_fecha
+    alertas = del_dia
+
+    # «ALERTAS DEL DÍA» CUENTA SOLO LAS DEL DÍA. Antes contaba también las que no son de
+    # ningún día, y esas no se van nunca: el número de la tarjeta subía y no bajaba más,
+    # así que dejaba de querer decir «esto hay que atender hoy». Lo pidió el lodge —«solo
+    # mostrar las alertas de la fecha en curso o las seleccionadas, no todas las
+    # acumuladas»—.
+    #
+    # Las que se quitan de ahí no se pierden: casi todas son de UNA reserva y se ven en
+    # su ficha, con el ⚠ junto al número en la lista de Reservas. Las que no son de
+    # ninguna —un paquete de Opera sin mapear, una sincronización sospechosa— se quedan
+    # aquí, rotuladas aparte y FUERA del contador: no hay otra pantalla donde ponerlas.
+    duenos = _alertas.de_quien_son(conn, sin_fecha)
+    alertas_sueltas = [a for a in sin_fecha if a["id"] not in duenos]
+    alertas_en_reservas = len(sin_fecha) - len(alertas_sueltas)
 
     # Resumen de entradas SINAC cuyo plazo de compra (15 días antes) está vencido o
     # por vencer, para avisarlo en el dashboard sin tener que entrar a esa pantalla.
@@ -452,7 +466,8 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
         "en_casa": [reserva_resumen(r) for r in en_casa],
         "tours": [dict(t) for t in tours],
         "alertas": [dict(a) for a in alertas],
-        "alertas_sin_fecha": len(sin_fecha),
+        "alertas_sueltas": [dict(a) for a in alertas_sueltas],
+        "alertas_en_reservas": alertas_en_reservas,
         "alertas_otros_dias": alertas_otros_dias,
         "spa": spa_citas,
         "spa_por_confirmar": len([c for c in spa_citas if c["estado"] == "SOLICITADA"]),
@@ -1237,10 +1252,16 @@ def reservas(desde: str = None, hasta: str = None, user: dict = Depends(exige("r
            FROM amenidad_tarea WHERE conf_no IN ({marcas}) ORDER BY id""",
         [r["conf_no"] for r in rows])
 
+    # CUÁNTOS AVISOS ABIERTOS TIENE CADA UNA, para el ⚠ junto al número. Es un número, no
+    # el texto: el texto se lee al abrir la ficha, que es lo que el signo invita a hacer.
+    # Ver alertas.de_quien_son — a quién pertenece un aviso se decide en un solo sitio.
+    avisos = _alertas.cuantos_por_reserva(conn)
+
     result = []
     for r in rows:
         d = dict(r)
         d["amenidades"] = por_reserva.get(r["conf_no"], [])
+        d["avisos"] = avisos.get(str(r["conf_no"]), 0)
         result.append(d)
     conn.close()
     return result
@@ -6552,6 +6573,15 @@ def detalle_reserva(conf_no: str, user: dict = Depends(exige("reservas"))):
     alertas_reserva = [dict(a)["mensaje"] for a in conn.execute(
         "SELECT mensaje FROM alerta WHERE tipo = 'ALERTA_OPERA' "
         "AND referencia_texto = ? AND resuelto = 0 ORDER BY id", (conf_no,))]
+    # Y LOS AVISOS QUE EL PROPIO SISTEMA LEVANTÓ SOBRE ESTA RESERVA: el transporte sin
+    # confirmar, la hora de vuelo que no se pudo leer, el cuarto doble, el régimen en
+    # conflicto. Antes solo vivían en el dashboard, mezclados con los de todo el mundo, y
+    # los que no caían en ningún día se quedaban ahí para siempre sin que nadie supiera
+    # de quién eran. Aquí están donde se usan: en la ficha de la persona.
+    avisos_del_sistema = [
+        {"tipo": a["tipo"], "mensaje": a["mensaje"]}
+        for a in _alertas.de_la_reserva(conn, conf_no)
+        if a["tipo"] != "ALERTA_OPERA"]      # esos ya van arriba, con su explicación
     tours = conn.execute(
         """SELECT ta.fecha, ta.tour_codigo, ta.guia_nombre, ta.bote_nombre, ta.pax,
                   ta.es_privado, ta.capitan_nombre, ta.ayudante_nombre,
@@ -6583,6 +6613,7 @@ def detalle_reserva(conf_no: str, user: dict = Depends(exige("reservas"))):
     d["amenidades"] = [dict(a) for a in amenidades]
     d["grupo_reservas"] = [dict(g) for g in grupo_reservas]
     d["alertas_opera"] = alertas_reserva
+    d["avisos"] = avisos_del_sistema
 
     # LO VENDIDO QUE TODAVÍA NO ESTÁ REPARTIDO.
     #

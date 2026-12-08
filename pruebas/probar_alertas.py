@@ -18,6 +18,19 @@ leyó. Por eso lo que esta suite vigila de verdad son los bordes:
   · que el aviso de cancelación no se esconda a sí mismo. Es el caso bonito: habla de
     una reserva cancelada, y la regla «lo de una cancelada no se enseña» lo borraría
     justo a él, que es el que avisa de la cancelación.
+
+LA SEGUNDA MITAD: DE QUIÉN ES CADA AVISO. La tarjeta seguía contando, además de los del
+día, los que no son de ningún día — y esos no se van nunca. El lodge lo volvió a pedir
+—«solo mostrar las alertas de la fecha en curso o las seleccionadas, no todas las
+acumuladas»— y dijo adónde tenían que ir: «como una alerta dentro de la reserva que
+corresponda, no muy invasivo, pero sí el signo de alerta a la par del número de reserva
+cuando corresponda, para invitar a abrir la información».
+
+Es la misma forma de romperse, un escalón más abajo: sacar algo del contador es
+esconderlo, y esconder de más no da error. Así que de cada aviso que sale de la cuenta
+se comprueba DÓNDE aparece ahora, y se comprueba por el camino de la pantalla
+—main.dashboard, main.reservas, main.detalle_reserva—, no mirando la misma variable que
+decidió esconderlo.
 """
 import datetime
 import os
@@ -291,11 +304,204 @@ def _cuerpo(nombre):
 def el_dashboard_separa_los_que_no_tienen_fecha(c):
     """Mezclados con los del dia pareceria que son de hoy, y nadie los resolveria."""
     cuerpo = _cuerpo("mostrarListaDash")
-    c.cierto("a.desde" in cuerpo, "la pantalla mira la fecha que trae cada aviso")
-    c.cierto("Sin fecha" in cuerpo, "y rotula aparte los que no la tienen")
+    c.cierto("alertas_sueltas" in cuerpo, "la pantalla lee los que no son de nadie")
+    c.cierto("Sin fecha" in cuerpo, "y los rotula aparte")
     c.cierto("alertas_otros_dias" in cuerpo, "y dice cuantos quedan en otras fechas")
     c.cierto("escaparHTML(a.mensaje)" in cuerpo,
              "el texto del aviso viene de Opera, asi que se escapa")
+
+
+# ---------------------------------------------------------------------------
+# De quien es cada aviso
+#
+# «Alertas del dia» contaba tambien lo que no es de ningun dia, y eso no se va nunca:
+# el numero subia y no bajaba mas. El lodge lo pidio —«solo mostrar las alertas de la
+# fecha en curso o las seleccionadas, no todas las acumuladas»— y dijo adonde debian ir
+# las que salieran de ahi: «como una alerta dentro de la reserva que corresponda, no
+# muy invasivo, pero si el signo de alerta a la par del numero de reserva».
+#
+# LO QUE HAY QUE VIGILAR AQUI es lo mismo de siempre, un escalon mas abajo: sacar algo
+# de la cuenta es esconderlo, y esconder de mas no da error. Por eso cada aviso que sale
+# del contador se comprueba que APARECE en otro sitio, y el sitio se comprueba de
+# verdad, no mirando la misma variable que decidio esconderlo.
+# ---------------------------------------------------------------------------
+
+USUARIO = {"usuario": "pruebas", "rol": "ADMIN"}
+
+
+def _reserva_sin_fecha_legible(conn, conf_no, room="22"):
+    """Una reserva cuyo arr_date no se deja leer.
+
+    Es el caso de verdad en que un aviso de una reserva QUE EXISTE se queda sin dia: las
+    fechas vienen del PMS como texto («22-11-26») y una que llegue de otra forma no se
+    convierte. Ya paso con la hora de un vuelo —«@2: 45 PM», con un espacio dentro— y
+    es justo la reserva que mas falta hace marcar: no funciona nada mas de ella.
+    """
+    conn.execute(
+        """INSERT INTO reserva (conf_no, room_no, nombre_principal, arr_date, dep_date,
+                                adl, chl, rooms, res_status)
+           VALUES (?,?,?,'','',2,0,1,'POR INGRESAR')""",
+        (conf_no, room, f"Huesped {conf_no}"))
+    conn.commit()
+    return conf_no
+
+
+def la_tarjeta_del_dia_no_cuenta_lo_que_no_es_de_ningun_dia(c):
+    """EL PEDIDO, por el camino de la pantalla: la tarjeta dice «Alertas del dia» y el
+    numero tiene que ser el de ese dia. Lo que no es de ningun dia no se va nunca, asi
+    que sumado ahi hace que el numero deje de querer decir nada."""
+    conn = comun.base_limpia()
+    _reserva(conn, "900200", _dia(0), _dia(3))
+    _aviso(conn, "ALERTA_OPERA", "Hab. 12: alergia al mani.", referencia_texto="900200")
+    _aviso(conn, "PAQUETE_SIN_MAPEAR", "Opera trae el paquete SPAP y no se sabe que es.")
+    _aviso(conn, "PAQUETE_SIN_MAPEAR", "Opera trae el paquete XYZ y no se sabe que es.")
+    conn.close()
+    import main
+
+    d = main.dashboard(HOY.isoformat(), user=USUARIO)
+    c.igual(len(d["alertas"]), 1, "la tarjeta cuenta solo el aviso del dia")
+    c.cierto("mani" in d["alertas"][0]["mensaje"], "y es el del dia")
+
+
+def un_aviso_sin_dueno_sigue_a_la_vista_aunque_no_se_cuente(c):
+    """LA OTRA MITAD, y va aparte a proposito: que el contador baje es facil, lo dificil
+    es que lo que salio del contador siga en alguna pantalla. Un paquete sin mapear no
+    es de ningun dia NI de ninguna reserva — si tambien se cayera de la lista, seria
+    trabajo pendiente borrado en silencio y sin ningun sitio donde ir a buscarlo."""
+    conn = comun.base_limpia()
+    _aviso(conn, "PAQUETE_SIN_MAPEAR", "Opera trae el paquete SPAP y no se sabe que es.")
+    conn.close()
+    import main
+
+    for n in (-10, 0, 7):
+        d = main.dashboard(_dia(n), user=USUARIO)
+        textos = [a["mensaje"] for a in d["alertas_sueltas"]]
+        c.igual(len(textos), 1, f"el dia {n:+d} sigue saliendo")
+        c.cierto("SPAP" in textos[0], "con su texto entero, no solo contado")
+        c.igual(d["alertas"], [], "pero no entre los del dia, que es otra cosa")
+
+
+def un_aviso_sin_fecha_de_una_reserva_se_va_a_su_ficha(c):
+    """El que sale del contador Y tiene adonde ir. No se queda en la lista general
+    —ahi es donde nadie sabia de quien era— sino en la reserva, que es donde lo va a
+    leer quien atienda a esa persona."""
+    conn = comun.base_limpia()
+    _reserva_sin_fecha_legible(conn, "900201")
+    _aviso(conn, "TRANSPORTE_SIN_CONFIRMAR",
+           "Hab. 22: el punto de embarque no esta confirmado.",
+           referencia_texto="900201")
+    conn.close()
+    import main
+
+    d = main.dashboard(HOY.isoformat(), user=USUARIO)
+    c.igual(d["alertas"], [], "no cuenta como del dia")
+    c.igual(d["alertas_sueltas"], [], "ni se queda en la lista de los que no son de nadie")
+    c.igual(d["alertas_en_reservas"], 1, "se dice que uno se fue a su reserva")
+
+    ficha = main.detalle_reserva("900201", user=USUARIO)
+    textos = [a["mensaje"] for a in ficha["avisos"]]
+    c.igual(len(textos), 1, "y esta en la ficha de esa reserva")
+    c.cierto("punto de embarque" in textos[0], "con su texto")
+
+
+def la_lista_de_reservas_dice_cuantos_avisos_tiene_cada_una(c):
+    """El numero que enciende el ⚠ junto al numero de reserva. Es un numero y no el
+    texto a proposito: el texto se lee al abrir la ficha, que es lo que el signo invita
+    a hacer."""
+    conn = comun.base_limpia()
+    _reserva(conn, "900202", _dia(0), _dia(3), room="22")
+    _reserva(conn, "900203", _dia(0), _dia(3), room="23")
+    _aviso(conn, "ALERTA_OPERA", "Hab. 22: alergia al mani.", referencia_texto="900202")
+    _aviso(conn, "REGIMEN_EN_CONFLICTO", "Hab. 22: el regimen no cuadra.",
+           referencia_texto="900202")
+    conn.close()
+    import main
+
+    por_conf = {str(r["conf_no"]): r for r in main.reservas(user=USUARIO)}
+    c.igual(por_conf["900202"]["avisos"], 2, "la que tiene dos avisos dice dos")
+    c.igual(por_conf["900203"]["avisos"], 0, "la que no tiene ninguno dice cero")
+
+
+def un_aviso_que_nombra_la_reserva_en_el_texto_tambien_es_de_ella(c):
+    """POR QUE NO SE RESUELVE CON UN «WHERE referencia_texto = ?».
+
+    A quien pertenece un aviso tiene cuatro pasos, y varios de los avisos que escribe el
+    cargador no guardan referencia: llevan el numero DENTRO del mensaje. Escrita otra
+    vez en SQL, la regla corta se quedaria con la mitad —y los que se perderian son
+    justo los que nadie echaria de menos, porque nunca se vieron en ninguna ficha.
+    """
+    conn = comun.base_limpia()
+    _reserva(conn, "900204", _dia(0), _dia(3), room="22")
+    _aviso(conn, "TOUR_SIN_CATALOGO",
+           "La reserva 900204 pide «KAYAK» el 2026-12-09 y ese codigo no esta en el "
+           "catalogo de tours.")
+    conn.close()
+    import main
+
+    por_conf = {str(r["conf_no"]): r for r in main.reservas(user=USUARIO)}
+    c.igual(por_conf["900204"]["avisos"], 1, "cuenta el que lleva el numero en el texto")
+
+    ficha = main.detalle_reserva("900204", user=USUARIO)
+    c.igual(len(ficha["avisos"]), 1, "y sale en su ficha")
+
+
+def un_aviso_de_una_reserva_que_no_esta_guardada_no_tiene_dueno(c):
+    """Y POR ESO NO SE ESCONDE. Darle por dueña una reserva que no existe seria peor que
+    dejarlo en la lista: no habria ninguna ficha que abrir para leerlo. Se queda en el
+    dashboard, que es el unico sitio que le queda."""
+    conn = comun.base_limpia()
+    _aviso(conn, "CUARTO_DOBLE",
+           "La reserva 900999 aparece dos veces en Opera con cuartos distintos.")
+
+    duenos = A.de_quien_son(conn, _abiertos(conn))
+    c.igual(duenos, {}, "no se le inventa dueña")
+    conn.close()
+    import main
+
+    d = main.dashboard(HOY.isoformat(), user=USUARIO)
+    c.igual(len(d["alertas_sueltas"]), 1, "y sigue saliendo en el dashboard")
+
+
+def la_alerta_de_opera_no_sale_dos_veces_en_la_ficha(c):
+    """Las de Opera ya tenian su propio apartado en la ficha, con su explicacion —si
+    hablan de comida salen tambien en Restaurantes—. Repetirlas abajo haria dudar de si
+    son dos cosas distintas."""
+    conn = comun.base_limpia()
+    _reserva(conn, "900205", _dia(0), _dia(3), room="22")
+    _aviso(conn, "ALERTA_OPERA", "Hab. 22: alergia al mani.", referencia_texto="900205")
+    _aviso(conn, "REGIMEN_EN_CONFLICTO", "Hab. 22: el regimen no cuadra.",
+           referencia_texto="900205")
+    conn.close()
+    import main
+
+    ficha = main.detalle_reserva("900205", user=USUARIO)
+    c.igual(ficha["alertas_opera"], ["Hab. 22: alergia al mani."],
+            "la de Opera va en su apartado de siempre")
+    c.igual([a["mensaje"] for a in ficha["avisos"]], ["Hab. 22: el regimen no cuadra."],
+            "y abajo solo la que no estaba arriba")
+
+
+def la_pantalla_pone_el_signo_junto_al_numero(c):
+    """«El signo de alerta a la par del numero de reserva», dicho tal cual por el lodge.
+    Si el signo no se dibuja, los avisos que salieron del contador no los ve nadie."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    c.cierto("marcaAvisos(r.conf_no, r.avisos)" in html,
+             "la fila de Reservas pregunta por los avisos de esa reserva")
+
+    cuerpo = _cuerpo("marcaAvisos")
+    c.cierto("⚠" in cuerpo, "y dibuja el signo")
+    c.cierto("verDetalleReserva" in cuerpo, "que abre la ficha, que es adonde invita")
+    c.cierto("if (!n) return" in cuerpo, "y no sale cuando no hay nada que avisar")
+
+
+def la_ficha_de_la_reserva_ensena_sus_avisos(c):
+    """El signo invita a abrir; si al abrir no esta el texto, el signo es una broma."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    c.cierto("(r.avisos || []).length" in html, "la ficha mira si la reserva trae avisos")
+    c.cierto("escaparHTML(a.mensaje)" in html,
+             "y escapa el texto, que lo escribio una persona")
 
 
 def main():
@@ -311,6 +517,16 @@ def main():
         el_aviso_de_cancelacion_no_se_esconde_a_si_mismo,
         se_cuentan_los_de_otras_fechas_para_no_perderlos_de_vista,
         el_dashboard_separa_los_que_no_tienen_fecha,
+
+        la_tarjeta_del_dia_no_cuenta_lo_que_no_es_de_ningun_dia,
+        un_aviso_sin_dueno_sigue_a_la_vista_aunque_no_se_cuente,
+        un_aviso_sin_fecha_de_una_reserva_se_va_a_su_ficha,
+        la_lista_de_reservas_dice_cuantos_avisos_tiene_cada_una,
+        un_aviso_que_nombra_la_reserva_en_el_texto_tambien_es_de_ella,
+        un_aviso_de_una_reserva_que_no_esta_guardada_no_tiene_dueno,
+        la_alerta_de_opera_no_sale_dos_veces_en_la_ficha,
+        la_pantalla_pone_el_signo_junto_al_numero,
+        la_ficha_de_la_reserva_ensena_sus_avisos,
     ])
 
 

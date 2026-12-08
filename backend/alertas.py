@@ -29,6 +29,20 @@ EL CASO 6 NO SE ESCONDE. Un aviso sin fecha —un paquete que Opera trae y el si
 sabe qué es, una sincronización sospechosa— no es de ningún día, así que filtrarlo por
 día lo haría desaparecer para siempre. Esos salen siempre, aparte y rotulados. Es la
 diferencia entre ocultar ruido y perder trabajo pendiente.
+
+DE QUIÉN ES CADA AVISO, QUE ES OTRA PREGUNTA. La fecha dice CUÁNDO sale un aviso; esto
+dice DÓNDE vive. Casi todos los avisos son de alguien —de una reserva— y el sitio donde
+se leen es la reserva, no una lista general: quien atiende a la hab. 22 abre la 22, y
+ahí tiene que estar lo que hay que saber de ella. Lo pidió el lodge así: «como una
+alerta dentro de la reserva que corresponda, no muy invasivo, pero sí el signo de
+alerta a la par del número de reserva cuando corresponda, para invitar a abrir la
+información».
+
+La reserva se saca de los mismos sitios y en el mismo orden que la fecha —ver
+_confs_del_aviso—, con una condición de más: la reserva TIENE QUE EXISTIR. Un aviso que
+nombra una reserva que ya no está guardada no es de nadie, y si se le diera por dueña
+una reserva ausente, el aviso se perdería: no habría ninguna ficha que abrir. Esos se
+quedan en el dashboard, que es el único sitio que queda para lo que no es de nadie.
 """
 import datetime
 import re
@@ -126,6 +140,21 @@ def _estadia(indice, conf_no):
     return (llegada, salida or llegada)
 
 
+def _conf_de_la_amenidad(conn, filas):
+    """{id de amenidad_tarea: conf_no}, para los avisos que nacen de una amenidad.
+
+    En una sola consulta, por lo mismo que _indice_de_estadias: el dashboard resuelve
+    todos los avisos de una vez.
+    """
+    ids = {f["referencia_id"] for f in filas
+           if f["tipo"] in POR_AMENIDAD and f["referencia_id"]}
+    if not ids:
+        return {}
+    return {a["id"]: str(a["conf_no"] or "") for a in conn.execute(
+        f"""SELECT id, conf_no FROM amenidad_tarea
+            WHERE id IN ({','.join('?' for _ in ids)})""", list(ids))}
+
+
 def con_fecha(conn, filas):
     """Devuelve los avisos como dicts con 'desde' y 'hasta' (ISO), o None los dos.
 
@@ -137,21 +166,14 @@ def con_fecha(conn, filas):
 
     ids_tour = {f["referencia_id"] for f in filas
                 if f["tipo"] in POR_TOUR and f["referencia_id"]}
-    ids_amenidad = {f["referencia_id"] for f in filas
-                    if f["tipo"] in POR_AMENIDAD and f["referencia_id"]}
 
-    fecha_del_tour, conf_de_la_amenidad = {}, {}
+    fecha_del_tour = {}
     if ids_tour:
         for t in conn.execute(
                 f"""SELECT id, fecha FROM tour_asignado
                     WHERE id IN ({','.join('?' for _ in ids_tour)})""", list(ids_tour)):
             fecha_del_tour[t["id"]] = _fecha_valida(t["fecha"])
-    if ids_amenidad:
-        for a in conn.execute(
-                f"""SELECT id, conf_no FROM amenidad_tarea
-                    WHERE id IN ({','.join('?' for _ in ids_amenidad)})""",
-                list(ids_amenidad)):
-            conf_de_la_amenidad[a["id"]] = str(a["conf_no"] or "")
+    conf_de_la_amenidad = _conf_de_la_amenidad(conn, filas)
 
     # Todos los conf_no que van a hacer falta, en una sola pasada a la tabla de reservas.
     confs = set(conf_de_la_amenidad.values())
@@ -210,6 +232,78 @@ def _confs_del_aviso(fila, conf_de_la_amenidad):
     if m:
         confs.append(m.group(1))
     return [c for c in confs if c]
+
+
+def _las_que_existen(conn, confs):
+    """De esos conf_no, los que de verdad son una reserva guardada."""
+    confs = [c for c in confs if c]
+    existen = set()
+    for i in range(0, len(confs), 400):          # SQLite topa los parámetros de un IN
+        trozo = confs[i:i + 400]
+        for f in conn.execute(
+                f"""SELECT conf_no FROM reserva
+                    WHERE conf_no IN ({','.join('?' for _ in trozo)})""", trozo):
+            existen.add(str(f["conf_no"]))
+    return existen
+
+
+def de_quien_son(conn, filas):
+    """{id del aviso: conf_no} — la reserva dueña de cada aviso, cuando tiene una.
+
+    Los que no apuntan a ninguna reserva guardada no salen en el resultado: no tienen
+    ficha donde vivir, así que su sitio sigue siendo el dashboard. Ver la cabecera.
+
+    NO MIRA SI LA RESERVA ESTÁ CANCELADA, a propósito, al revés que la fecha. Un aviso
+    de una cancelada no sale en el dashboard —el lodge pidió que lo cancelado no se vea
+    en la operación— pero si alguien abre esa reserva a mano, lo que diga su aviso es
+    justo lo que fue a buscar. Esconderlo ahí no protege de nada.
+    """
+    filas = [dict(f) for f in filas]
+    conf_de_la_amenidad = _conf_de_la_amenidad(conn, filas)
+
+    candidatos, confs = {}, set()
+    for f in filas:
+        cs = _confs_del_aviso(f, conf_de_la_amenidad)
+        if cs:
+            candidatos[f["id"]] = cs
+            confs.update(cs)
+
+    existen = _las_que_existen(conn, confs)
+    duenos = {}
+    for id_aviso, cs in candidatos.items():
+        for c in cs:
+            if c in existen:
+                duenos[id_aviso] = c
+                break
+    return duenos
+
+
+def _abiertos(conn):
+    return conn.execute("""SELECT id, tipo, mensaje, referencia_id, referencia_texto
+                           FROM alerta WHERE resuelto = 0 ORDER BY id""").fetchall()
+
+
+def de_la_reserva(conn, conf_no):
+    """Los avisos abiertos de UNA reserva, en el orden en que se escribieron.
+
+    Se leen todos los abiertos y se filtra en Python en vez de preguntarle a SQL por
+    'referencia_texto = ?'. Es a propósito: la regla de a quién pertenece un aviso tiene
+    cuatro pasos y vive en _confs_del_aviso. Escrita otra vez en un WHERE serían dos
+    reglas que hay que acordarse de cambiar juntas, y la segunda se quedaría vieja — los
+    avisos que llevan el número dentro del mensaje, que son varios, no los vería nadie.
+    """
+    filas = _abiertos(conn)
+    duenos = de_quien_son(conn, filas)
+    conf_no = str(conf_no)
+    return [dict(f) for f in filas if duenos.get(f["id"]) == conf_no]
+
+
+def cuantos_por_reserva(conn):
+    """{conf_no: cuántos avisos abiertos tiene}, para marcar la lista de reservas."""
+    cuenta = {}
+    for conf in de_quien_son(conn, _abiertos(conn)).values():
+        cuenta[conf] = cuenta.get(conf, 0) + 1
+    return cuenta
 
 
 def repartir(conn, filas, fecha, hoy=None):
