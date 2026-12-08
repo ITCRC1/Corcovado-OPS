@@ -6635,6 +6635,7 @@ async function loadRestaurantes(fecha) {
                   onclick="event.stopPropagation(); vistaPreviaAlergias('${F.fecha}')">⬇ Tarjeta</button>
         </div>
       </div>
+      ${cuadreDelDia(d)}
       <div id="rest-detalle"></div>
     </div>
 
@@ -6696,11 +6697,23 @@ async function loadRestaurantes(fecha) {
 }
 
 // ---------- Régimen de comidas ----------
-// Quiénes comen en el lodge ese día son los mismos que aparecen en la cena: quien
-// entra y quien está en casa. Los que salen no cuentan, el bote se va de madrugada.
-// Así el conteo del día no necesita pedir nada más al servidor.
+// Quiénes duermen hoy en el lodge: quien entra y quien está en casa. Los que salen no
+// cuentan, el bote se va de madrugada. Así el conteo del día no necesita pedir nada más
+// al servidor, porque las listas de la cena son exactamente esa gente.
+//
+// EL COMEDOR DEL STAFF VA DENTRO, y ese es el arreglo. Antes eran solo los dos
+// restaurantes, así que quien cena en el comedor no salía en ninguna de las dos tarjetas
+// de régimen ni en su denominador. El lodge lo reportó con la pantalla del 8 de diciembre
+// de 2026 delante: «muestra 33 fullboard y 12 desayunos, los cuales no coinciden con la
+// gente que tenemos en casa, 46; en cenas tenemos 24 y 21 más 1 staff, son 46, ahí sí
+// coinciden; mi pregunta: esa diferencia, ¿dónde está?». Estaba en el técnico de la G15,
+// que come en el comedor de trabajadores — y las tres cifras decían la verdad por
+// separado, incluido el «16 hab. de 22 + 6 hab. de 22», que también lo excluía.
+//
+// Aquí se cuenta quién ES del día, no dónde se sienta.
 function enCasaHoy(d) {
-  return [...d.cena.terra_kitchen, ...d.cena.bar_el_bosque];
+  return [...d.cena.terra_kitchen, ...d.cena.bar_el_bosque,
+          ...(d.cena.comedor_staff || [])];
 }
 function porRegimen(d, regimen) {
   return enCasaHoy(d).filter(x => (x.regimen || "SIN_DATO") === regimen);
@@ -6724,6 +6737,78 @@ const NOMBRE_REGIMEN = {
   COMEDOR_TRABAJADORES: "Come en el comedor de trabajadores",
   SIN_DATO: "El PDF no indicó el régimen",
 };
+
+// Los mismos cinco, en corto, para que la línea del cuadre quepa en un renglón. «Por
+// definir» y no «el PDF no indicó el régimen»: en esa línea es un pendiente que alguien
+// tiene que resolver —son guías y cuartos de uso de casa, con la nota vacía—, no la
+// explicación de por qué está vacío.
+const NOMBRE_CORTO_REGIMEN = {
+  PENSION_COMPLETA: "full board",
+  DESAYUNO_CENA: "desayuno y cena",
+  SOLO_DESAYUNO: "solo desayunos",
+  COMEDOR_TRABAJADORES: "comedor de trabajadores",
+  SIN_DATO: "por definir",
+};
+
+// EL CUADRE DEL DÍA, en dos renglones bajo las tarjetas.
+//
+// El primero reparte a TODA la gente de la noche entre los regímenes. No es una
+// comprobación que pueda fallar —los cinco regímenes parten exactamente a la misma
+// gente, así que la suma cierra siempre— y por eso no lleva un ✓: lo que aporta no es
+// decir que cuadra, es que el que falta en las dos tarjetas tenga nombre. Ver enCasaHoy.
+//
+// El segundo sale solo cuando el almuerzo y la cena no sirven a la misma gente, y dice
+// quién y dónde come la otra comida. Pasa cuando alguien sale del reparto en una comida y
+// no en la otra, al comedor del staff o a Tortuga.
+//
+// VA SIN ⚠ Y SIN COLOR DE AVISO, a propósito: no es un error. Mandar a alguien a Tortuga
+// a almorzar y dejarle la cena en el restaurante es la forma normal de usar Tortuga, y un
+// aviso que salta cada día que se usa enseña a no mirarlo. Lo que faltaba no era una
+// alarma: era el NÚMERO. El 8 de diciembre de 2026 la pantalla pedía 46 almuerzos para
+// los 45 que almorzaban y no había dónde verlo; con los dos números y el nombre de la
+// habitación, quien lo mira sabe en un vistazo si es a propósito o se olvidó una comida.
+function cuadreDelDia(d) {
+  const enCasa = enCasaHoy(d);
+  const paxCasa = enCasa.reduce((s, x) => s + x.pax, 0);
+  if (!paxCasa) return "";
+
+  const partes = ORDEN_REGIMEN
+    .map(r => [r, paxDeRegimen(d, r)])
+    .filter(([, pax]) => pax > 0)
+    .map(([r, pax]) => r === "SIN_DATO"
+      ? `<strong style="color:var(--warn-text);">${pax} por definir</strong>`
+      : `${pax} ${NOMBRE_CORTO_REGIMEN[r]}`);
+
+  // Quién come en una comida y no en la otra, y dónde come la que le falta.
+  const confsDe = l => new Set(l.map(x => x.conf_no));
+  const enCena = confsDe([...d.cena.terra_kitchen, ...d.cena.bar_el_bosque]);
+  const enAlmuerzo = confsDe([...d.almuerzo.terra_kitchen, ...d.almuerzo.bar_el_bosque]);
+  const hab = cn => escaparHTML((enCasa.find(x => x.conf_no === cn) || {}).room_no || cn);
+  const donde = (comida, cn) =>
+    (d[comida].comedor_staff || []).some(x => x.conf_no === cn) ? "en el comedor del staff"
+    : (d[comida].tortuga || []).some(x => x.conf_no === cn) ? "en Tortuga"
+    : "fuera del reparto";
+  const desajuste = [
+    ...[...enAlmuerzo].filter(c => !enCena.has(c))
+       .map(c => `hab. ${hab(c)} cena ${donde("cena", c)}`),
+    ...[...enCena].filter(c => !enAlmuerzo.has(c))
+       .map(c => `hab. ${hab(c)} almuerza ${donde("almuerzo", c)}`),
+  ];
+
+  const paxCena = d.cena.pax_tk + d.cena.pax_bosque;
+  const paxAlmuerzo = d.almuerzo.pax_tk + d.almuerzo.pax_bosque;
+  const n = x => `<strong style="color:var(--text);">${x}</strong>`;
+
+  return `
+    <div style="margin-top:12px;font-size:12.5px;color:var(--muted);line-height:1.65;">
+      <span onclick="detalleRest('regimen')" style="cursor:pointer;"
+            title="Ver el detalle del régimen de cada habitación">
+        ${n(paxCasa + " en casa")} = ${partes.join(" + ")}</span>
+      ${desajuste.length ? `
+        <br>${n(paxAlmuerzo)} almuerzos y ${n(paxCena)} cenas en los restaurantes ·
+        ${desajuste.join(" · ")}` : ""}
+    </div>`;
+}
 
 // LOS DOS RUBROS QUE SE CUENTAN POR RANGO. Lo pidió el lodge: «cuántas personas vamos a
 // tener en solo desayunos y fullboard en x cantidad de meses, que aplique solo para
@@ -7040,10 +7125,19 @@ function detalleComedorStaff() {
         <td>${escaparHTML(x.nombre || "")}</td>
         <td>${x.pax}</td>
         <td style="font-size:11.5px;color:var(--muted);">${escaparHTML(x.regimen_texto || "—")}</td>
-        ${puedo ? `<td style="white-space:nowrap;">
-          <button class="btn" title="Lo devuelve al reparto automático de los dos restaurantes"
-            onclick="devolverAlReparto('${d.fecha}','${x.conf_no}','${comida}')">Devolver al reparto</button>
-        </td>` : ""}
+        ${puedo ? `<td style="white-space:nowrap;">${
+          // A QUIEN ESTÁ AQUÍ POR SU RÉGIMEN NO SE LE PUEDE «DEVOLVER AL REPARTO», y
+          // ofrecérselo sería un botón muerto: devolver borra el cambio manual, y sin
+          // cambio manual el régimen lo vuelve a traer al comedor en el acto. Se le
+          // ofrece el restaurante, que es una decisión de verdad y para esta comida.
+          x.regimen === "COMEDOR_TRABAJADORES"
+          ? `<button class="btn" title="Lo sienta en Terra Kitchen solo en esta comida"
+               onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','Terra Kitchen')">A Terra</button>
+             <button class="btn" title="Lo sienta en Bar el Bosque solo en esta comida"
+               onclick="cambiarRestaurante('${d.fecha}','${x.conf_no}','${comida}','Bar el Bosque')">A Bar</button>`
+          : `<button class="btn" title="Lo devuelve al reparto automático de los dos restaurantes"
+               onclick="devolverAlReparto('${d.fecha}','${x.conf_no}','${comida}')">Devolver al reparto</button>`
+        }</td>` : ""}
       </tr>`).join("")}
     </table>`;
 
@@ -7054,7 +7148,11 @@ function detalleComedorStaff() {
     <p style="font-weight:600;margin:0 0 4px;">Comedor staff · ${d.fecha}</p>
     <p style="font-size:12px;color:var(--muted);margin:0 0 6px;">
       No comen en Terra Kitchen ni en Bar el Bosque, así que <strong>no cuentan</strong>
-      para el reparto ni para el equilibrio de los dos restaurantes.</p>
+      para el reparto ni para el equilibrio de los dos restaurantes.
+      ${(cena.concat(almuerzo)).some(x => x.regimen === "COMEDOR_TRABAJADORES") ? `
+        Las que dicen «come en el comedor de trabajadores» llegaron aquí solas, por lo
+        que dice su reserva en Opera: <strong>en las dos comidas</strong> y sin que nadie
+        las mueva.` : ""}</p>
     ${(!cena.length && !almuerzo.length) ? `<p class="empty" style="padding:14px 0;">
       Hoy no hay nadie en el comedor del staff.<small>Para mandar a alguien, usá el botón
       «A staff» en la lista de la cena o del almuerzo.</small></p>` : ""}

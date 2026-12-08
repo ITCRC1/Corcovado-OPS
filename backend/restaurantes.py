@@ -38,6 +38,12 @@ Reglas de la operación (definidas con el hotel):
      se queda donde está y se informa. Queda en el historial para que la rotación de los
      días siguientes lo tome en cuenta.
 
+  7. Quien come en el comedor de trabajadores no se sienta en ningún restaurante, y lo
+     decide su RÉGIMEN: sale del almuerzo y de la cena sin que nadie lo mueva. Antes el
+     régimen era solo una etiqueta en la fila y había que sacarlo a mano en las dos
+     comidas, en cada estadía; la comida que se olvidaba lo seguía contando y la cocina
+     preparaba de más. Un cambio manual lo trae de vuelta, para esa comida y ese día.
+
 La rotación no alterna de forma rígida: se mide por proporción de cenas en cada
 restaurante, así se autocorrige cuando una noche no se pudo cumplir.
 """
@@ -324,6 +330,13 @@ TEXTO_REGIMEN = {
     "SOLO_DESAYUNO":        "solo desayuno",
     "COMEDOR_TRABAJADORES": "come en el comedor de trabajadores",
 }
+
+# EL ÚNICO RÉGIMEN QUE DECIDE DÓNDE SE SIENTA ALGUIEN, y por eso tiene nombre propio
+# aquí: los otros tres dicen qué trae pagado el huésped —y el salonero decide qué le
+# cobra—, pero este dice que no se sienta en ninguno de los dos restaurantes. Ver
+# distribuir(). Tiene que decir lo mismo que importer.REGIMENES.
+REGIMEN_COMEDOR = "COMEDOR_TRABAJADORES"
+MOTIVO_REGIMEN_COMEDOR = "come en el comedor de trabajadores"
 
 
 def texto_regimen(regimen):
@@ -739,7 +752,7 @@ def companeros_de_mesa(conn, fecha, conf_no):
     if not yo or yo["clave_grupo"].startswith("r"):
         return []
     return [{"conf_no": r["conf_no"], "room_no": r["room_no"],
-             "nombre": r["nombre_principal"]}
+             "nombre": r["nombre_principal"], "regimen": r.get("regimen")}
             for r in cenan
             if r["clave_grupo"] == yo["clave_grupo"] and r["conf_no"] != conf_no]
 
@@ -1062,6 +1075,14 @@ def mover_grupo(conn, fecha, conf_no, comida, restaurante, solo_esta=False,
         if cn in privadas:
             excepciones.append(dict(c, motivo="tiene cena privada"))
             continue
+        # NI AL DEL COMEDOR DE TRABAJADORES, por la misma razón que a la cena privada: no
+        # está en la mesa del grupo, y arrastrarlo ahí porque el grupo se movió lo
+        # sentaría en un restaurante por un motivo —el equilibrio— que no es suyo. Si
+        # alguien ya lo sentó a mano, entonces sí está en la mesa y se mueve con los
+        # demás; por eso se mira `puesto_a_mano` y no solo el régimen.
+        if c.get("regimen") == REGIMEN_COMEDOR and not puesto_a_mano(cn):
+            excepciones.append(dict(c, motivo=MOTIVO_REGIMEN_COMEDOR))
+            continue
         suyo = puesto_a_mano(cn)
         if suyo and suyo != anterior and suyo != restaurante:
             excepciones.append(dict(c, motivo=f"ya estaba puesta a mano en {suyo}"))
@@ -1100,9 +1121,10 @@ def distribuir(conn, fecha, cache=None):
     avisos = []
 
     # ---------- CENA ----------
-    # Fijos: cena privada, restaurante forzado de la estadía y cambios manuales.
+    # Fijos: el régimen del comedor de trabajadores, la cena privada, el restaurante
+    # forzado de la estadía y los cambios manuales.
     #
-    # EL ORDEN ES LA REGLA: el cambio manual va ÚLTIMO y pisa a los otros dos. La cena
+    # EL ORDEN ES LA REGLA: el cambio manual va ÚLTIMO y pisa a los otros tres. La cena
     # privada propone Bar el Bosque —es donde se monta casi siempre— pero no lo impone:
     # también se sirve en la playa, en la piscina o en una terraza, y entonces el servicio
     # sale del restaurante que corresponda. Movida a mano, ocupa lugar ahí y no en Bosque,
@@ -1110,6 +1132,22 @@ def distribuir(conn, fecha, cache=None):
     fijos = {}
     for r in entradas + en_casa:
         cn = r["conf_no"]
+        # QUIEN COME EN EL COMEDOR DE TRABAJADORES NO SE SIENTA EN UN RESTAURANTE, y eso
+        # ya lo dice su régimen: no hace falta que nadie lo mueva.
+        #
+        # Antes era solo una etiqueta —la fila decía «come en el comedor de trabajadores»
+        # y seguía ocupando su silla en Terra o en el Bosque—, así que había que sacarlo a
+        # mano, en las DOS comidas, en cada estadía. Lo que no se hacía dos veces quedaba
+        # contado en silencio: el 8 de diciembre de 2026 la pantalla pedía 46 almuerzos
+        # para los 45 que almorzaban, porque al técnico de la G15 lo habían movido en la
+        # cena y no en el almuerzo.
+        #
+        # VA PRIMERO para que todo lo de abajo pueda traerlo de vuelta: una cena privada,
+        # un restaurante fijo o un cambio manual lo sientan en el comedor igual que a
+        # cualquiera. Que no sea una puerta de una sola dirección es la misma regla que
+        # sostiene la tarjeta del comedor del staff.
+        if r.get("regimen") == REGIMEN_COMEDOR:
+            fijos[cn] = (STAFF, MOTIVO_REGIMEN_COMEDOR)
         if cn in privadas:
             fijos[cn] = (BOSQUE, "cena privada")
         elif r.get("forzar_restaurante"):
@@ -1213,6 +1251,16 @@ def distribuir(conn, fecha, cache=None):
         # sistema nunca manda a nadie aquí, así que quien está es porque lo movieron.
         if m and m["restaurante"] == TORTUGA:
             alm_tortuga.append(r)
+            continue
+        # EL MISMO CRITERIO QUE EN LA CENA, y tiene que ser el mismo: el régimen del
+        # comedor de trabajadores saca de las DOS comidas. Sacarlo de una sola es
+        # exactamente el error que esto vino a arreglar — la cuenta de la comida que
+        # quedaba lo seguía contando y cocina preparaba de más.
+        #
+        # Va DESPUÉS de mirar `m`: un cambio manual de ese día lo pisa, que es como se
+        # le devuelve el almuerzo a alguien sin tocar su régimen en Opera.
+        if not m and r.get("regimen") == REGIMEN_COMEDOR:
+            alm_staff.append(r)
             continue
         if r["tipo"] == "ENTRA":
             (alm_tk if (m and m["restaurante"] == TERRA) else alm_bosque).append(r)
@@ -1390,7 +1438,12 @@ def avisos_anticipados(conn, dias=30, desde=None):
     for i in range(dias):
         f = inicio + datetime.timedelta(days=i)
         entradas, en_casa, _ = _reservas_del_dia(conn, f, cache)
-        total = sum(r["pax"] for r in entradas + en_casa)
+        # Sin los del comedor de trabajadores (regla 7): no ocupan sitio en ninguno de los
+        # dos restaurantes, y contarlos avisaría de una noche que no cabe por gente que no
+        # se va a sentar. A los movidos A MANO no se les puede descontar aquí y es
+        # correcto que no: este aviso mira semanas adelante, cuando nadie ha movido nada.
+        total = sum(r["pax"] for r in entradas + en_casa
+                    if r.get("regimen") != REGIMEN_COMEDOR)
         if not total:
             continue
         if total > CAP_CENA_TK + CAP_CENA_BOSQUE:

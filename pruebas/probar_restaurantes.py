@@ -621,6 +621,232 @@ def el_boton_de_solo_desayunos_usa_el_mismo_detalle_que_full_board(c):
 
 
 # ---------------------------------------------------------------------------
+# EL COMEDOR DE TRABAJADORES LO DECIDE EL REGIMEN, NO UNA PERSONA
+#
+# Lo reporto el lodge con la pantalla del 8 de diciembre de 2026 delante: «muestra 33
+# fullboard y 12 desayunos, los cuales no coinciden con la gente que tenemos en casa, 46;
+# en cenas tenemos 24 y 21 mas 1 staff, son 46, ahi si coinciden; mi pregunta: esa
+# diferencia, ¿donde esta?».
+#
+# Estaba en el tecnico de la G15, que come en el comedor de trabajadores. Su regimen lo
+# decia —la fila lo enseñaba— pero el regimen era SOLO UNA ETIQUETA: seguia ocupando su
+# silla en el restaurante y habia que sacarlo a mano, en las DOS comidas, en cada estadia.
+# Esa noche lo habian sacado de la cena y no del almuerzo, asi que la pantalla pedia 46
+# almuerzos para los 45 que almorzaban. Nadie podia verlo.
+# ---------------------------------------------------------------------------
+
+# El texto REAL de Opera de esa reserva, con «FULL BOARD» delante: es lo que hace util a
+# esta prueba. Si el regimen se leyera mal y saliera PENSION_COMPLETA, el tecnico entraria
+# al restaurante como un huesped mas de pension completa y todo lo de abajo pasaria igual.
+NOTA_DEL_TECNICO = "FULL BOARD EN COMEDOR DE EMPLEADOS / VISITA TECNICA"
+
+
+def _con_el_tecnico(conf_no="TECNICO", hab="G15", bloque=None):
+    """Tres habitaciones normales y una que come en el comedor de trabajadores."""
+    llegada = HOY - datetime.timedelta(days=1)
+    salida = HOY + datetime.timedelta(days=3)
+    tecnico = reserva(conf_no, hab, ddmmyy(llegada), ddmmyy(salida), estado="EN CASA",
+                      adl=1, block_code=bloque,
+                      notas=NOTA_DEL_TECNICO, texto_completo=NOTA_DEL_TECNICO)
+    return _grupo(3, bloque or "HUESPED", adl=2, desde=1) + [tecnico]
+
+
+def quien_come_en_el_comedor_de_trabajadores_sale_de_las_dos_comidas(c):
+    """SIN QUE NADIE LO MUEVA. Lo dice su reserva en Opera y con eso basta.
+
+    Las dos comidas en la misma prueba a proposito: sacarlo de una sola es exactamente el
+    error que esto vino a arreglar, y la comida que quedaba lo seguia contando.
+    """
+    conn = comun.base_limpia()
+    lote = _con_el_tecnico()
+    cargar(lote, vistas=lote)
+
+    c.igual(conn.execute("SELECT regimen FROM reserva WHERE conf_no = 'TECNICO'")
+            .fetchone()["regimen"], "COMEDOR_TRABAJADORES",
+            "la nota de Opera dice donde come, aunque empiece por «FULL BOARD»")
+
+    d = rest.distribuir(conn, HOY)
+    for comida in ("cena", "almuerzo"):
+        sentados = (_habs(d[comida]["terra_kitchen"]) + _habs(d[comida]["bar_el_bosque"]))
+        c.cierto("G15" not in sentados, f"en {comida} no ocupa silla en ningun restaurante")
+        c.igual(_habs(d[comida]["comedor_staff"]), ["G15"],
+                f"en {comida} esta en el comedor del staff, y nadie lo movio")
+        c.igual(d[comida]["pax_staff"], 1, f"con su pax, en {comida}")
+
+    c.igual(d["cena"]["total"], 6, "la cena cuenta solo a los seis huespedes")
+    c.igual(d["almuerzo"]["total"], 6, "y el almuerzo, a los mismos seis")
+    c.igual(conn.execute("SELECT COUNT(*) n FROM restaurante_cambio").fetchone()["n"], 0,
+            "sin un solo cambio manual de por medio")
+    conn.close()
+
+
+def las_dos_comidas_sirven_a_la_misma_gente(c):
+    """LA RESTA DEL 8 DE DICIEMBRE, en pequeño.
+
+    Lo que el lodge vio fue 46 almuerzos y 45 cenas. Esta prueba no mira donde se sienta
+    nadie: solo que el numero de platos de las dos comidas sea el mismo, que es lo unico
+    que la cocina puede comprobar sin abrir la pantalla.
+
+    VA APARTE de la prueba de arriba porque defiende otra cosa: si manana alguien saca el
+    regimen de UNA de las dos comidas, aquella seguiria pasando a medias y esta no.
+    """
+    conn = comun.base_limpia()
+    lote = _con_el_tecnico()
+    cargar(lote, vistas=lote)
+
+    d = rest.distribuir(conn, HOY)
+    cena = d["cena"]["pax_tk"] + d["cena"]["pax_bosque"]
+    almuerzo = d["almuerzo"]["pax_tk"] + d["almuerzo"]["pax_bosque"]
+    c.igual(almuerzo, cena,
+            f"se sirven los mismos platos en las dos comidas ({almuerzo} y {cena})")
+
+    en_cena = {x["conf_no"] for x in d["cena"]["terra_kitchen"] + d["cena"]["bar_el_bosque"]}
+    en_almuerzo = {x["conf_no"] for x in
+                   d["almuerzo"]["terra_kitchen"] + d["almuerzo"]["bar_el_bosque"]}
+    c.igual(sorted(en_almuerzo), sorted(en_cena), "y es LA MISMA gente, no solo el total")
+    conn.close()
+
+
+def un_cambio_manual_lo_sienta_a_la_mesa_esa_comida(c):
+    """No puede ser una puerta de una sola direccion: el regimen decide, pero una persona
+    tiene la ultima palabra. Y por comida, igual que para todos los demas."""
+    conn = comun.base_limpia()
+    lote = _con_el_tecnico()
+    cargar(lote, vistas=lote)
+
+    rest.mover_grupo(conn, HOY, "TECNICO", "CENA", rest.TERRA, solo_esta=True)
+    conn.commit()
+
+    d = rest.distribuir(conn, HOY)
+    c.cierto("G15" in _habs(d["cena"]["terra_kitchen"]), "cena en Terra Kitchen")
+    c.igual(d["cena"]["comedor_staff"], [], "y sale del comedor del staff")
+    c.igual(d["cena"]["total"], 7, "ahora si cuenta para el servicio de la cena")
+    c.igual(_habs(d["almuerzo"]["comedor_staff"]), ["G15"],
+            "el almuerzo no se mueve con la cena: sigue en el comedor")
+
+    # Y el almuerzo tiene su propia palabra, que es la otra mitad de «por comida».
+    rest.mover_grupo(conn, HOY, "TECNICO", "ALMUERZO", rest.BOSQUE, solo_esta=True)
+    conn.commit()
+    d = rest.distribuir(conn, HOY)
+    c.cierto("G15" in _habs(d["almuerzo"]["bar_el_bosque"]),
+             "tambien se le puede devolver el almuerzo")
+    c.igual(d["almuerzo"]["comedor_staff"], [], "y entonces sale del comedor en el almuerzo")
+    conn.close()
+
+
+def devolver_al_reparto_lo_devuelve_al_comedor(c):
+    """Y POR ESO LA PANTALLA NO LE OFRECE ESE BOTON.
+
+    «Devolver al reparto» borra el cambio manual. A quien esta en el comedor por su
+    regimen, borrarlo lo trae de vuelta al comedor en el acto: seria un boton que no hace
+    nada. Se comprueba aqui para que la pantalla de enfrente tenga una razon escrita.
+    """
+    conn = comun.base_limpia()
+    lote = _con_el_tecnico()
+    cargar(lote, vistas=lote)
+    rest.mover_grupo(conn, HOY, "TECNICO", "CENA", rest.TERRA, solo_esta=True)
+    conn.commit()
+    c.cierto("G15" in _habs(rest.distribuir(conn, HOY)["cena"]["terra_kitchen"]),
+             "de partida esta sentado a la mesa")
+
+    conn.execute("DELETE FROM restaurante_cambio WHERE conf_no = 'TECNICO'")
+    conn.commit()
+    d = rest.distribuir(conn, HOY)
+    c.igual(_habs(d["cena"]["comedor_staff"]), ["G15"],
+            "al deshacer el cambio vuelve al comedor, no al restaurante")
+    conn.close()
+
+
+def al_grupo_no_se_lo_lleva_quien_come_en_el_comedor(c):
+    """Misma razon que la cena privada: no esta en la mesa del grupo. Arrastrarlo porque
+    el grupo se movio lo sentaria en un restaurante por un motivo —el equilibrio— que no
+    es suyo."""
+    conn = comun.base_limpia()
+    lote = _con_el_tecnico(bloque="AGENCIA1")
+    cargar(lote, vistas=lote)
+
+    aplicadas, excepciones = rest.mover_grupo(conn, HOY, "AGENCIA10", "CENA", rest.TERRA)
+    conn.commit()
+
+    c.cierto("TECNICO" not in [x["conf_no"] for x in aplicadas],
+             "no se lo lleva el grupo")
+    c.igual([x["conf_no"] for x in excepciones], ["TECNICO"],
+            "y se informa, en vez de moverlo en silencio")
+    d = rest.distribuir(conn, HOY)
+    c.igual(_habs(d["cena"]["comedor_staff"]), ["G15"], "sigue en el comedor")
+    conn.close()
+
+
+def el_aviso_de_noches_llenas_no_cuenta_a_quien_come_en_el_comedor(c):
+    """El aviso mira semanas adelante y dice «no va a caber». Contando sillas que nadie
+    va a ocupar, avisaria de una noche que si cabe."""
+    conn = comun.base_limpia()
+    llegada, salida = HOY, HOY + datetime.timedelta(days=2)
+    lote = [reserva(f"LLENO{i}", f"{i + 1:02d}", ddmmyy(llegada), ddmmyy(salida),
+                    estado="POR INGRESAR", adl=2) for i in range(38)]
+    lote.append(reserva("TECNICO", "G15", ddmmyy(llegada), ddmmyy(salida),
+                        estado="POR INGRESAR", adl=2,
+                        notas=NOTA_DEL_TECNICO, texto_completo=NOTA_DEL_TECNICO))
+    cargar(lote, vistas=lote)
+
+    avisos = {a["fecha"]: a for a in rest.avisos_anticipados(conn, dias=3)}
+    hoy = avisos.get(HOY.isoformat())
+    c.cierto(hoy is not None, "76 pax en la base: la noche se avisa igual")
+    c.igual(hoy["total"], 76, "pero cuenta 76 y no 78: los del comedor no se sientan")
+    conn.close()
+
+
+def la_pantalla_cuadra_el_dia(c):
+    """La linea que cierra la resta, que es lo que el lodge pidio ver.
+
+    Y las dos cosas que la hacen cierta: que «en casa» incluya el comedor del staff —sin
+    eso la suma vuelve a dejar gente fuera— y que a quien esta ahi por su regimen se le
+    ofrezca un restaurante en vez del boton que no hace nada.
+    """
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+
+    c.cierto("function cuadreDelDia(d)" in pantalla, "existe la linea del cuadre")
+    c.cierto("${cuadreDelDia(d)}" in pantalla, "y la pantalla la dibuja")
+    cuadre = pantalla.split("function cuadreDelDia(d)")[1].split("\n}")[0]
+    c.cierto("enCasaHoy(d)" in cuadre,
+             "parte de la gente en casa, no de lo que suman las dos tarjetas")
+    c.cierto(" en casa" in cuadre, "y lo dice con esas palabras")
+    c.cierto("ORDEN_REGIMEN" in cuadre,
+             "reparte entre TODOS los regimenes, no solo los dos que tienen tarjeta")
+    c.cierto("por definir" in pantalla,
+             "y a los que no tienen regimen los llama «por definir», que es un pendiente")
+
+    # El comedor del staff, DENTRO de la gente del dia: es el arreglo del reporte.
+    trozo = pantalla.split("function enCasaHoy(d)")[1].split("}")[0]
+    c.cierto("comedor_staff" in trozo,
+             "«en casa» incluye el comedor del staff, o la suma vuelve a dejar gente fuera")
+    for lista in ("terra_kitchen", "bar_el_bosque"):
+        c.cierto(lista in trozo, f"junto con {lista}")
+
+    # Y EL BOTON QUE NO PUEDE SER «DEVOLVER AL REPARTO».
+    #
+    # SE MIRA LA POSICION, no si el texto esta. Preguntar «¿sale
+    # x.regimen === "COMEDOR_TRABAJADORES" en el archivo?» no probaba nada: esa misma
+    # pregunta esta DOS veces en el detalle del comedor —una en el boton y otra en el
+    # parrafo que lo explica—, asi que quitarla del boton dejaba pasar la prueba. Lo
+    # encontro el verificador de reversiones. Lo que hay que fijar es que la pregunta
+    # ENVUELVA al boton de devolver, y eso se ve en el orden.
+    comedor = pantalla.split("function detalleComedorStaff")[1] \
+                      .split("function detalleTortuga")[0]
+    cond = comedor.find('x.regimen === "COMEDOR_TRABAJADORES"')
+    devolver = comedor.find("devolverAlReparto(")
+    c.cierto(cond >= 0, "el detalle del comedor distingue a quien esta ahi por su regimen")
+    c.cierto(devolver >= 0, "y sigue habiendo boton de devolver para los movidos a mano")
+    c.cierto(0 <= cond < devolver,
+             "la pregunta por el regimen va DELANTE: es la que decide que boton sale")
+    for destino in (rest.TERRA, rest.BOSQUE):
+        c.cierto(f"'{destino}')\">A " in comedor,
+                 f"y al del comedor por regimen se le ofrece sentarlo en {destino}")
+
+
+# ---------------------------------------------------------------------------
 # Tres mesas a la misma hora: se avisa, no se bloquea
 # ---------------------------------------------------------------------------
 
@@ -2116,6 +2342,13 @@ PRUEBAS = [
     el_comedor_del_staff_va_por_comida,
     el_comedor_del_staff_esta_en_la_pantalla_y_se_puede_deshacer,
     el_boton_de_solo_desayunos_usa_el_mismo_detalle_que_full_board,
+    quien_come_en_el_comedor_de_trabajadores_sale_de_las_dos_comidas,
+    las_dos_comidas_sirven_a_la_misma_gente,
+    un_cambio_manual_lo_sienta_a_la_mesa_esa_comida,
+    devolver_al_reparto_lo_devuelve_al_comedor,
+    al_grupo_no_se_lo_lleva_quien_come_en_el_comedor,
+    el_aviso_de_noches_llenas_no_cuenta_a_quien_come_en_el_comedor,
+    la_pantalla_cuadra_el_dia,
     el_rango_cuenta_personas_aparte_de_las_noches_servidas,
     el_rango_cuenta_los_dos_rubros_por_separado,
     una_mudanza_no_duplica_gente_en_el_rango,
