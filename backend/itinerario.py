@@ -49,6 +49,19 @@ TABLA_X = 27
 TABLA_ANCHO_COLS = [116, 97, 150, 197]         # Day, Activity, Schedule, Details
 TABLA_Y_ENCABEZADO = 139
 ALTO_ENCABEZADO = 32
+
+# HASTA DÓNDE PUEDE BAJAR LA TABLA, medido desde el borde de abajo de la hoja.
+#
+# En el fondo impreso, el lema «Where luxury meets the wild nature of Corcovado» ocupa
+# de y=101 a y=135, y la tarjeta blanca termina en y=77. Dejando el pie en 150 la tabla
+# nunca lo pisa y queda un dedo de aire.
+#
+# ESTO ES LO QUE ANTES NO EXISTÍA. La tabla se dibujaba de una sola pieza desde arriba,
+# midiera lo que midiera: con catorce filas ya tapaba el lema, y con dieciocho se salía
+# 137 puntos por debajo de la hoja —o sea que las últimas actividades, incluida la
+# salida del huésped, NO ESTABAN en el PDF—. Y no fallaba nada: el archivo se descargaba
+# igual, con menos días adentro. Lo reportó el lodge con la reserva de la habitación 22.
+TABLA_Y_PIE = 150
 TITULO_Y = 66
 SUBTITULO_Y1, SUBTITULO_Y2 = 63, 76
 
@@ -342,21 +355,23 @@ def construir_filas(datos):
     return filas
 
 
-def generar_pdf(datos, idioma="en"):
-    import traducciones as tr
-    _registrar_fuentes(idioma)
-    sufijo = "Cyr" if idioma in tr.IDIOMAS_CIRILICOS else "Lat"
-    buf = io.BytesIO()
-    c = canvas_mod.Canvas(buf, pagesize=letter)
+def _hoja_del_itinerario(c, titulo, idioma, sufijo):
+    """Todo lo que lleva una hoja del itinerario MENOS la tabla: fondo, «Welcome ___»,
+    el subtítulo y el lema del pie.
 
-    # --- Página 1: fondo con el diseño original ---
+    Es una función aparte porque se dibuja en CADA hoja del itinerario, no solo en la
+    primera. Cuando las actividades no caben en una, las que siguen tienen que salir en
+    el mismo papel y con el nombre del huésped: si dos hojas se separan en recepción,
+    cada una se sabe de quién es.
+    """
+    import traducciones as tr
+
     base = os.path.join(DIR_ITIN, "pagina1_base.jpg")
     if os.path.exists(base):
         c.drawImage(base, 0, 0, width=ANCHO, height=ALTO, mask="auto")
 
     # Título "Welcome ___"
     c.setFillColor(colors.black)
-    titulo = f"{tr.t('bienvenida', idioma)} {datos.get('nombre_bienvenida','')}"
     tam = 19.1
     fuente = _f("Titulo", "Times-Bold", sufijo)
     # Si el nombre es largo, se reduce para que no se salga de la tarjeta
@@ -379,59 +394,6 @@ def generar_pdf(datos, idioma="en"):
             tam2 -= 0.5
         c.setFont(_f("Italica", "Times-Italic", sufijo), tam2)
         c.drawCentredString(ANCHO / 2, ALTO - 118, sub2)
-
-    # --- Tabla del itinerario ---
-    est_dia = ParagraphStyle("dia", fontName=_f("Encabezado", "Times-Roman", sufijo), fontSize=13,
-                             textColor=BLANCO, alignment=TA_CENTER, leading=16)
-    est_th = ParagraphStyle("th", fontName=_f("Encabezado", "Times-Roman", sufijo), fontSize=13,
-                            textColor=BLANCO, alignment=TA_CENTER, leading=16)
-    est_act = ParagraphStyle("act", fontName=_f("Cuerpo", "Helvetica", sufijo), fontSize=11,
-                             textColor=VERDE, alignment=TA_CENTER, leading=13)
-    est_cel = ParagraphStyle("cel", fontName=_f("Cuerpo", "Helvetica", sufijo), fontSize=10.5,
-                             textColor=VERDE, alignment=TA_CENTER, leading=12.5)
-
-    data = [[Paragraph(tr.t(k, idioma), est_th)
-             for k in ("dia", "actividad", "horario", "detalles")]]
-
-    # Si vienen filas ya armadas (por ejemplo editadas por recepción) se usan tal cual;
-    # si no, se construyen desde los datos de la reserva.
-    if datos.get("_filas_listas") is not None:
-        filas_tabla = [(_fecha_en_idioma(f.get("dia", ""), idioma), {
-            "nombre": f.get("actividad", ""), "duracion": f.get("duracion", ""),
-            "horario": f.get("horario", ""), "detalles": f.get("detalles", ""),
-        }) for f in datos["_filas_listas"]]
-    else:
-        filas_tabla = [(_fecha_en_idioma(fe, idioma), inf) for fe, inf in construir_filas(datos)]
-
-    for fecha, info in filas_tabla:
-        nombre_tr = tr.traducir_actividad(info["nombre"], idioma)
-        nombre = nombre_tr.replace("\n", "<br/>")
-        if info.get("duracion"):
-            dur = tr.traducir_texto(info["duracion"], idioma)
-            nombre += f'<br/><font size="8">{dur}</font>'
-        horario = tr.formatear_horas(tr.traducir_texto(info["horario"], idioma), idioma)
-        detalles = tr.formatear_horas(tr.traducir_texto(info["detalles"], idioma), idioma)
-        data.append([
-            Paragraph(fecha, est_dia),
-            Paragraph(nombre, est_act),
-            Paragraph(horario.replace("\n", "<br/>"), est_cel),
-            Paragraph(detalles.replace("\n", "<br/>"), est_cel),
-        ])
-
-    tabla = Table(data, colWidths=TABLA_ANCHO_COLS)
-    tabla.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), VERDE),      # encabezado completo en verde
-        ("BACKGROUND", (0, 1), (0, -1), VERDE),      # columna de fecha en verde
-        ("BACKGROUND", (1, 1), (-1, -1), BLANCO),
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.Color(0.85, 0.82, 0.76)),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-    ]))
-    ancho_tabla, alto_tabla = tabla.wrapOn(c, sum(TABLA_ANCHO_COLS), ALTO)
-    tabla.drawOn(c, TABLA_X, ALTO - TABLA_Y_ENCABEZADO - alto_tabla)
 
     # El lema del pie también viene impreso en inglés en el diseño base
     if idioma != "en":
@@ -457,6 +419,189 @@ def generar_pdf(datos, idioma="en"):
         for l in lineas:
             c.drawCentredString(ANCHO / 2, yl, l)
             yl -= 18
+
+
+def _tabla_del_itinerario(filas_tabla, idioma, sufijo):
+    """La tabla del itinerario, lista para medir y para partir."""
+    import traducciones as tr
+
+    est_dia = ParagraphStyle("dia", fontName=_f("Encabezado", "Times-Roman", sufijo), fontSize=13,
+                             textColor=BLANCO, alignment=TA_CENTER, leading=16)
+    est_th = ParagraphStyle("th", fontName=_f("Encabezado", "Times-Roman", sufijo), fontSize=13,
+                            textColor=BLANCO, alignment=TA_CENTER, leading=16)
+    est_act = ParagraphStyle("act", fontName=_f("Cuerpo", "Helvetica", sufijo), fontSize=11,
+                             textColor=VERDE, alignment=TA_CENTER, leading=13)
+    est_cel = ParagraphStyle("cel", fontName=_f("Cuerpo", "Helvetica", sufijo), fontSize=10.5,
+                             textColor=VERDE, alignment=TA_CENTER, leading=12.5)
+
+    data = [[Paragraph(tr.t(k, idioma), est_th)
+             for k in ("dia", "actividad", "horario", "detalles")]]
+
+    for fecha, info in filas_tabla:
+        nombre_tr = tr.traducir_actividad(info["nombre"], idioma)
+        nombre = nombre_tr.replace("\n", "<br/>")
+        if info.get("duracion"):
+            dur = tr.traducir_texto(info["duracion"], idioma)
+            nombre += f'<br/><font size="8">{dur}</font>'
+        horario = tr.formatear_horas(tr.traducir_texto(info["horario"], idioma), idioma)
+        detalles = tr.formatear_horas(tr.traducir_texto(info["detalles"], idioma), idioma)
+        data.append([
+            Paragraph(fecha, est_dia),
+            Paragraph(nombre, est_act),
+            Paragraph(horario.replace("\n", "<br/>"), est_cel),
+            Paragraph(detalles.replace("\n", "<br/>"), est_cel),
+        ])
+
+    # repeatRows=1: al pasar a otra hoja, el encabezado Day/Activity/Schedule/Details se
+    # repite. Sin eso la segunda hoja son cuatro columnas sin nombre.
+    #
+    # NO se usa splitInRow. Deja partir una fila por dentro, que suena a lo que hace
+    # falta, pero medido con esta tabla el resto que devuelve sale MÁS ALTO que lo que
+    # recibió —740 puntos entran, 971 salen— y a partir de ahí cada hoja se lleva un
+    # renglón: sesenta hojas para una celda. Las filas que no caben se parten antes, en
+    # `_filas_que_quepan`.
+    tabla = Table(data, colWidths=TABLA_ANCHO_COLS, repeatRows=1)
+    tabla.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), VERDE),      # encabezado completo en verde
+        ("BACKGROUND", (0, 1), (0, -1), VERDE),      # columna de fecha en verde
+        ("BACKGROUND", (1, 1), (-1, -1), BLANCO),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.Color(0.85, 0.82, 0.76)),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    return tabla
+
+
+def _alto_disponible():
+    """Lo que mide la banda donde cabe la tabla, de arriba de todo al pie de la tarjeta."""
+    return (ALTO - TABLA_Y_ENCABEZADO) - TABLA_Y_PIE
+
+
+# Por debajo de esto no hace falta ni medir: la columna de detalles tiene 197 puntos y
+# cabe un renglón de unos 38 caracteres, así que 400 caracteres son once renglones —muy
+# lejos de llenar una hoja—. Es solo para no armar una tabla de prueba por cada fila.
+LARGO_QUE_VALE_MEDIR = 400
+
+
+def _filas_que_quepan(c, filas_tabla, idioma, sufijo):
+    """Parte las filas que no cabrían NI EN UNA HOJA VACÍA.
+
+    POR QUÉ ACÁ Y NO AL REPARTIR. Una fila es indivisible al dibujar: o entra entera en
+    la hoja o se sale. Reportlab tiene una opción para partirla por dentro (`splitInRow`)
+    y con esta tabla sale mal —el resto que devuelve mide más que lo que recibió, 740
+    puntos entran y 971 salen, y desde ahí cada hoja se lleva un renglón suelto—. Así
+    que lo que no cabe se parte antes de armar la tabla: el texto sigue en otra fila con
+    el mismo día, y la actividad y el horario van en blanco porque es la misma actividad.
+
+    En la práctica no se usa casi nunca: hace falta un detalle de más de mil caracteres,
+    y eso solo sale de una edición a mano. Está porque la alternativa es que ese texto
+    desaparezca del documento sin que nada avise, que es justo lo que se está arreglando.
+    """
+    disponible = _alto_disponible()
+    salida = []
+    for fecha, info in filas_tabla:
+        largo = len(info.get("detalles") or "") + len(info.get("nombre") or "")
+        if largo <= LARGO_QUE_VALE_MEDIR:
+            salida.append((fecha, info))
+            continue
+        salida.extend(_partir_hasta_que_quepa(c, fecha, info, idioma, sufijo, disponible))
+    return salida
+
+
+def _partir_hasta_que_quepa(c, fecha, info, idioma, sufijo, disponible):
+    """Esta fila, o los pedazos en que hubo que partirla. Se mide de verdad."""
+    _, alto = _tabla_del_itinerario([(fecha, info)], idioma, sufijo).wrapOn(
+        c, sum(TABLA_ANCHO_COLS), disponible)
+    # El encabezado va incluido en la medida; por eso se compara contra la hoja entera.
+    if alto <= disponible:
+        return [(fecha, info)]
+
+    palabras = (info.get("detalles") or "").split()
+    if len(palabras) < 2:
+        # Ya no hay por dónde cortar: una sola palabra, o el texto largo está en la
+        # columna de la actividad. Se deja como está; partirla más no arregla nada.
+        return [(fecha, info)]
+
+    mitad = len(palabras) // 2
+    primera = dict(info, detalles=" ".join(palabras[:mitad]))
+    # La continuación repite el día —para que se sepa de qué día es si la hoja se
+    # separa— y deja actividad y horario en blanco: es la misma actividad de arriba.
+    segunda = {"nombre": "", "duracion": "", "horario": "",
+               "detalles": " ".join(palabras[mitad:])}
+    return (_partir_hasta_que_quepa(c, fecha, primera, idioma, sufijo, disponible)
+            + _partir_hasta_que_quepa(c, fecha, segunda, idioma, sufijo, disponible))
+
+
+def _dibujar_tabla_por_hojas(c, tabla, titulo, idioma, sufijo):
+    """Reparte la tabla en las hojas que haga falta. Devuelve cuántas usó.
+
+    LO QUE ESTO ARREGLA: antes se dibujaba de una sola pieza, midiera lo que midiera, y
+    lo que no cabía en la hoja no se veía en ninguna parte. No es que saliera apretado:
+    las últimas actividades del huésped —la salida incluida— simplemente no estaban en
+    el archivo, y nada avisaba. Ahora, cuando no cabe, se corta por una línea de la
+    tabla y lo que sigue arranca en otra hoja con el mismo diseño.
+    """
+    ancho = sum(TABLA_ANCHO_COLS)
+    disponible = _alto_disponible()
+
+    hojas = 0
+    pendiente = tabla
+    while pendiente is not None:
+        if hojas:
+            c.showPage()
+            _hoja_del_itinerario(c, titulo, idioma, sufijo)
+        hojas += 1
+
+        _, alto = pendiente.wrapOn(c, ancho, disponible)
+        parte = pendiente
+        if alto <= disponible:
+            pendiente = None
+        else:
+            trozos = pendiente.split(ancho, disponible)
+            # QUE CADA HOJA SE LLEVE ALGO, medido en altura. Si lo que sobra no es más
+            # corto que lo que había, partir no sirvió de nada y seguir sería un bucle
+            # que no termina: se dibuja lo que hay y se corta aquí. Una hoja apretada es
+            # un problema; un servidor colgado deja al lodge sin documento.
+            resto = trozos[1] if len(trozos) >= 2 else None
+            alto_resto = None
+            if resto is not None:
+                _, alto_resto = resto.wrapOn(c, ancho, disponible)
+            if alto_resto is None or alto_resto >= alto:
+                pendiente = None
+            else:
+                parte, pendiente = trozos[0], resto
+                _, alto = parte.wrapOn(c, ancho, disponible)
+
+        parte.drawOn(c, TABLA_X, ALTO - TABLA_Y_ENCABEZADO - alto)
+    return hojas
+
+
+def generar_pdf(datos, idioma="en"):
+    import traducciones as tr
+    _registrar_fuentes(idioma)
+    sufijo = "Cyr" if idioma in tr.IDIOMAS_CIRILICOS else "Lat"
+    buf = io.BytesIO()
+    c = canvas_mod.Canvas(buf, pagesize=letter)
+
+    titulo = f"{tr.t('bienvenida', idioma)} {datos.get('nombre_bienvenida','')}"
+    _hoja_del_itinerario(c, titulo, idioma, sufijo)
+
+    # Si vienen filas ya armadas (por ejemplo editadas por recepción) se usan tal cual;
+    # si no, se construyen desde los datos de la reserva.
+    if datos.get("_filas_listas") is not None:
+        filas_tabla = [(_fecha_en_idioma(f.get("dia", ""), idioma), {
+            "nombre": f.get("actividad", ""), "duracion": f.get("duracion", ""),
+            "horario": f.get("horario", ""), "detalles": f.get("detalles", ""),
+        }) for f in datos["_filas_listas"]]
+    else:
+        filas_tabla = [(_fecha_en_idioma(fe, idioma), inf) for fe, inf in construir_filas(datos)]
+
+    filas_tabla = _filas_que_quepan(c, filas_tabla, idioma, sufijo)
+    _dibujar_tabla_por_hojas(
+        c, _tabla_del_itinerario(filas_tabla, idioma, sufijo), titulo, idioma, sufijo)
 
     c.showPage()
 
