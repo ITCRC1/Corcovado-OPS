@@ -1,4 +1,6 @@
 """Inserta el resultado de importer.build_review_batch() en la base de datos."""
+import re
+
 from init_db import get_connection
 import habitaciones as _habs
 
@@ -482,6 +484,102 @@ def lo_que_queda_de_la_reserva(cur, conf_no):
             (conf_no,)).fetchall():
         pendientes.append(f"la amenidad «{a['amenidad']}», que alguien ajustó a mano")
     return pendientes
+
+
+# Lo que, escrito en una nota, significa que ALGUIEN estaba declarando el régimen.
+#
+# NO es la lista de lo que el sistema entiende —esa es importer.REGIMENES— sino la de
+# lo que lo MENCIONA. Las dos juntas son el guardia: si la nota lo menciona y el lector
+# no lo entendió, es que hay una forma nueva de escribirlo y hay que decirlo.
+#
+# 'BOARD' NUNCA VA SUELTO AQUÍ, y esto costó una prueba: puesto suelto —para cazar
+# «FULBOARD», que va pegado y no tiene límite de palabra— se lleva por delante las
+# tablas de los tours. «paddleboard» y «surfboard» se podían excluir a mano, pero «SUP
+# board», con espacio, ya no: a partir de ahí es perseguir una por una todas las formas
+# de escribir una tabla, y la lista nunca está completa.
+#
+# Así que 'board' solo cuenta pegado a una palabra de comidas —'ful+board', 'half
+# board', 'board basis'—. Lo que de verdad sostiene el guardia son las otras: una nota
+# que dice «breakfast», «desayuno», «pensión» o «all inclusive» y de la que no salió
+# ningún régimen es una forma nueva de escribirlo. 'ful+' acepta cualquier cantidad de
+# eles a propósito: el lector solo entiende una o dos, así que un «FULLLBOARD» cae aquí
+# y se avisa en vez de perderse.
+_SUENA_A_REGIMEN = re.compile(
+    r"ful+[\s-]*board|half[\s-]*board|\bboard\s+basis\b|"
+    r"\bbreakfast\b|\bdesayuno\b|\bpensi[oó]n\b|\bpension\b|"
+    r"comedor\s+de\s+(?:trabajador|empleado)|"
+    r"\ball\s+inclusive\b|\btodo\s+incluido\b",
+    re.IGNORECASE)
+
+
+def _texto_de_la_reserva(r):
+    """Todo lo que la reserva trae escrito, en un solo texto plano."""
+    partes = []
+    for campo in ("texto_completo", "adicionales_raw", "notas", "notas_operacion",
+                  "nota_ingreso", "nota_en_casa", "nota_salida"):
+        valor = r.get(campo)
+        if isinstance(valor, (list, tuple)):
+            valor = " ".join(str(x) for x in valor)
+        if valor:
+            partes.append(str(valor))
+    return " ".join(partes)
+
+
+def _aviso_de_regimen_sin_leer(cur, r):
+    """Avisa cuando la nota habla del régimen y el sistema no pudo leerlo.
+
+    POR QUÉ EXISTE. Arreglar las erratas de hoy —«FULBOARD», «BREAKFAST» solo en su
+    renglón— no arregla la de mañana, y esa forma de fallar no da ningún error: la
+    reserva se guarda entera, con su nombre, sus fechas y sus tours, y el régimen en
+    blanco. En Restaurantes esa habitación no sale ni incluida ni excluida —sale en «no
+    se sabe», que es lo correcto cuando no se sabe— y desde la pantalla parece que
+    simplemente no le toca comer. Las habs 16, 20 y 26 vivieron así hasta que el lodge
+    lo reportó, y una de ellas estaba en casa.
+
+    Con esto, la siguiente manera rara de escribirlo se descubre el primer día y en la
+    reserva de quien la tiene, no cuando alguien se queda sin almorzar.
+
+    NO AVISA CUANDO LA NOTA NO DICE NADA. Las habitaciones de guías, las de cortesía y
+    las de uso interno no declaran régimen y nunca lo harán: avisar de ellas sería un
+    aviso que salta siempre, y uno así se deja de mirar. Medido sobre las 261 reservas
+    vivas de la ventana del 8 de diciembre: diez no dicen nada —ninguna avisa— y cuatro
+    sí lo decían sin que se entendiera —las tres del reporte y la del electricista—.
+    """
+    mensaje = None
+    if not r.get("regimen"):
+        texto = _texto_de_la_reserva(r)
+        m = _SUENA_A_REGIMEN.search(texto)
+        if m:
+            # Se cita lo que la nota dice. Sin la cita, el aviso obliga a abrir Opera
+            # para saber de qué habla; con ella se ve la errata desde aquí.
+            i = m.start()
+            trozo = " ".join(texto[max(0, i - 45):i + 55].split())
+            mensaje = (
+                f"La reserva {r['conf_no']} (hab. {r.get('room_no') or '—'}, "
+                f"{r.get('nombre_principal') or '—'}) habla del régimen de comidas y el "
+                f"sistema no lo entendió: «…{trozo}…». Mientras tanto, en Restaurantes "
+                f"no sale ni incluida ni excluida. Corrígelo en la nota de Opera "
+                f"—«FULL BOARD», «Only Breakfast», «Pensión completa»— o avisa para "
+                f"agregar la forma nueva.")
+
+    # SE RETIRA LO ANTERIOR DE ESTA RESERVA, diga lo que diga ahora. Es lo que cierra el
+    # aviso solo en cuanto alguien arregla la nota, y lo que impide que un cambio de
+    # redacción —de la nota o de este mismo mensaje— deje el viejo abierto y sume el
+    # nuevo. Ya pasó con los de transporte: 48 reservas pasaron a tener 165 avisos.
+    cur.execute(
+        "UPDATE alerta SET resuelto = 1 WHERE tipo = 'REGIMEN_SIN_RECONOCER' "
+        "AND resuelto = 0 AND referencia_texto = ? AND mensaje IS NOT ?",
+        (str(r["conf_no"]), mensaje))
+    if not mensaje:
+        return
+    ya = cur.execute(
+        "SELECT 1 FROM alerta WHERE tipo = 'REGIMEN_SIN_RECONOCER' "
+        "AND mensaje = ? AND resuelto = 0", (mensaje,)).fetchone()
+    if not ya:
+        cur.execute(
+            "INSERT INTO alerta (tipo, referencia_id, referencia_texto, mensaje) "
+            "VALUES ('REGIMEN_SIN_RECONOCER', NULL, ?, ?)",
+            (str(r["conf_no"]), mensaje))
 
 
 def _avisos_de_transporte(cur, r, a_mano=(), fijados=None):
@@ -1136,6 +1234,11 @@ def load_batch(batch, fuente_pdf="Arrivals__Detailed.PDF", marcar_ausentes_como_
             # lo manda, no leyó nada de eso y no tiene nada que decir.
             if "transporte" in manda_r:
                 _avisos_de_transporte(cur, r, a_mano, fijados)
+            # Y el del régimen, con la misma regla: solo quien lo leyó puede decir que no
+            # lo entendió. Una reserva cuyo detalle no llegó manda solo en el núcleo, así
+            # que no avisa — no leyó la nota, no sabe nada de su régimen.
+            if "regimen" in manda_r:
+                _aviso_de_regimen_sin_leer(cur, r)
             if "tours" in manda_r:
                 # Solo se borran los tours si la fuente LEYÓ el itinerario y estaba
                 # vacío. Si ni siquiera pudo leerlo, no sabe nada y no debe borrar.
@@ -1199,6 +1302,7 @@ def load_batch(batch, fuente_pdf="Arrivals__Detailed.PDF", marcar_ausentes_como_
                  r["conf_no"]))
 
         _avisos_de_transporte(cur, r, a_mano, fijados)
+        _aviso_de_regimen_sin_leer(cur, r)
 
         # Al reimportar un PDF (algo normal: primero el mes completo, luego
         # actualizaciones diarias), estos registros se vuelven a generar. Las tres

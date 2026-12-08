@@ -169,7 +169,17 @@ AMENIDADES_CATALOGO = [nombre for nombre, _ in AMENIDADES_PATRONES]
 # reserva puede decir "Paquete 3N/4D+ Breakfast & Dinner" y también "Total $...".
 REGIMENES = [
     # Personal de mantenimiento y proveedores: duermen en el lodge pero comen aparte.
-    ("COMEDOR_TRABAJADORES", r"comen\s+en\s+el\s+comedor\s+de\s+trabajador"),
+    #
+    # SE PIDE EL COMEDOR, NO LA FRASE ENTERA. Antes se exigía «comen en el comedor de
+    # trabajadores» tal cual, y el lodge lo escribe de varias formas: «FULL BOARD EN
+    # COMEDOR DE EMPLEADOS / VISITA TECNICA» (hab 16, 15 de noviembre) y «para el
+    # electricista y un acompañante+ alimentacion en comedor de empleados» (hab 11, 16
+    # de noviembre). Las dos caían fuera, y la primera además decía «FULL BOARD»: el
+    # técnico entraba a la distribución del restaurante de huéspedes.
+    #
+    # Va PRIMERO a propósito, antes que «full board», justo por ese caso: comer de todo
+    # en el comedor de empleados sigue siendo comer en el comedor de empleados.
+    ("COMEDOR_TRABAJADORES", r"comedor\s+de\s+(?:trabajador|empleado)"),
     # Desayuno y cena, sin almuerzo.
     ("DESAYUNO_CENA", r"breakfast\s*&\s*dinner|breakfast\s+and\s+dinner|desayuno\s+y\s+cena"),
     # Solo desayuno.
@@ -177,7 +187,12 @@ REGIMENES = [
                       r"[uú]nicamente\s+desayuno"),
     # Todas las comidas. 'FULL BOARDBENEFICIO' aparece pegado en el PDF, sin espacio,
     # así que no se exige un límite de palabra al final de 'board'.
-    ("PENSION_COMPLETA", r"full\s*board|pensi[oó]n\s+completa|pension\s+completa|"
+    #
+    # 'FUL{1,2}' Y EL GUION SON POR LAS ERRATAS. «PAQUETE 3N/4D+FULBOARD», con una sola
+    # L, lo escribió el lodge en la plantilla de un grupo entero: las habs 16 y 20 del 6
+    # de diciembre llegaron las dos así y las dos se quedaron sin régimen estando en
+    # casa. Una errata de una letra no puede costarle el almuerzo a nadie.
+    ("PENSION_COMPLETA", r"ful{1,2}[\s-]*board|pensi[oó]n\s+completa|pension\s+completa|"
                          r"\bFB\b|alimentaci[oó]n\s+y\s+tours|"
                          r"hospedaje,?\s+transporte,?\s+alimentaci[oó]n"),
 
@@ -197,6 +212,25 @@ REGIMENES = [
     # '+Breakfast' y el sistema la dejaba sin régimen, así que no aparecía en la hoja del
     # restaurante ni para incluirla ni para excluirla.
     ("SOLO_DESAYUNO", r"\+\s*breakfast\b|\+\s*desayuno\b"),
+
+    # Y LA PALABRA SOLA EN SU RENGLÓN, que es la otra forma del lodge:
+    #
+    #     1 NOCHE ADICIONAL RSV 595761344
+    #     BREAKFAST
+    #     ENTRADA: Via Drake RZ1070 12:50
+    #
+    # Esa es la hab 26 del 8 de diciembre, una noche extra pegada a una reserva de solo
+    # desayuno. No lleva «only» ni «+», así que no la cazaba nada.
+    #
+    # SE EXIGE QUE SEA EL RENGLÓN ENTERO, y es lo que hace que esto no sea peligroso. Un
+    # «breakfast» suelto dentro de una frase aparece en cualquier parte —«breakfast at
+    # 7am», «breakfast included in the rate»— y daría solo desayuno a medio hotel. Un
+    # renglón que no dice NADA MÁS que «breakfast» no es una frase: es el rótulo del
+    # paquete, escrito por alguien que lo estaba declarando.
+    #
+    # Va la última, igual que la anterior y por el mismo motivo: solo decide cuando
+    # ninguna de las de arriba lo hizo.
+    ("SOLO_DESAYUNO", r"^\W*(?:breakfast|desayuno)\W*$"),
 ]
 
 # Qué come cada régimen en los restaurantes del lodge.
@@ -216,8 +250,12 @@ def detectar_regimen(reserva):
     """
     texto = reserva.get("texto_completo") or \
         f"{reserva.get('adicionales_raw','')} {reserva.get('notas','')}"
+    # MULTILINE es para el último patrón, el del renglón suelto: sin él, '^' y '$' solo
+    # valdrían al principio y al final de todo el texto, y la nota tiene veinte
+    # renglones. Ningún otro patrón de la lista usa '^' ni '$', así que no cambia nada
+    # más — se comprueba en la suite.
     for nombre, patron in REGIMENES:
-        if re.search(patron, texto, re.IGNORECASE):
+        if re.search(patron, texto, re.IGNORECASE | re.MULTILINE):
             return nombre
     return None
 

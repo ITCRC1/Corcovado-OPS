@@ -382,6 +382,99 @@ def el_regimen_pegado_al_paquete_con_un_mas(c):
             "PENSION_COMPLETA", "«+FULLBOARD» no se confunde con desayuno")
 
 
+def una_errata_de_una_letra_no_deja_a_nadie_sin_almuerzo(c):
+    """TEXTO REAL: las habs 16 y 20 del 6 de diciembre, las dos de la misma plantilla.
+
+    «PAQUETE 3N/4D+FULBOARD», con una sola L. El lodge escribio la nota una vez y la
+    copio a las dos habitaciones, asi que las dos llegaron igual y las dos se quedaron
+    SIN regimen estando en casa. En Restaurantes salian en «no se sabe»: ni incluidas ni
+    excluidas, que desde la pantalla se lee como que no les toca comer.
+
+    Una errata de una letra no puede costar eso.
+    """
+    c.igual(importer.detectar_regimen(
+        reserva_con("NW, SNORKEL PAQUETE 3N/4D+FULBOARD\nWDM\nENTRADA: Sierpe")),
+        "PENSION_COMPLETA", "«FULBOARD» con una sola L es pension completa")
+    for texto in ("PAQUETE 4N/5D+FULL BOARD", "PAQUETE 4N/5D+FULLBOARD",
+                  "Paquete 4N/5D + Full-board", "Paquete 3N/4D Clasica + Full board",
+                  "4N/5D FULL BOARDBENEFICIO"):
+        c.igual(importer.detectar_regimen(reserva_con(texto)), "PENSION_COMPLETA",
+                f"«{texto}» sigue siendo pension completa")
+
+
+def el_regimen_escrito_solo_en_su_renglon(c):
+    """TEXTO REAL: la hab 26 del 8 de diciembre, una noche extra pegada a una reserva de
+    solo desayuno. El rotulo del paquete es la palabra sola, sin «only» y sin «+»:
+
+        1 NOCHE ADICIONAL RSV 595761344
+        BREAKFAST
+        ENTRADA: Via Drake RZ1070 12:50
+
+    No la cazaba ningun patron, asi que esa habitacion entraba al almuerzo y a la cena
+    sin tenerlos pagados — el error por el otro lado, y el que cuesta plata.
+    """
+    NOTA = ("1 NOCHE ADICIONAL RSV 595761344\nBREAKFAST\n"
+            "ENTRADA: Via Drake RZ1070 12:50\nSALIDA:  Via Drake RZ1071 1PM")
+    c.igual(importer.detectar_regimen(reserva_con(NOTA)), "SOLO_DESAYUNO",
+            "«BREAKFAST» sola en su renglon es solo desayuno")
+    c.igual(importer.detectar_regimen(
+        reserva_con("1 NOCHE ADICIONAL\nDESAYUNO\nENTRADA: Sierpe")),
+        "SOLO_DESAYUNO", "y en español igual")
+
+
+def un_breakfast_dentro_de_una_frase_no_declara_nada(c):
+    """LO QUE HACE QUE LO DE ARRIBA NO SEA PELIGROSO.
+
+    Un «breakfast» suelto aparece en cualquier parte de una nota y no declara nada. Si
+    bastara con que la palabra apareciera, media casa pasaria a solo desayuno y se le
+    negarian el almuerzo y la cena a gente que los tiene pagados. Lo que declara el
+    regimen es un renglon que NO DICE NADA MAS que eso.
+    """
+    for texto in ("Breakfast at 7am please",
+                  "The guests will have breakfast early",
+                  "Favor servir el desayuno a las 6 en la habitacion",
+                  "PAQUETE 5N/6D\nBreakfast is served from 6 to 9\nENTRADA: Sierpe"):
+        c.igual(importer.detectar_regimen(reserva_con(texto)), None,
+                f"«{texto.splitlines()[0][:40]}» no declara regimen")
+
+
+def el_renglon_suelto_no_le_gana_a_lo_que_dice_mas(c):
+    """Va el ULTIMO de la lista, por lo mismo que '+Breakfast'. Si ganara, a un huesped
+    de pension completa se le negarian el almuerzo y la cena por un renglon suelto que
+    hablaba de otra cosa."""
+    c.igual(importer.detectar_regimen(
+        reserva_con("PAQUETE 5N/6D+FULLBOARD\nBREAKFAST\nENTRADA: Sierpe")),
+        "PENSION_COMPLETA", "la pension completa sigue ganando")
+    c.igual(importer.detectar_regimen(
+        reserva_con("PAQUETE 5N/6D+Breakfast & Dinner\nBREAKFAST")),
+        "DESAYUNO_CENA", "y el desayuno con cena tambien")
+
+
+def quien_come_en_el_comedor_de_empleados_no_entra_al_restaurante(c):
+    """TRES TEXTOS REALES, y el primero es el que mas duele:
+
+        «FULL BOARD EN COMEDOR DE EMPLEADOS / VISITA TECNICA»   (hab 16, 15 de nov)
+        «Fullboard en comedor de empleados»                      (hab 32G, en casa)
+        «...el electricista y un acompañante+ alimentacion en comedor de empleados»
+
+    Los tres dicen que esa persona come en el comedor de EMPLEADOS, y el patron pedia la
+    frase «comen en el comedor de trabajadores» tal cual. Los dos primeros ademas decian
+    «full board», asi que un tecnico de visita entraba a la distribucion del restaurante
+    de huespedes como uno mas de pension completa: una silla y una comida contadas de
+    mas, cada dia de su estadia.
+
+    Por eso este patron va PRIMERO, antes que «full board»: comer de todo en el comedor
+    de empleados sigue siendo comer en el comedor de empleados.
+    """
+    for texto in ("FULL BOARD EN COMEDOR DE EMPLEADOS / VISITA TECNICA",
+                  "Fullboard en comedor de empleados",
+                  "ENTRA: SIERPE\nhabitacion para el electricista y un acompañante+ "
+                  "alimentacion en comedor de empleados",
+                  "Los guias comen en el comedor de trabajadores"):
+        c.igual(importer.detectar_regimen(reserva_con(texto)), "COMEDOR_TRABAJADORES",
+                f"«{texto.splitlines()[-1][:45]}» no es un huesped del restaurante")
+
+
 def un_request_del_huesped_es_una_amenidad(c):
     """Lo pidio el lodge: «todo request del cliente que aparezca en la reserva manejarlo
     como amenidad segun corresponda». Aparecia escrito al final de la nota y no lo
@@ -820,6 +913,11 @@ PRUEBAS = [
     sin_texto_no_hay_detalle_inventado,
     el_regimen_sigue_saliendo_de_los_mismos_textos,
     el_regimen_pegado_al_paquete_con_un_mas,
+    una_errata_de_una_letra_no_deja_a_nadie_sin_almuerzo,
+    el_regimen_escrito_solo_en_su_renglon,
+    un_breakfast_dentro_de_una_frase_no_declara_nada,
+    el_renglon_suelto_no_le_gana_a_lo_que_dice_mas,
+    quien_come_en_el_comedor_de_empleados_no_entra_al_restaurante,
     un_request_del_huesped_es_una_amenidad,
     el_queque_y_las_fresas_con_chocolate_se_reconocen,
     las_formas_de_pedir_el_queque_y_las_fresas,

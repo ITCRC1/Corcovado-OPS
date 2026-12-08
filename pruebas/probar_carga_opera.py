@@ -826,6 +826,142 @@ def una_reserva_sin_conflicto_no_genera_aviso(c):
     c.igual(n, 0, "sin contradiccion no hay aviso")
 
 
+# ---------------------------------------------------------------------------
+# Cuando la nota habla del regimen y nadie lo entiende
+#
+# Arreglar las erratas de hoy no arregla la de mañana, y esta forma de fallar no da
+# ningun error: la reserva se guarda entera y el regimen en blanco. Las habs 16, 20 y 26
+# vivieron asi hasta que el lodge lo reporto, y dos de ellas estaban en casa. El aviso es
+# lo que hace que la SIGUIENTE manera rara de escribirlo se descubra el primer dia.
+# ---------------------------------------------------------------------------
+
+# Una forma de escribir el regimen que el sistema NO entiende hoy. Se usa a proposito:
+# si algun dia se agrega a importer.REGIMENES, estas pruebas fallan y hay que elegir
+# otra — que es lo correcto, porque entonces este texto ya no serviria de ejemplo.
+SIN_ENTENDER = "PAQUETE 3N/4D+ALL INCLUSIVE\nENTRADA: Sierpe\nSALIDA: Sierpe"
+
+
+def un_regimen_que_la_nota_dice_y_nadie_entiende_se_avisa(c):
+    """Y el aviso vive EN SU RESERVA, que es donde alguien lo va a leer."""
+    conn = base_limpia()
+    r = reserva(670300, "16", LLEGADA, SALIDA, texto_completo=SIN_ENTENDER)
+    cargar([r], vistas=[r])
+
+    f = conn.execute("SELECT regimen FROM reserva WHERE conf_no='670300'").fetchone()
+    c.igual(f["regimen"], None, "el regimen queda sin saber, que es la verdad")
+
+    avisos = alertas(conn, "REGIMEN_SIN_RECONOCER")
+    c.igual(len(avisos), 1, "y se avisa de que la nota lo decia")
+    if avisos:
+        c.cierto("ALL INCLUSIVE" in avisos[0],
+                 "citando lo que dice la nota, para no tener que abrir Opera")
+        c.cierto("hab. 16" in avisos[0], "y de quien es")
+
+    # Que viva en la reserva es la mitad que lo hace util: en Reservas sale el ⚠ junto
+    # al numero y al abrir la ficha esta el texto. Ver alertas.de_quien_son.
+    import alertas as _al
+    duenos = _al.de_quien_son(conn, conn.execute(
+        """SELECT id, tipo, mensaje, referencia_id, referencia_texto
+           FROM alerta WHERE resuelto = 0""").fetchall())
+    c.igual(sorted(set(duenos.values())), ["670300"],
+            "el aviso pertenece a esa reserva, no a la lista general")
+    conn.close()
+
+
+def una_reserva_que_no_habla_de_comidas_no_avisa(c):
+    """Las habitaciones de guias, las de cortesia y las de uso interno no declaran
+    regimen y nunca lo haran. Avisar de ellas seria un aviso que salta siempre, y uno
+    asi enseña a no mirar los avisos.
+
+    Medido sobre las 261 reservas vivas de la ventana del 8 de diciembre: diez son de
+    estas —'ROOMING:', 'HABITACION GUIA', 'Visita de auditoria'— y ninguna avisa.
+    """
+    conn = base_limpia()
+    for n, (hab, texto) in enumerate((
+            ("32G", "ROOMING:\nPaul Vinicio Najera - guia CRST"),
+            ("33G", "Visita de auditoria"),
+            ("01", "SOLICITADO POR FRONT DESK PARA BLAKE")), start=1):
+        r = reserva(670310 + n, hab, LLEGADA, SALIDA, texto_completo=texto)
+        cargar([r], vistas=[r], completo=False)
+    c.igual(alertas(conn, "REGIMEN_SIN_RECONOCER"), [],
+            "de lo que nunca dice el regimen no se avisa")
+    conn.close()
+
+
+def una_tabla_de_paddleboard_no_es_un_regimen(c):
+    """EL RIESGO DEL GUARDIA, y lo que obliga a que 'board' no vaya suelto.
+
+    'board' tiene que cazar «FULBOARD», que va pegado y sin limite de palabra. Suelto
+    tambien caza las tablas de los tours, y entonces saldria un ⚠ en reservas que no
+    tienen nada que mirar. Excluir «paddleboard» y «surfboard» a mano no alcanza: «SUP
+    board» lleva espacio, y a partir de ahi la lista no se cierra nunca. Por eso 'board'
+    solo cuenta pegado a una palabra de comidas.
+    """
+    import loader
+
+    for texto in ("El huesped pidio paddleboard para el martes",
+                  "Incluye surfboard y snorkel",
+                  "SUP board a las 3 pm",
+                  "Wakeboard y kayak el jueves"):
+        c.igual(loader._SUENA_A_REGIMEN.search(texto), None,
+                f"«{texto[:32]}» no suena a regimen")
+    # Y lo que si tiene que sonar, suena — incluida la errata que el lector NO entiende,
+    # que es justo para lo que existe el aviso.
+    for texto in ("PAQUETE 3N/4D+FULBOARD", "PAQUETE 4N/5D+FULLLBOARD",
+                  "Paquete 5N/6D + Half board", "5D/4N Only Breakfast",
+                  "Paquete + Pension completa", "alimentacion en comedor de empleados"):
+        c.cierto(loader._SUENA_A_REGIMEN.search(texto),
+                 f"«{texto[:32]}» si habla del regimen")
+
+
+def el_aviso_del_regimen_se_cierra_solo_al_arreglar_la_nota(c):
+    """Un aviso que hay que cerrar a mano es un aviso que se queda abierto. Al corregir
+    la nota en Opera, el siguiente ciclo lo retira sin que nadie haga nada."""
+    conn = base_limpia()
+    malo = reserva(670320, "20", LLEGADA, SALIDA, texto_completo=SIN_ENTENDER)
+    cargar([malo], vistas=[malo])
+    c.igual(len(alertas(conn, "REGIMEN_SIN_RECONOCER")), 1, "primero se avisa")
+
+    bueno = dict(malo, texto_completo="PAQUETE 3N/4D+FULLBOARD\nENTRADA: Sierpe",
+                 opera_modificado_en="2026-09-08T12:00:00Z")
+    cargar([bueno], vistas=[bueno])
+    c.igual(alertas(conn, "REGIMEN_SIN_RECONOCER"), [],
+            "y al arreglar la nota el aviso se retira solo")
+    f = conn.execute("SELECT regimen FROM reserva WHERE conf_no='670320'").fetchone()
+    c.igual(f["regimen"], "PENSION_COMPLETA", "y ya se sabe que come")
+    conn.close()
+
+
+def el_aviso_del_regimen_no_se_multiplica(c):
+    """LA VEZ QUE ESTO SALIO MAL con un aviso parecido: 48 reservas pasaron a tener 165
+    avisos porque el aviso se deduplicaba comparando el TEXTO, y al cambiar una palabra
+    del mensaje el viejo se quedaba abierto y el nuevo se sumaba.
+
+    Se llama dos veces seguidas a proposito —el ciclo pasa por la misma reserva muchas
+    veces al dia— y luego una tercera con el mensaje cambiado.
+    """
+    import loader
+
+    conn = base_limpia()
+    r = {"conf_no": "670330", "room_no": "26", "nombre_principal": "Prueba/Una",
+         "regimen": None, "texto_completo": SIN_ENTENDER}
+    cur = conn.cursor()
+    loader._aviso_de_regimen_sin_leer(cur, r)
+    loader._aviso_de_regimen_sin_leer(cur, r)
+    conn.commit()
+    c.igual(len(alertas(conn, "REGIMEN_SIN_RECONOCER")), 1,
+            "dos vueltas del ciclo dejan UN aviso")
+
+    r["room_no"] = "27"                      # cambia la redaccion del mensaje
+    loader._aviso_de_regimen_sin_leer(cur, r)
+    conn.commit()
+    avisos = alertas(conn, "REGIMEN_SIN_RECONOCER")
+    c.igual(len(avisos), 1, "y al cambiar la redaccion sigue habiendo UNO")
+    if avisos:
+        c.cierto("hab. 27" in avisos[0], "el que queda es el nuevo")
+    conn.close()
+
+
 def la_PM_de_un_grupo_cancelado_no_reparte_nada(c):
     """Un grupo que no viene no le pone tours a nadie."""
     import opera_mapeo as om
@@ -985,6 +1121,13 @@ PRUEBAS = [
     la_nota_de_la_reserva_manda_sobre_la_tarifa,
     el_conflicto_de_regimen_avisa_una_sola_vez,
     una_reserva_sin_conflicto_no_genera_aviso,
+
+    un_regimen_que_la_nota_dice_y_nadie_entiende_se_avisa,
+    una_reserva_que_no_habla_de_comidas_no_avisa,
+    una_tabla_de_paddleboard_no_es_un_regimen,
+    el_aviso_del_regimen_se_cierra_solo_al_arreglar_la_nota,
+    el_aviso_del_regimen_no_se_multiplica,
+
     la_PM_de_un_grupo_cancelado_no_reparte_nada,
     entre_varias_PM_gana_la_que_trae_el_itinerario,
     cuando_recepcion_escribe_el_dia_del_tour_llega_a_las_habitaciones,
