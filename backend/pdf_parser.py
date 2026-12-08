@@ -754,6 +754,37 @@ def es_un_cambio_de_habitacion(texto):
     return bool(_SE_MUEVEN.search(t) and _OTRO_CUARTO.search(t))
 
 
+# CÓMO RECONOCER UNA ESTADÍA QUE SIGUE EN EL MISMO CUARTO CON OTRO NÚMERO DE RESERVA.
+#
+# LO REPORTÓ EL LODGE mirando la previsualización del 9 de diciembre: «la habitación 26
+# está entrando y saliendo, pero lo real es que ingresó hoy». Eran dos reservas de la
+# misma huésped —la noche adicional del 8 al 9 y el paquete del 9 al 12—, las dos en la
+# 26. No se muda a ningún lado y tampoco se va.
+#
+# ASÍ LO ESCRIBE EL LODGE, leído sobre dos meses de notas de Opera de verdad:
+#
+#     Noche adicional para reserva principal 600905386
+#     1 NOCHE ADICIONAL RSV 595761344
+#     EXTENSIÓN DE LA RSV 595480593
+#
+# HACE FALTA LA FRASE, no alcanza con que la nota cite un número. En esas mismas notas
+# hay decenas de «VIENE CON RSV ...» —habitaciones que viajan juntas, que es un grupo y
+# no una estadía— y una «Clientes tienen un crédito de $759.36 en la rsv 600905078» que
+# además cae justo entre dos reservas cuyas fechas se tocan. Leer cualquier número
+# citado como una continuación uniría esas.
+_CONTINUACION = re.compile(
+    r"\bnoche[s]?\s+adicional(?:es)?\b|\bnoche[s]?\s+extra\b|"
+    r"\bextensi[oó]n\b|\bextiende\b|\bpr[oó]rroga\b|"
+    r"\breserva\s+principal\b", re.I)
+
+
+def es_una_continuacion_de_estadia(texto):
+    """Si ese texto dice que la reserva es la prolongación de otra."""
+    if not texto:
+        return False
+    return bool(_CONTINUACION.search(str(texto)))
+
+
 def es_una_recogida(texto):
     """Si ese texto nombra un sitio donde se RECOGE al huésped (otro lodge, una playa).
 

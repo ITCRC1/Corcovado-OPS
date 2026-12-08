@@ -132,9 +132,10 @@ CREATE TABLE IF NOT EXISTS estadia_tramo (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     conf_no_anterior TEXT NOT NULL,     -- la reserva que "termina"
     conf_no_siguiente TEXT NOT NULL,    -- la que continua la misma estadia
-    fecha TEXT,                         -- DD-MM-YY en que se muda
+    fecha TEXT,                         -- DD-MM-YY en que empalman (se muda, o continua)
     estado TEXT NOT NULL DEFAULT 'PENDIENTE',  -- PENDIENTE | CONFIRMADO | DESCARTADO
-    motivo TEXT,                        -- 'nota' | 'nombre_y_fechas' | 'manual'
+    -- 'nota' | 'noche_adicional' | 'nombre_y_fechas' | 'manual'
+    motivo TEXT,
     detalle TEXT,                       -- lo que se le ensena a recepcion al preguntar
     confianza TEXT,                     -- 'ALTA' | 'MEDIA'
     creado_en TEXT DEFAULT (datetime('now')),

@@ -4,6 +4,13 @@ EL CASO. Dos noches en la 6 y dos en la 8. Opera lo manda como un check-out y un
 check-in con dos numeros de reserva distintos. Para la operacion del lodge es UNA
 estadia con un cambio de habitacion en medio.
 
+Y EL MISMO CASO SIN MUDANZA: LA NOCHE ADICIONAL. El paquete del 9 al 12 y una noche
+suelta del 8 al 9, en la misma habitacion. Tambien son dos reservas y una sola estadia.
+Lo reporto el lodge: «en la previsualizacion de manana observo la habitacion 26 esta
+entrando y saliendo, pero lo real es que ingreso hoy». Aqui habia una regla que
+descartaba ese par a proposito —«mismo cuarto no es una mudanza»—: era cierto y daba
+igual, porque estas preguntas no deciden si se MUEVE, deciden si SE VA.
+
 QUE COSTABA NO SABERLO. Todo esto estaba medido sobre el codigo antes de tocarlo, y es
 lo que esta suite existe para que no vuelva:
 
@@ -80,6 +87,20 @@ def _mudanza(dia_del_cambio=0, nombre="Smith, John", pax=2, **extra):
     return [a, b]
 
 
+def _noche_adicional(dia_del_empalme=0, nombre="Haas/Joanne", pax=2, **extra):
+    """EL OTRO CASO: la misma gente, el mismo cuarto, dos reservas.
+
+    Es el de la hab. 26 que reporto el lodge: una noche suelta pegada por delante del
+    paquete. El huesped no se muda a ningun lado — y tampoco se va.
+    """
+    empalme = HOY + datetime.timedelta(days=dia_del_empalme)
+    a = reserva(A, "26", ddmmyy(empalme - datetime.timedelta(days=1)), ddmmyy(empalme),
+                estado="EN CASA", adl=pax, nombre_principal=nombre, **extra)
+    b = reserva(B, "26", ddmmyy(empalme), ddmmyy(empalme + datetime.timedelta(days=3)),
+                estado="POR INGRESAR", adl=pax, nombre_principal=nombre)
+    return [a, b]
+
+
 def _confirmar(conn):
     """Las dos reservas pasan a ser una estadia. Devuelve el id del tramo.
 
@@ -145,16 +166,58 @@ def uno_sale_y_otro_entra_con_el_mismo_nombre(c):
                     "y se dice de donde salio la sospecha")
 
 
-def el_mismo_cuarto_no_es_una_mudanza(c):
-    """Una reserva que termina y otra que empieza en EL MISMO cuarto el mismo dia es una
-    prorroga, o dos huespedes distintos. Mudanza no es: no se mueve a ningun lado."""
+def la_noche_adicional_en_el_mismo_cuarto_si_se_pregunta(c):
+    """LO REPORTO EL LODGE, con la previsualizacion del 9 de diciembre delante: «la
+    habitacion 26 esta entrando y saliendo, pero lo real es que ingreso hoy».
+
+    Eran dos reservas de Joanne Haas —la noche adicional del 8 al 9 y el paquete del 9 al
+    12—, las dos en la 26. Aqui habia una regla que las descartaba a proposito: «mismo
+    cuarto no es una mudanza, no se mueve a ningun lado». Era cierto y daba igual: estas
+    dos preguntas no deciden si se MUEVE, deciden si SE VA. Y no se va.
+
+    MEDIDO sobre las reservas reales de Opera de dos meses: cuatro casos, todos con el
+    nombre completo y el pax identicos en las dos mitades. Dos de ellos caen el 30 y el
+    31 de diciembre.
+    """
+    import estadias as est
+    with _base(_noche_adicional()) as conn:
+        pend = est.pendientes(conn)
+        c.igual(len(pend), 1, "se pregunta, que antes era lo que no pasaba")
+        if pend:
+            t = pend[0]
+            c.igual(t["desde"]["conf_no"], A, "la noche suelta es la que va primero")
+            c.igual(t["hacia"]["conf_no"], B, "y el paquete la continua")
+            c.cierto(t["mismo_cuarto"], "y se sabe que NO cambia de cuarto")
+            c.igual(t["confianza"], "ALTA",
+                    "mismo nombre, mismo pax y el mismo cuarto: no es una coincidencia")
+
+
+def dos_huespedes_distintos_en_el_mismo_cuarto_no_se_unen(c):
+    """LO QUE DE VERDAD PROTEGIA LA REGLA VIEJA, y que sigue en pie.
+
+    Un cuarto que se desocupa por la manana y se vuelve a ocupar por la tarde es el dia
+    normal del lodge: pasa 55 veces en cuatro meses. Lo que separa esos dos huespedes no
+    es el numero de cuarto, es el NOMBRE — y ese piso no se toco.
+    """
     import estadias as est
     lote = [reserva(A, "06", ddmmyy(HOY - datetime.timedelta(days=2)), ddmmyy(HOY),
                     estado="EN CASA", nombre_principal="Smith, John"),
             reserva(B, "06", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=2)),
-                    estado="POR INGRESAR", nombre_principal="Smith, John")]
+                    estado="POR INGRESAR", nombre_principal="Alvarado, Marta")]
     with _base(lote) as conn:
-        c.igual(len(est.pendientes(conn)), 0, "mismo cuarto: no se pregunta nada")
+        c.igual(len(est.pendientes(conn)), 0,
+                "el mismo cuarto con otro huesped sigue siendo una salida y una entrada")
+
+
+def la_mudanza_sigue_sabiendo_que_cambia_de_cuarto(c):
+    """Las dos formas tienen que quedar distinguibles, porque se redactan distinto."""
+    import estadias as est
+    with _base(_mudanza()) as conn:
+        pend = est.pendientes(conn)
+        c.igual(len(pend), 1, "la mudanza se sigue proponiendo igual")
+        if pend:
+            c.igual(pend[0]["mismo_cuarto"], False,
+                    "y se sabe que esta SI cambia de cuarto")
 
 
 def dos_familias_con_el_mismo_apellido_no_se_unen(c):
@@ -249,6 +312,76 @@ def la_nota_escrita_del_lado_equivocado_igual_sale_en_orden(c):
             c.igual(pend[0]["hacia"]["conf_no"], B, "y la siguiente, la que llega despues")
             c.igual(pend[0]["fecha"], ddmmyy(HOY),
                     "y la fecha del cambio es la llegada de la que sigue")
+
+
+def la_nota_de_la_noche_adicional_la_caza_sin_el_nombre(c):
+    """LA SEGUNDA DEFENSA, y hace falta porque la primera es una DEDUCCION.
+
+    El nombre empareja las dos mitades cuando coinciden. Cuando la noche suelta se abre
+    a nombre de quien paga y el paquete a nombre de quien duerme, no coinciden y la
+    deduccion no llega. Esto si: lo escribio una persona y puso el numero de la otra.
+
+    Es como lo escribe el lodge de verdad —medido sobre las notas de Opera—:
+    «Noche adicional para reserva principal 600905386».
+    """
+    import estadias as est
+    a, b = _noche_adicional()
+    a["nombre_principal"] = "Castro, Ana"          # quien paga
+    b["nombre_principal"] = "Haas/Joanne"          # quien duerme
+    a["notas"] = f"Noche adicional para reserva principal {B}"
+    with _base([a, b]) as conn:
+        pend = est.pendientes(conn)
+        c.igual(len(pend), 1, "la nota lo dice aunque los nombres no se parezcan")
+        if pend:
+            c.igual(pend[0]["motivo"], "noche_adicional",
+                    "y se sabe que salio de la nota, no de un parecido")
+            c.igual(pend[0]["confianza"], "ALTA", "cita UNA reserva: no hay ambiguedad")
+            c.igual(pend[0]["desde"]["conf_no"], A, "la noche suelta va primero")
+            c.cierto(pend[0]["mismo_cuarto"], "y no cambia de cuarto")
+
+
+def una_nota_que_solo_cita_otra_reserva_no_une_nada(c):
+    """EL FALSO POSITIVO QUE ESTA AHI DE VERDAD, y que casi se cuela.
+
+    En las notas de Opera de estos dos meses hay un «Clientes tienen un credito de
+    $759.36 en la rsv 600905078» — y esa rsv es de OTRO cuarto, con fechas que por pura
+    casualidad se tocan con las de esta. Si bastara con citar un numero, el sistema
+    uniria dos estadias que no tienen nada que ver.
+
+    Por eso hacen falta las dos cosas: la frase Y la fecha. Esta tiene la fecha y no la
+    frase.
+    """
+    import estadias as est
+    a, b = _noche_adicional()
+    a["nombre_principal"] = "Castro, Ana"
+    b["nombre_principal"] = "Haas/Joanne"
+    a["notas"] = f"Clientes tienen un credito de $759.36 en la rsv {B}"
+    with _base([a, b]) as conn:
+        c.igual(len(est.pendientes(conn)), 0,
+                "citar una reserva no es decir que sea la misma estadia")
+
+
+def una_nota_de_continuacion_que_apunta_lejos_no_une_nada(c):
+    """La otra mitad de la misma regla: esta tiene la frase y no la fecha.
+
+    «Noche adicional» puede quedar escrito en una reserva que se extiende por el OTRO
+    lado, o que se reemplazo. Sin pedir que las fechas se toquen, la frase se llevaria
+    cualquier numero que la nota nombre.
+    """
+    import estadias as est
+    a, b = _noche_adicional()
+    suelta = reserva("770009", "14",
+                     ddmmyy(HOY + datetime.timedelta(days=20)),
+                     ddmmyy(HOY + datetime.timedelta(days=23)),
+                     nombre_principal="Otra, Persona")
+    a["notas"] = "Noche adicional para reserva principal 770009"
+    a["nombre_principal"] = "Castro, Ana"
+    b["nombre_principal"] = "Haas/Joanne"
+    with _base([a, b, suelta]) as conn:
+        pares = {(p["desde"]["conf_no"], p["hacia"]["conf_no"])
+                 for p in est.pendientes(conn)}
+        c.cierto((A, "770009") not in pares and ("770009", A) not in pares,
+                 "la frase sola no empalma con una reserva de dentro de tres semanas")
 
 
 def una_pregunta_que_ya_no_se_puede_contestar_no_se_muestra(c):
@@ -495,6 +628,40 @@ def el_dia_del_cambio_no_entra_ni_sale_nadie(c):
                 "y la salida de verdad tambien")
 
 
+def la_habitacion_de_la_noche_adicional_deja_de_entrar_y_salir(c):
+    """EXACTAMENTE LO QUE SE VEIA EN PANTALLA, por el camino de verdad.
+
+    «En la previsualizacion de manana observo la habitacion 26 esta entrando y saliendo,
+    pero lo real es que ingreso hoy». Es el mismo renglon de la hoja del dia que ya
+    estaba arreglado para la mudanza: la regla nunca fallo, es que a este par nadie se lo
+    proponia a recepcion. Por eso la prueba va de punta a punta —detectar, confirmar y
+    volver a preguntarle a la consulta— y no solo al detector.
+    """
+    import estadias as est
+    empalme = ddmmyy(HOY)
+    with _base(_noche_adicional()) as conn:
+        antes_e = _cuenta(conn, "SELECT COUNT(*) FROM reserva WHERE arr_date = ?", empalme)
+        antes_s = _cuenta(conn, "SELECT COUNT(*) FROM reserva WHERE dep_date = ?", empalme)
+        c.igual((antes_e, antes_s), (1, 1),
+                "asi lo manda Opera: la 26 entrando y saliendo el mismo dia")
+
+        _confirmar(conn)
+
+        c.igual(_cuenta(conn, f"SELECT COUNT(*) FROM reserva WHERE arr_date = ? "
+                              f"AND {est.llegada_real()}", empalme), 0,
+                "confirmado, ese dia la 26 no entra: ya estaba adentro")
+        c.igual(_cuenta(conn, f"SELECT COUNT(*) FROM reserva WHERE dep_date = ? "
+                              f"AND {est.salida_real()}", empalme), 0,
+                "y no sale: el huesped se queda en su cuarto")
+
+        # Y EL VIAJE DE VERDAD SIGUE AHI. Una regla que ademas tape la salida del dia 3
+        # deja al huesped sin bote, que es peor que el problema original.
+        c.igual(_cuenta(conn, f"SELECT COUNT(*) FROM reserva WHERE dep_date = ? "
+                              f"AND {est.salida_real()}",
+                        ddmmyy(HOY + datetime.timedelta(days=3))), 1,
+                "la salida de verdad, tres dias despues, sigue contando")
+
+
 def si_opera_cancela_la_otra_mitad_vuelve_a_haber_viaje(c):
     """EL AGUJERO QUE ESTO TAPA. Si Opera cancela la segunda mitad, el empalme se
     quedaria tapando la salida de la primera y el huesped no apareceria yendose nunca —
@@ -727,6 +894,33 @@ def el_itinerario_dice_que_cambia_de_cuarto(c):
         # LA SALIDA FALSA NO PUEDE SEGUIR AHI. Es la fila que el huesped creia.
         c.cierto(not any("departure" in (i["nombre"] or "").lower() for i in del_dia),
                  "el dia del cambio ya no dice «departure»")
+
+
+def el_itinerario_de_la_noche_adicional_no_dice_que_se_muda(c):
+    """LO QUE SE HABRIA MANDADO AL HUESPED. Unir las dos mitades mete una fila «Room
+    change» en el itinerario, y en la noche adicional las dos reservas son del MISMO
+    cuarto: diria «From room 26 to room 26».
+
+    El huesped lo lee, entiende que a mitad de viaje tiene que empacar, y llama a
+    recepcion a preguntar a que hora. Es el mismo tipo de dano que la fila «departure»
+    del dia del cambio, que es lo que todo esto vino a arreglar — una frase falsa en el
+    unico papel que el huesped si lee.
+    """
+    import itinerario as itin
+    with _base(_noche_adicional(), confirmado=True) as conn:
+        datos = itin.datos_de_reserva(conn, A)
+        c.igual(len(datos.get("cambios_de_habitacion") or []), 0,
+                "no hay ninguna mudanza que contar: es el mismo cuarto")
+
+        textos = [(info["nombre"] or "") for _f, info in itin.construir_filas(datos)]
+        c.cierto(not any("room change" in t.lower() for t in textos),
+                 "y el papel no trae la fila de la mudanza")
+
+        # Y LO QUE SI TENIA QUE ARREGLAR SIGUE ARREGLADO: un solo documento, que no
+        # cierra el dia del empalme. Sin esto, «no digas nada» pasaria la prueba.
+        c.igual(datos["dep_date_iso"],
+                (HOY + datetime.timedelta(days=3)).isoformat(),
+                "el itinerario llega hasta la salida de verdad, no hasta el empalme")
 
 
 def el_itinerario_vive_en_la_primera_reserva(c):
@@ -1338,6 +1532,56 @@ def el_aviso_de_la_pregunta_tambien_se_cierra_al_confirmar(c):
         c.igual(abiertos(), 0, "y al confirmar desaparece")
 
 
+def la_pregunta_del_mismo_cuarto_no_se_redacta_como_una_mudanza(c):
+    """«¿La hab. 26 se pasa a la 26?» no se entiende, y lo que no se entiende no se
+    contesta: el aviso se queda ahi y ensena a no mirar los avisos. Es contra lo que
+    esta escrito medio este modulo.
+    """
+    import estadias as est
+    with _base(_noche_adicional(dia_del_empalme=2)) as conn:
+        avisos = comun.alertas(conn, est.TIPO_AVISO)
+        c.igual(len(avisos), 1, "el aviso del empalme esta puesto")
+        if avisos:
+            c.cierto("se pasa a la" not in avisos[0],
+                     "no dice que se muda: no se muda a ningun lado")
+            c.cierto("sin salir" in avisos[0],
+                     "dice lo unico que hay que decidir, que es que NO sale")
+            c.cierto("26" in avisos[0], "y de que habitacion se habla")
+
+    with _base(_mudanza(dia_del_cambio=2)) as conn:
+        avisos = comun.alertas(conn, est.TIPO_AVISO)
+        c.cierto(bool(avisos) and "se pasa a la" in avisos[0],
+                 "y la mudanza se sigue preguntando como una mudanza")
+
+
+def la_pantalla_distingue_las_dos_formas(c):
+    """La flecha «Hab. 26 → Hab. 26» dice dos veces lo mismo y calla lo unico que
+    importa. Se mira la POSICION y no si el texto esta: una condicion que quede DESPUES
+    de lo que tendria que envolver deja la pantalla igual de rota y la prueba en verde.
+    """
+    pantalla = _pantalla()
+    c.cierto("¿Son una sola estadía?" in pantalla,
+             "el titulo cubre las dos formas, no solo la mudanza")
+    partes = pantalla.split("¿Son una sola estadía?")
+    panel = partes[1].split("cambiosHab.confirmados")[0] if len(partes) > 1 else ""
+
+    cond = panel.find("t.mismo_cuarto")
+    flecha = panel.find("t.hacia.room_no")
+    c.cierto(cond >= 0, "la pantalla usa lo que ya decidio el servidor")
+    c.cierto(0 <= cond < flecha,
+             "la pregunta por el cuarto va DELANTE: es la que decide si se dibuja "
+             "la flecha al otro cuarto")
+    c.cierto("sigue en la misma, sin salir" in panel,
+             "y en vez de la flecha se dice que no sale")
+
+    boton = panel.find("responderCambioHabitacion(${t.id}, true)")
+    trozo = panel[boton:boton + 260] if boton > 0 else ""
+    c.cierto("t.mismo_cuarto" in trozo,
+             "el boton de «si» tambien se redacta segun el caso")
+    c.cierto("es una sola estadía" in trozo and "cambio de habitación" in trozo,
+             "con las dos redacciones, para no confirmar una mudanza que no existe")
+
+
 # ---------------------------------------------------------------------------
 # Lo que a proposito NO cambia
 # ---------------------------------------------------------------------------
@@ -1541,10 +1785,15 @@ def el_boton_manual_elige_un_huesped_y_un_cuarto_libre(c):
 PRUEBAS = [
     # Que el sistema sospeche
     uno_sale_y_otro_entra_con_el_mismo_nombre,
-    el_mismo_cuarto_no_es_una_mudanza,
+    la_noche_adicional_en_el_mismo_cuarto_si_se_pregunta,
+    dos_huespedes_distintos_en_el_mismo_cuarto_no_se_unen,
+    la_mudanza_sigue_sabiendo_que_cambia_de_cuarto,
     dos_familias_con_el_mismo_apellido_no_se_unen,
     el_mismo_nombre_escrito_de_dos_maneras_si_se_propone,
     la_nota_que_cita_la_otra_reserva_pesa_mas,
+    la_nota_de_la_noche_adicional_la_caza_sin_el_nombre,
+    una_nota_que_solo_cita_otra_reserva_no_une_nada,
+    una_nota_de_continuacion_que_apunta_lejos_no_une_nada,
     la_nota_al_reves_igual_sale_en_orden,
     la_nota_escrita_del_lado_equivocado_igual_sale_en_orden,
     una_pregunta_que_ya_no_se_puede_contestar_no_se_muestra,
@@ -1560,6 +1809,7 @@ PRUEBAS = [
     la_estadia_no_puede_dar_vueltas_sobre_si_misma,
     # El bote y la hoja del dia
     el_dia_del_cambio_no_entra_ni_sale_nadie,
+    la_habitacion_de_la_noche_adicional_deja_de_entrar_y_salir,
     si_opera_cancela_la_otra_mitad_vuelve_a_haber_viaje,
     la_regla_esta_escrita_una_sola_vez,
     el_que_se_muda_igual_desayuna,
@@ -1571,6 +1821,7 @@ PRUEBAS = [
     # El itinerario
     el_huesped_recibe_un_solo_itinerario,
     el_itinerario_dice_que_cambia_de_cuarto,
+    el_itinerario_de_la_noche_adicional_no_dice_que_se_muda,
     el_itinerario_vive_en_la_primera_reserva,
     deshacerlo_devuelve_cada_reserva_a_lo_suyo,
     # Mover a un cuarto libre: el cambio de hoy
@@ -1594,6 +1845,8 @@ PRUEBAS = [
     la_habitacion_deja_de_pedir_punto_de_embarque,
     el_cargador_no_pide_el_punto_de_una_mudanza_confirmada,
     el_aviso_de_la_pregunta_tambien_se_cierra_al_confirmar,
+    la_pregunta_del_mismo_cuarto_no_se_redacta_como_una_mudanza,
+    la_pantalla_distingue_las_dos_formas,
     # Lo que no cambia
     housekeeping_sigue_viendo_dos_cuartos,
     # Las puertas y la pantalla

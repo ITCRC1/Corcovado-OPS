@@ -2190,18 +2190,28 @@ async function loadReservas(fecha, desde, hasta) {
       </div>
       ${(cambiosHab.pendientes || []).length ? `
         <div class="detail-panel" style="margin-bottom:12px;">
-          <p style="font-weight:600;margin:0 0 3px;">¿Cambia de habitación? — ${cambiosHab.pendientes.length} por revisar</p>
+          <!-- LAS DOS FORMAS DE LA MISMA PREGUNTA. Se muda de cuarto, o se queda en el
+               suyo con otro número de reserva —la noche adicional, la extensión—. La
+               segunda la reportó el lodge: «la habitación 26 está entrando y saliendo,
+               pero lo real es que ingresó hoy». Dibujar «Hab. 26 → Hab. 26» para ese
+               caso es decir dos veces lo mismo y no decir lo único que importa, que es
+               que NO SALE; por eso el servidor manda \`mismo_cuarto\` ya resuelto y acá
+               solo se elige la redacción. -->
+          <p style="font-weight:600;margin:0 0 3px;">¿Son una sola estadía? — ${cambiosHab.pendientes.length} por revisar</p>
           <p style="font-size:11.5px;color:var(--muted);margin:0 0 10px;">
-            Opera lo manda como una salida y una entrada, pero parece el mismo huésped
-            mudándose de cuarto. Al confirmarlo queda como UNA sola estadía: un itinerario,
-            un asiento de bote, una cena de bienvenida — y la mesa del comedor no se reinicia.
+            Opera las manda como una salida y una entrada, pero parece el mismo huésped:
+            o se muda de cuarto, o sigue en el suyo con otro número de reserva. Al
+            confirmarlo queda como UNA sola estadía: un itinerario, un asiento de bote,
+            una cena de bienvenida — y la mesa del comedor no se reinicia.
           </p>
           ${cambiosHab.pendientes.map(t => `
             <div style="border:1px solid var(--linea);border-radius:var(--r-sm);padding:10px 12px;margin-bottom:8px;">
               <p style="margin:0 0 4px;font-size:13px;">
                 <strong>Hab. ${escaparHTML(t.desde.room_no || "—")}</strong> ${escaparHTML((t.desde.nombre || "").split(",")[0])}
-                <span style="color:var(--muted);">→</span>
-                <strong>Hab. ${escaparHTML(t.hacia.room_no || "—")}</strong>
+                ${t.mismo_cuarto
+                  ? `<span style="color:var(--muted);">· sigue en la misma, sin salir</span>`
+                  : `<span style="color:var(--muted);">→</span>
+                     <strong>Hab. ${escaparHTML(t.hacia.room_no || "—")}</strong>`}
                 <span class="badge ${t.confianza === "ALTA" ? "badge-ok" : "badge-warn"}" style="margin-left:6px;">${t.confianza === "ALTA" ? "muy probable" : "por revisar"}</span>
               </p>
               <p style="margin:0 0 8px;font-size:11.5px;color:var(--muted);">
@@ -2210,7 +2220,7 @@ async function loadReservas(fecha, desde, hasta) {
                 y ${escaparHTML(t.hacia.conf_no)} (${escaparHTML(t.hacia.arr_date || "")} – ${escaparHTML(t.hacia.dep_date || "")})
               </p>
               ${puedeEscribir("reservas") ? `
-                <button class="btn" onclick="responderCambioHabitacion(${t.id}, true)">Sí, es un cambio de habitación</button>
+                <button class="btn" onclick="responderCambioHabitacion(${t.id}, true)">${t.mismo_cuarto ? "Sí, no sale: es una sola estadía" : "Sí, es un cambio de habitación"}</button>
                 <button class="btn" onclick="responderCambioHabitacion(${t.id}, false)">No, son dos reservas</button>`
               : `<span style="font-size:11.5px;color:var(--muted);">Lo confirma recepción.</span>`}
             </div>`).join("")}
@@ -2218,11 +2228,13 @@ async function loadReservas(fecha, desde, hasta) {
       ${(cambiosHab.confirmados || []).length ? `
         <details style="margin-bottom:12px;">
           <summary style="cursor:pointer;font-size:12px;color:var(--muted);">
-            Cambios de habitación confirmados · ${cambiosHab.confirmados.length}</summary>
+            Estadías unidas · ${cambiosHab.confirmados.length}</summary>
           <div style="padding:8px 2px 0;">
             ${cambiosHab.confirmados.map(t => `
               <p style="margin:0 0 6px;font-size:12px;">
-                <strong>Hab. ${escaparHTML(t.desde.room_no || "—")}</strong> → <strong>Hab. ${escaparHTML(t.hacia.room_no || "—")}</strong>
+                <strong>Hab. ${escaparHTML(t.desde.room_no || "—")}</strong>
+                ${t.mismo_cuarto ? `<span style="color:var(--muted);">sigue sin salir</span>`
+                                 : `→ <strong>Hab. ${escaparHTML(t.hacia.room_no || "—")}</strong>`}
                 el ${escaparHTML(t.fecha || "—")} · ${escaparHTML((t.desde.nombre || "").split(",")[0])}
                 <span style="color:var(--muted);">(${escaparHTML(t.desde.conf_no)} + ${escaparHTML(t.hacia.conf_no)})</span>
                 ${puedeEscribir("reservas") ? `<button class="btn" style="margin-left:6px;" onclick="deshacerCambioHabitacion(${t.id})">Deshacer</button>` : ""}

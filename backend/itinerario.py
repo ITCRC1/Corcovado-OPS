@@ -784,6 +784,14 @@ def datos_de_reserva(conn, conf_no):
 
     cambios = []
     for anterior, siguiente in zip(cadena, cadena[1:]):
+        # QUIEN NO SE MUDA NO TIENE QUE LEER UNA MUDANZA. Una estadía partida también
+        # puede ser la noche adicional pegada por delante del paquete, y entonces las
+        # dos reservas son del MISMO cuarto: la fila saldría «Room change · From room 26
+        # to room 26». El huésped la lee, entiende que a mitad de viaje tiene que mover
+        # el equipaje, y llama a recepción a preguntar a qué hora. Se salta aquí y no en
+        # el catálogo porque aquí es donde se sabe de qué dos cuartos se habla.
+        if est._mismo_cuarto(filas[anterior]["room_no"], filas[siguiente]["room_no"]):
+            continue
         cambios.append({
             # EN ISO, como todo lo demás de este diccionario. `arr_date` es «06-12-26» y
             # el resto de las fechas del itinerario —tours, spa, botes— son «2026-12-06».

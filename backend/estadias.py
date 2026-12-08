@@ -4,6 +4,14 @@ EL CASO. El huésped está en la 6 dos noches y pasa a la 8 otras dos. En Opera 
 check-out y un check-in: DOS reservas, con dos números distintos. Para la operación del
 lodge es UNA estadía con un cambio de habitación en medio.
 
+Y EL MISMO CASO SIN MUDANZA: la noche adicional. El huésped reserva el paquete del 9 al
+12 y aparte una noche suelta del 8 al 9, en la misma habitación. También son dos
+reservas, también es una sola estadía, y el huésped no se mueve de su cuarto. Lo reportó
+el lodge mirando la previsualización del 9 de diciembre: «la habitación 26 está entrando
+y saliendo, pero lo real es que ingresó hoy». Mudarse de cuarto y quedarse en él son la
+misma cosa para todo lo que esto alimenta —el bote, el comedor, el itinerario, el
+pasaporte—: ese día el huésped no coge ningún bote y no llega de ninguna parte.
+
 Pasa de dos maneras y las dos tienen que funcionar:
 
   · PACTADO DE ANTES. La reserva ya viene partida en dos desde que se hizo. Hay días
@@ -38,7 +46,9 @@ razón que ya está escrita en sugerencias.py, pero más cara.
 
 LO QUE ESTO **NO** CAMBIA: HOUSEKEEPING. La 6 hay que limpiarla y la 8 hay que
 prepararla. Eso sí son dos cosas de verdad, y el error sería que «es una sola estadía»
-quisiera decir «es uno solo de todo».
+quisiera decir «es uno solo de todo». (En la noche adicional no hay dos cuartos ni dos
+limpiezas: hay uno, con el huésped dentro. Housekeeping no mira esta tabla ni falta que
+le hace — mira quién está en casa, y el huésped lo sigue estando.)
 """
 import datetime
 import re
@@ -317,8 +327,16 @@ def _nombre_normalizado(texto):
     return " ".join(sin_tildes.replace(",", " ").upper().split())
 
 
-def _hab(reserva):
-    return (reserva.get("room_no") or "").lstrip("0")
+def _mismo_cuarto(a, b):
+    """Si estos dos números de habitación son el mismo. '06', '6' y ' 6 ' lo son.
+
+    Decide cómo se REDACTA la pregunta, no si se hace: «¿se pasa de la 6 a la 8?» y
+    «¿sigue en la 26 sin salir?» son el mismo empalme contado de dos maneras, y la que
+    no corresponde se lee como una pantalla rota. Dos habitaciones vacías no son «la
+    misma»: eso sería hacer la pregunta del cuarto sin saber ningún cuarto.
+    """
+    ha, hb = _limpio_hab(a).lstrip("0"), _limpio_hab(b).lstrip("0")
+    return bool(ha) and ha == hb
 
 
 def _reservas(conn):
@@ -391,7 +409,20 @@ def _por_la_nota(filas, por_conf):
 
 
 def _por_nombre_y_fechas(filas):
-    """Los pares que nadie escribió: sale de una habitación el día que entra a otra."""
+    """Los pares que nadie escribió: una reserva termina el día que empieza la otra.
+
+    EL MISMO CUARTO TAMBIÉN CUENTA, y antes aquí se descartaba. La regla decía «misma
+    habitación no es una mudanza: no se mueve a ningún lado», y eso es verdad — pero
+    tampoco se va, que es lo único que estas dos preguntas deciden. Lo reportó el lodge
+    con la previsualización del 9 de diciembre delante: la hab. 26 salía entrando y
+    saliendo el mismo día, y la huésped había ingresado el 8. Dos reservas de Joanne
+    Haas —la noche adicional del 8 al 9 y el paquete del 9 al 12—, las dos en la 26.
+
+    Y NO ES UN CASO MÁS DÉBIL QUE LA MUDANZA, ES UNO MÁS FUERTE. Para que fuera una
+    coincidencia tendrían que ser dos huéspedes distintos, con el mismo nombre completo
+    y el mismo pax, saliendo y entrando del MISMO cuarto el mismo día. El piso que
+    separa a dos huéspedes distintos no se tocó: sigue siendo `_misma_persona`.
+    """
     por_llegada = {}
     for r in filas:
         por_llegada.setdefault(r["arr_date"], []).append(r)
@@ -401,13 +432,53 @@ def _por_nombre_y_fechas(filas):
         if not a["dep_date"]:
             continue
         for b in por_llegada.get(a["dep_date"], []):
-            # SALE DE UNA Y ENTRA A OTRA. Misma habitación no es una mudanza, y una
-            # reserva no empalma consigo misma.
-            if b["conf_no"] == a["conf_no"] or _hab(a) == _hab(b):
+            # Una reserva no empalma consigo misma.
+            if str(b["conf_no"]) == str(a["conf_no"]):
                 continue
             es, confianza, detalle = _misma_persona(a, b)
             if es:
                 salida.append((a, b, "nombre_y_fechas", detalle, confianza))
+    return salida
+
+
+def _por_la_nota_de_continuacion(filas, por_conf):
+    """Los pares que la reserva dice con todas las letras: «noche adicional para la rsv X».
+
+    ES OTRA LECTURA Y NO LA MISMA QUE `_por_la_nota`. Esa lee el campo del PUNTO DE
+    EMBARQUE, que es donde se anota lo que pasa ESE DÍA, y busca la frase de una mudanza.
+    Esto lee las NOTAS de la reserva, que es donde se escribe lo que la reserva ES.
+
+    PARA QUÉ, SI EL NOMBRE YA LA CAZA. Porque el nombre es una deducción y esto no lo
+    es: lo escribió una persona y puso el número de la otra reserva. Cuando la noche
+    adicional se abre a nombre de quien paga y el paquete a nombre de quien duerme, la
+    deducción no llega y esto sí.
+
+    Y PIDE DOS COSAS JUNTAS, la frase Y la fecha. En las notas de Opera hay decenas de
+    «VIENE CON RSV ...» —habitaciones que viajan juntas, que es un grupo y no una
+    estadía— y hasta un «Clientes tienen un crédito de $759.36 en la rsv 600905078» que
+    cae justo entre dos reservas cuyas fechas se tocan. Con la frase sola se uniría esa;
+    con la fecha sola, todas.
+    """
+    import pdf_parser as _pp
+
+    salida = []
+    for r in filas:
+        texto = " ".join(str(x) for x in (r.get("notas_libres"), r.get("notas_operacion"))
+                         if x)
+        if not _pp.es_una_continuacion_de_estadia(texto):
+            continue
+        pegadas = [n for n in _NUMERO_RSV.findall(texto)
+                   if n != str(r["conf_no"]) and n in por_conf
+                   and (por_conf[n]["arr_date"] == r["dep_date"]
+                        or por_conf[n]["dep_date"] == r["arr_date"])]
+        if not pegadas:
+            continue
+        # Citar VARIAS deja de ser una respuesta: se propone igual, pero marcado. Es la
+        # misma regla que ya usa la nota de la mudanza.
+        confianza = "ALTA" if len(pegadas) == 1 else "MEDIA"
+        limpio = " ".join(texto.split())[:160]
+        for otra in pegadas:
+            salida.append((r, por_conf[otra], "noche_adicional", limpio, confianza))
     return salida
 
 
@@ -419,9 +490,10 @@ def _propuestas(filas):
     """
     por_conf = {str(r["conf_no"]): r for r in filas}
     vistos, salida = set(), []
-    # La nota va primero a propósito: si el mismo par sale por los dos caminos, se queda
-    # con el que lo dice escrito.
+    # Las notas van primero a propósito, y en ese orden: si el mismo par sale por varios
+    # caminos, se queda con el que lo dice escrito antes que con el que lo deduce.
     for a, b, motivo, detalle, confianza in (_por_la_nota(filas, por_conf)
+                                             + _por_la_nota_de_continuacion(filas, por_conf)
                                              + _por_nombre_y_fechas(filas)):
         # LA DIRECCIÓN LA DECIDEN LAS FECHAS, no cómo esté redactada la nota. Al revés,
         # el itinerario abriría con la salida y cerraría con la llegada.
@@ -474,7 +546,8 @@ def detectar(conn):
 
 TEXTO_MOTIVO = {
     "nota": "La reserva dice que hay un cambio de habitación",
-    "nombre_y_fechas": "Sale de una habitación el día que entra a otra, con el mismo nombre",
+    "noche_adicional": "La reserva dice que es la continuación de la otra",
+    "nombre_y_fechas": "Una termina el día que empieza la otra, con el mismo nombre",
     "manual": "Lo marcó recepción",
 }
 
@@ -519,6 +592,10 @@ def pendientes(conn):
             "motivo_texto": TEXTO_MOTIVO.get(t["motivo"], t["motivo"]),
             "detalle": t["detalle"],
             "confianza": t["confianza"],
+            # Lo decide el servidor y no la pantalla: la pregunta se redacta de dos
+            # maneras —«se pasa a la 8» o «sigue en la 26»— y repetir aquí la
+            # comparación de cuartos es cómo las dos se desalinean.
+            "mismo_cuarto": _mismo_cuarto(a["room_no"], b["room_no"]),
             "desde": _resumen_de(a),
             "hacia": _resumen_de(b),
         })
@@ -541,6 +618,7 @@ def confirmados(conn):
         salida.append({
             "id": t["id"], "fecha": t["fecha"], "motivo": t["motivo"],
             "motivo_texto": TEXTO_MOTIVO.get(t["motivo"], t["motivo"]),
+            "mismo_cuarto": _mismo_cuarto(a["room_no"], b["room_no"]),
             "desde": _resumen_de(a), "hacia": _resumen_de(b),
             "resuelto_por": t["resuelto_por"], "resuelto_en": t["resuelto_en"],
         })
@@ -936,13 +1014,20 @@ def avisar(conn):
     for conf, s in abiertas.items():
         if conf in ya:
             continue
+        # LA PREGUNTA SE REDACTA SEGÚN EL CASO. «¿La 26 se pasa a la 26?» no se
+        # entiende, y lo que no se entiende no se contesta: el aviso se queda ahí y
+        # enseña a no mirar los avisos, que es contra lo que está escrito medio módulo.
+        pregunta = (
+            f"¿La hab. {s['desde']['room_no']} sigue siendo la misma estadía el "
+            f"{s['fecha']}, sin salir?"
+            if s["mismo_cuarto"] else
+            f"¿La hab. {s['desde']['room_no']} se pasa a la "
+            f"{s['hacia']['room_no']} el {s['fecha']}?")
         conn.execute(
             """INSERT INTO alerta (tipo, referencia_texto, mensaje) VALUES (?,?,?)""",
             (TIPO_AVISO, conf,
-             f"¿La hab. {s['desde']['room_no']} se pasa a la "
-             f"{s['hacia']['room_no']} el {s['fecha']}? "
-             f"{s['desde']['nombre']} · confirmalo en Reservas para que el sistema lo "
-             f"trate como un cambio de habitación y no como una salida y una entrada."))
+             f"{pregunta} {s['desde']['nombre']} · confirmalo en Reservas para que el "
+             f"sistema no lo cuente como una salida y una entrada."))
         puestos += 1
 
     _cerrar_avisos_de_viaje(conn)
