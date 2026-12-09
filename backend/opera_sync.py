@@ -30,7 +30,32 @@ CONFIG_PATH = os.path.join(
 
 CONFIG_POR_DEFECTO = {
     "activo": False,
+    # CADA CUÁNTO SE HACE EL RECORRIDO PROFUNDO: volver a entrar en TODAS las reservas
+    # de la ventana. Es el ciclo caro —ver 'releer_todo_cada_ciclo'— y el que garantiza
+    # que no se pierde una alerta nueva.
     "intervalo_minutos": 30,
+    # CADA CUÁNTO SE PREGUNTA SOLO POR LO QUE CAMBIÓ. En 0 se apaga.
+    #
+    # LO PIDIÓ EL LODGE: «que los cambios que se hagan en Opera se actualicen de forma
+    # inmediata en la app y que cada 30 minutos ya haga el recorrido profundo de todo».
+    # Una reserva editada tardaba hasta 37 minutos en verse —hasta media hora de espera
+    # más los 7,5 que tarda el recorrido—, y recepción no tiene cómo saber si lo que mira
+    # es de ahora o de hace media hora.
+    #
+    # POR QUÉ ES BARATO, Y POR QUÉ NO SUSTITUYE AL PROFUNDO. La búsqueda de la ventana
+    # entera son 3 o 4 peticiones —200 reservas por página— y ya trae la marca de
+    # modificación de cada una; el detalle solo se pide de las que se movieron, que en
+    # régimen normal son cero. Son unas 2.000 peticiones más al día sobre las 21.600 que
+    # ya cuesta el profundo: un 13% más por bajar la espera de 37 minutos a 3.
+    #
+    # Lo que NO hace es fiarse de esa marca para todo. El recorrido profundo existe
+    # porque una alerta de Opera pasó entera sin verse, y eso sigue igual: el profundo
+    # cada 30 minutos no se toca. Esto solo adelanta lo que la marca SÍ sabe decir —que
+    # está medido sobre 20 reservas reales: editar la nota la mueve—.
+    #
+    # Y «inmediato» es esto y no más: Opera no avisa cuando algo cambia, hay que
+    # preguntarle. Lo que se puede bajar es cada cuánto se pregunta.
+    "minutos_entre_cambios": 3,
     # CUÁNTOS DÍAS ATRÁS SE CONSULTA. Esto NO es un margen de cortesía: es lo que
     # decide si el sistema sigue viendo a los huéspedes que YA ESTÁN EN CASA.
     #
@@ -354,24 +379,44 @@ def resumen_de_dias(dias=7):
         return []
 
 
-def sincronizar(cargar=True, disparo="MANUAL"):
+def sincronizar(cargar=True, disparo="MANUAL", solo_cambios=False):
     """Un ciclo completo. Devuelve un resumen; nunca lanza excepción hacia afuera.
 
-    'disparo' dice quién lo pidió: el reloj ('AUTOMATICO') o alguien apretando el botón
-    ('MANUAL'). Queda guardado porque es lo primero que se pregunta cuando algo se ve
-    raro, y hasta ahora no había forma de saberlo.
+    'disparo' dice quién lo pidió: el reloj ('AUTOMATICO'), la pasada corta de cambios
+    ('CAMBIOS') o alguien apretando el botón ('MANUAL'). Queda guardado porque es lo
+    primero que se pregunta cuando algo se ve raro, y hasta ahora no había forma de
+    saberlo.
+
+    'solo_cambios' es la pasada corta: se busca la ventana entera igual —de ahí salen
+    las marcas de modificación y la lista completa que decide las cancelaciones— pero no
+    se vuelve a entrar en cada reserva. Ver 'minutos_entre_cambios'.
 
     La vista previa (cargar=False) no se anota: no cambia nada, y ensuciaría el
     historial con filas que no representan un ciclo de verdad.
     """
     comenzo = time.time()
-    resumen = _sincronizar(cargar=cargar)
-    if cargar:
+    resumen = _sincronizar(cargar=cargar, solo_cambios=solo_cambios)
+    if cargar and not _es_una_pasada_callada(resumen, solo_cambios):
         _anotar_ciclo(resumen, disparo, time.time() - comenzo)
     return resumen
 
 
-def _sincronizar(cargar=True):
+def _es_una_pasada_callada(resumen, solo_cambios):
+    """Una pasada corta que no encontró nada NO se anota, y es a propósito.
+
+    El historial se guarda recortado a los últimos CICLOS_QUE_SE_GUARDAN ciclos, y está
+    para responder «¿sincronizó ayer?» y para ver una racha de fallos. Anotando también
+    las pasadas cortas serían unas 500 filas al día en vez de 48: el historial pasaría de
+    cubrir veinte días a cubrir uno, y la pregunta que esa tabla existe para contestar
+    dejaría de tener respuesta.
+
+    Lo que SÍ se anota de una pasada corta: cuando trajo algo y cuando falló. Es decir,
+    todo lo que alguien podría querer mirar después.
+    """
+    return solo_cambios and resumen.get("estado") == "SIN_CAMBIOS"
+
+
+def _sincronizar(cargar=True, solo_cambios=False):
     import opera_cloud as oc
     import opera_mapeo as om
 
@@ -449,9 +494,17 @@ def _sincronizar(cargar=True):
     # firma. Antes esto se resolvía aquí, comparando la marca de modificación de Opera
     # —que es más barato pero se fía de que Opera la mueva siempre—, y eso sigue estando
     # para quien apague la relectura completa.
+    #
+    # EN LA PASADA CORTA NO SE RELEE NADA, y el repaso de reloj tampoco se consulta:
+    # `_toca_repaso_completo` marca el momento en cuanto contesta que sí, así que
+    # preguntárselo desde aquí le robaría el turno al recorrido profundo —el repaso se
+    # daría por hecho sin que nadie hubiera releído nada—.
     cfg_ciclo = cargar_config()
     releer_todo = bool(cfg_ciclo.get("releer_todo_cada_ciclo"))
-    repaso = releer_todo or _toca_repaso_completo(cfg_ciclo)
+    if solo_cambios:
+        repaso = False
+    else:
+        repaso = releer_todo or _toca_repaso_completo(cfg_ciclo)
     if repaso:
         # Se procesan todas, sin mirar las marcas. Ver 'horas_repaso_completo'.
         nuevas, cambiadas, iguales = [], list(reservas), []
@@ -1200,8 +1253,59 @@ def apagado_por_el_entorno():
         "1", "si", "sí", "true", "yes")
 
 
+def _minutos_de(cfg, clave, por_defecto, minimo):
+    """Un intervalo de la configuración, en segundos. 0 significa apagado."""
+    try:
+        minutos = int(cfg.get(clave, por_defecto) or 0)
+    except (TypeError, ValueError):
+        minutos = por_defecto
+    return max(minutos, minimo) * 60 if minutos else 0
+
+
+def _una_vuelta(estado, cfg, ahora, correr, reloj=time.time):
+    """DOS RELOJES, no uno. Decide qué toca ahora, lo corre, y dice qué hizo.
+
+    El PROFUNDO vuelve a entrar en las 451 reservas de la ventana y tarda unos 7,5
+    minutos: corre cada 'intervalo_minutos' y es el que garantiza que no se escapa una
+    alerta. El CORTO solo hace la búsqueda —3 o 4 peticiones— y pide el detalle de lo
+    que se movió, que casi siempre es nada.
+
+    EL PROFUNDO MANDA cuando los dos tocan a la vez: hace todo lo que hace el corto y
+    más, así que correr los dos sería pedirle a Opera dos veces lo mismo.
+
+    Y EL CORTO CUENTA DESDE QUE EL PROFUNDO TERMINÓ, no desde que empezó. Contando desde
+    el principio, al salir de un recorrido de 7,5 minutos saldría una pasada corta en el
+    acto —a preguntar por lo que el profundo acababa de leer— y otra vez a los 3.
+
+    Vive aparte del bucle porque es la única parte que tiene reglas, y un `while True`
+    con un `sleep` dentro no se puede probar: la decisión quedaría fijada por lectura.
+    """
+    intervalo = _minutos_de(cfg, "intervalo_minutos", 30, 5) or 30 * 60
+    corto = _minutos_de(cfg, "minutos_entre_cambios", 3, 1)
+    if (ahora - estado["profundo"]) >= intervalo:
+        estado["profundo"] = ahora
+        correr(False)
+        estado["corto"] = reloj()
+        return "PROFUNDO"
+    if corto and (ahora - estado["corto"]) >= corto:
+        estado["corto"] = ahora
+        correr(True)
+        return "CORTO"
+    return None
+
+
+def _correr_del_reloj(solo_cambios):
+    """Lo que `_una_vuelta` dispara de verdad.
+
+    'AUTOMATICO' y 'CAMBIOS' distinguen los dos del que dispara el botón. Es lo primero
+    que se pregunta cuando algo se ve raro en la pantalla.
+    """
+    sincronizar(disparo="CAMBIOS" if solo_cambios else "AUTOMATICO",
+                solo_cambios=solo_cambios)
+
+
 def _bucle():
-    ultimo = 0.0
+    estado = {"profundo": 0.0, "corto": 0.0}
     arranque = time.time()
     while True:
         try:
@@ -1211,16 +1315,12 @@ def _bucle():
                 time.sleep(LATIDO)
                 continue
             cfg = cargar_config()
-            intervalo = max(int(cfg.get("intervalo_minutos", 30) or 30), 5) * 60
             # El respiro del arranque: ver GRACIA_AL_ARRANCAR.
             if (time.time() - arranque) < GRACIA_AL_ARRANCAR:
                 time.sleep(LATIDO)
                 continue
-            if cfg.get("activo") and esta_configurado() and (time.time() - ultimo) >= intervalo:
-                # 'AUTOMATICO' distingue este ciclo del que dispara el botón. Es lo
-                # primero que se pregunta cuando algo se ve raro en la pantalla.
-                ultimo = time.time()
-                sincronizar(disparo="AUTOMATICO")
+            if cfg.get("activo") and esta_configurado():
+                _una_vuelta(estado, cfg, time.time(), _correr_del_reloj)
         except Exception as e:
             # El hilo de fondo no puede morir: si muere, la sincronización se apaga
             # sin que nadie se entere hasta que falten reservas en la agenda.

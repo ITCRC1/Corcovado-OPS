@@ -12785,7 +12785,11 @@ async function pintarEstadoOpera() {
   caja.innerHTML = `
     <div style="background:${c.activo ? "var(--ok-bg)" : "var(--warn-bg)"};color:${c.activo ? "var(--ok-text)" : "var(--warn-text)"};border-radius:var(--r-sm);padding:11px 13px;font-size:13px;margin-bottom:12px;">
       ${c.activo
-        ? `Encendida · consulta Opera cada <strong>${c.intervalo_minutos}</strong> minutos`
+        ? (c.minutos_entre_cambios
+            ? `Encendida · trae los cambios cada <strong>${c.minutos_entre_cambios}</strong> min
+               y relee todo cada <strong>${c.intervalo_minutos}</strong>`
+            : `Encendida · relee todo cada <strong>${c.intervalo_minutos}</strong> minutos
+               <span style="opacity:.8;">(la pasada de cambios está apagada)</span>`)
         : `<strong>Apagada</strong> · la conexión funciona, pero no está trayendo nada todavía`}
       <br>Ventana: del <strong>${escHtml(d.ventana.desde)}</strong> al
       <strong>${escHtml(d.ventana.hasta)}</strong>
@@ -12812,6 +12816,31 @@ async function pintarEstadoOpera() {
     <p style="font-size:11.5px;color:var(--muted);margin:8px 0 0;">
       Antes de encenderla conviene usar <strong>Ver qué llegaría</strong>: eso descarga de
       Opera y muestra lo que entraría, sin guardar nada.
+    </p>
+
+    <!-- EL RITMO SE PODÍA CONFIGURAR EN EL SERVIDOR Y NO EN NINGÚN LADO. La puerta
+         aceptaba el intervalo desde siempre, pero esta pantalla solo tenía encender y
+         apagar: para cambiarlo había que entrar al archivo de configuración del
+         servidor, donde el lodge no entra. Un ajuste que solo puede hacer quien tiene
+         la llave del servidor es, en la práctica, un ajuste que no existe. -->
+    <p style="font-weight:600;font-size:13px;margin:16px 0 6px;">Cada cuánto pregunta</p>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <span style="font-size:12.5px;">Cambios cada</span>
+      <input type="number" id="opera-corto" min="0" max="1440" style="width:72px;"
+             value="${c.minutos_entre_cambios || 0}">
+      <span style="font-size:12.5px;">min · recorrido profundo cada</span>
+      <input type="number" id="opera-profundo" min="5" max="1440" style="width:72px;"
+             value="${c.intervalo_minutos}">
+      <span style="font-size:12.5px;">min</span>
+      <button class="btn" onclick="operaGuardarRitmo()">Guardar el ritmo</button>
+    </div>
+    <p style="font-size:11.5px;color:var(--muted);margin:6px 0 0;">
+      La pasada de <strong>cambios</strong> solo pregunta qué se movió: son 3 o 4
+      peticiones y tarda segundos, así que una reserva editada en Opera se ve casi
+      enseguida. El <strong>recorrido profundo</strong> vuelve a entrar en cada reserva
+      —notas, alertas, paquetes— y tarda varios minutos; es el que no deja que se escape
+      una alerta nueva, y por eso conviene dejarlo. En <strong>0</strong> se apaga la
+      pasada de cambios y se vuelve a como estaba.
     </p>
     ${pintarDiasDeOpera(d)}
     <div id="opera-resultado"></div>`;
@@ -12925,6 +12954,33 @@ async function operaSincronizar() {
   }
   pintarEstadoOpera();
 }
+
+async function operaGuardarRitmo() {
+  const corto = parseInt(document.getElementById("opera-corto").value, 10);
+  const profundo = parseInt(document.getElementById("opera-profundo").value, 10);
+  if (!Number.isFinite(profundo)) {
+    avisar("Poné cada cuántos minutos va el recorrido profundo", true);
+    return;
+  }
+  const res = await fetchAuth(`${API}/api/opera/config`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      intervalo_minutos: profundo,
+      minutos_entre_cambios: Number.isFinite(corto) ? corto : 0,
+    }),
+  });
+  const r = await res.json();
+  if (!res.ok) { avisar(r.detail || "No se pudo guardar", true); return; }
+  // SE DICE LO QUE QUEDÓ, NO LO QUE SE PIDIÓ. El servidor acota a lo que tiene sentido
+  // —el profundo no baja de 5 minutos—, así que escribir 1 y que se guarde 5 sin decirlo
+  // es como alguien acaba creyendo que lo configuró y no.
+  const g = r.config || {};
+  avisar(g.minutos_entre_cambios
+    ? `Cambios cada ${g.minutos_entre_cambios} min · recorrido profundo cada ${g.intervalo_minutos} min`
+    : `Recorrido profundo cada ${g.intervalo_minutos} min · la pasada de cambios queda apagada`);
+  pintarEstadoOpera();
+}
+
 
 async function operaEncender(activo) {
   const res = await fetchAuth(`${API}/api/opera/config`, {

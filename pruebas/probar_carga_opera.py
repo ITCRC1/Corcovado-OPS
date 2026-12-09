@@ -16,6 +16,7 @@ Cada prueba nombra la regla que fija. Si una falla, el mensaje dice qué se romp
 tener que leer el código.
 """
 import datetime
+import inspect
 import os
 import sys
 
@@ -24,11 +25,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import comun                                     # noqa: E402
 from comun import alertas, base_limpia, cargar, conexion, estados, reserva  # noqa: E402
 
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOY = datetime.date.today()
 
 
 def ddmmyy(d):
     return f"{d.day:02d}-{d.month:02d}-{str(d.year)[2:]}"
+
+
+def _pantalla():
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        return f.read()
 
 
 LLEGADA = ddmmyy(HOY + datetime.timedelta(days=10))
@@ -537,6 +544,161 @@ def el_grupo_toma_el_itinerario_de_la_nota_de_su_PM(c):
             "la que ya tiene itinerario propio no se pisa")
     c.igual([o["tour"] for o in propia["operacion"]], ["SNORKEL"],
             "y conserva SUS tours, no los del grupo")
+
+
+# ---------------------------------------------------------------------------
+# Los dos relojes: la pasada corta y el recorrido profundo
+#
+# LO PIDIO EL LODGE: «que los cambios que se hagan en Opera se actualicen de forma
+# inmediata en la app y que cada 30 minutos ya haga el recorrido profundo de todo».
+# Antes habia un solo reloj y las dos cosas eran la misma: una reserva editada tardaba
+# hasta 37 minutos en verse —hasta media hora de espera mas los 7,5 que tarda el
+# recorrido—, y recepcion no tenia como saber si lo que miraba era de ahora o de hace
+# media hora.
+# ---------------------------------------------------------------------------
+
+# Un momento cualquiera del reloj del servidor. El estado arranca en 0 —«nunca»— igual
+# que en el bucle de verdad, asi que la primera vuelta siempre toca.
+T0 = 1_000_000.0
+
+
+def _reloj_de_prueba(**cambios):
+    """({profundo, corto}, cfg, lo corrido, una vuelta). Sin dormir ni llamar a Opera."""
+    import opera_sync as osync
+    estado = {"profundo": 0.0, "corto": 0.0}
+    cfg = {"intervalo_minutos": 30, "minutos_entre_cambios": 3}
+    cfg.update(cambios)
+    hechos = []
+
+    def vuelta(segundo, termina_en=None):
+        """La vuelta del bucle en el segundo `segundo`; el ciclo tarda hasta `termina_en`."""
+        fin = T0 + (termina_en if termina_en is not None else segundo)
+        return osync._una_vuelta(estado, cfg, T0 + segundo,
+                                 lambda solo: hechos.append(solo), reloj=lambda: fin)
+
+    return estado, cfg, hechos, vuelta
+
+
+def el_reloj_corto_trae_los_cambios_entre_recorridos(c):
+    _estado, _cfg, hechos, vuelta = _reloj_de_prueba()
+
+    c.igual(vuelta(0), "PROFUNDO", "la primera vuelta es el recorrido profundo")
+    c.igual(vuelta(3 * 60), "CORTO", "a los 3 minutos sale la pasada de cambios")
+    c.igual(vuelta(5 * 60), None, "a los 5 no toca ninguna de las dos")
+    c.igual(vuelta(30 * 60), "PROFUNDO",
+            "y a la media hora vuelve el recorrido profundo")
+    c.igual(hechos, [False, True, False],
+            "el profundo relee todo y la corta solo pide los cambios")
+
+
+def cuando_los_dos_tocan_manda_el_profundo(c):
+    """Correr los dos seria pedirle a Opera dos veces lo mismo: el profundo hace todo lo
+    que hace el corto y mas."""
+    _estado, _cfg, hechos, vuelta = _reloj_de_prueba()
+
+    vuelta(0)
+    hechos.clear()
+    # A la media hora tocan los dos: el profundo lleva 30 minutos y el corto tambien.
+    c.igual(vuelta(30 * 60), "PROFUNDO", "manda el profundo")
+    c.igual(hechos, [False], "y la pasada corta no se corre ademas")
+
+
+def la_pasada_corta_espera_a_que_el_profundo_termine(c):
+    """EL RECORRIDO PROFUNDO TARDA 7,5 MINUTOS, y el corto son 3.
+
+    Si el corto contara desde que el profundo EMPEZO, al terminarlo saldria una pasada
+    en el acto —a preguntar por lo que el profundo acaba de leer— y otra a los 3
+    minutos. Cuenta desde que termino.
+    """
+    _estado, _cfg, hechos, vuelta = _reloj_de_prueba()
+
+    vuelta(0, termina_en=450)          # arranca en el minuto 0 y termina en el 7:30
+    hechos.clear()
+    c.igual(vuelta(460), None, "recien terminado el profundo no sale ninguna corta")
+    c.igual(vuelta(629), None, "ni a los 2:59 de haber TERMINADO")
+    c.igual(vuelta(631), "CORTO", "a los 3 minutos de haber terminado, si")
+
+
+def en_cero_la_pasada_corta_se_apaga(c):
+    """Es la vuelta atras: quedarse solo con el recorrido profundo, como estaba."""
+    _estado, _cfg, hechos, vuelta = _reloj_de_prueba(minutos_entre_cambios=0)
+
+    vuelta(0)
+    hechos.clear()
+    for minuto in (3, 10, 28):
+        c.igual(vuelta(minuto * 60), None,
+                f"en 0 no sale ninguna pasada corta (minuto {minuto})")
+    c.igual(hechos, [], "y no se llamo a Opera ni una vez")
+
+
+def la_pasada_corta_no_le_roba_el_turno_al_repaso(c):
+    """EL FALLO SILENCIOSO QUE ESTO EVITA.
+
+    `_toca_repaso_completo` marca el momento en cuanto contesta que si. Si la pasada
+    corta se lo preguntara, se daria por hecho un repaso que NADIE hizo: el reloj de las
+    12 horas se reiniciaria sin haber releido ni una reserva, y asi para siempre.
+
+    No da ningun error — simplemente el repaso de seguridad deja de existir.
+    """
+    import opera_sync as osync
+    cfg = {"horas_repaso_completo": 12, "releer_todo_cada_ciclo": False}
+
+    osync._ultimo_repaso["cuando"] = 0.0
+    fuente = inspect.getsource(osync._sincronizar)
+    corte = fuente.find("solo_cambios:")
+    pregunta = fuente.find("_toca_repaso_completo(")
+    c.cierto(corte > 0 and pregunta > corte,
+             "la salida por 'solo_cambios' va DELANTE de la pregunta por el repaso")
+
+    # Y que la pregunta siga marcando el momento, que es de donde sale el peligro.
+    c.cierto(osync._toca_repaso_completo(cfg), "con el reloj en cero, toca repaso")
+    c.cierto(not osync._toca_repaso_completo(cfg),
+             "y en cuanto contesta que si, marca el momento y no se repite")
+
+
+def la_pasada_corta_callada_no_ensucia_el_historial(c):
+    """El historial se guarda recortado a los ultimos ciclos y esta para responder
+    «¿sincronizo ayer?». Anotando tambien las pasadas cortas pasaria de cubrir veinte
+    dias a cubrir uno, y esa pregunta se quedaria sin respuesta.
+    """
+    import opera_sync as osync
+    sin_cambios = {"estado": "SIN_CAMBIOS"}
+    c.cierto(osync._es_una_pasada_callada(sin_cambios, True),
+             "una pasada corta que no encontro nada no se anota")
+    c.cierto(not osync._es_una_pasada_callada(sin_cambios, False),
+             "pero el recorrido profundo si, aunque no encuentre nada: es el que "
+             "responde «sincronizo ayer»")
+    for estado in ("OK", "SIN_CONEXION", "SIN_CONFIGURAR", "SIN_RESERVAS"):
+        c.cierto(not osync._es_una_pasada_callada({"estado": estado}, True),
+                 f"una pasada corta que {estado} si se anota")
+
+
+def el_ritmo_se_puede_cambiar_desde_la_pantalla(c):
+    """LA PUERTA LO ACEPTABA Y LA PANTALLA NO LO OFRECIA. Para cambiar el intervalo habia
+    que entrar al archivo de configuracion del servidor, donde el lodge no entra: un
+    ajuste que solo puede hacer quien tiene la llave del servidor no existe."""
+    import main
+    fuente = inspect.getsource(main.opera_config)
+    c.cierto('"minutos_entre_cambios", 0, 1440' in fuente,
+             "la puerta acota el reloj corto, y su minimo es 0 —que es apagarlo—")
+
+    pantalla = _pantalla()
+    # SE BUSCA QUIEN LA LLAMA, NO QUE EXISTA: 'operaGuardarRitmo()' a secas tambien sale
+    # en 'async function operaGuardarRitmo()', asi que una pantalla sin boton pasaba la
+    # prueba —la funcion quedaba escrita y nadie la llamaba nunca—.
+    c.cierto('onclick="operaGuardarRitmo()"' in pantalla,
+             "la pantalla tiene el boton, y el boton llama a la funcion")
+    c.cierto('id="opera-corto"' in pantalla and 'id="opera-profundo"' in pantalla,
+             "y las dos casillas, no solo una")
+
+    i = pantalla.find("async function operaGuardarRitmo")
+    bloque = pantalla[i:i + 1400] if i > 0 else ""
+    c.cierto("minutos_entre_cambios:" in bloque and "intervalo_minutos:" in bloque,
+             "manda los dos valores")
+    # SE DICE LO QUE QUEDO, NO LO QUE SE PIDIO: el servidor acota, y escribir 1 para que
+    # se guarde 5 sin decirlo es como alguien acaba creyendo que lo configuro y no.
+    c.cierto("r.config" in bloque,
+             "y el aviso sale de lo que el servidor guardo, no de lo que se tecleo")
 
 
 # ---------------------------------------------------------------------------
@@ -1111,6 +1273,14 @@ PRUEBAS = [
     cuando_SI_queda_algo_el_aviso_lo_nombra,
     una_cancelada_no_se_lleva_el_trabajo_ya_hecho,
     el_grupo_toma_el_itinerario_de_la_nota_de_su_PM,
+    # Los dos relojes
+    el_reloj_corto_trae_los_cambios_entre_recorridos,
+    cuando_los_dos_tocan_manda_el_profundo,
+    la_pasada_corta_espera_a_que_el_profundo_termine,
+    en_cero_la_pasada_corta_se_apaga,
+    la_pasada_corta_no_le_roba_el_turno_al_repaso,
+    la_pasada_corta_callada_no_ensucia_el_historial,
+    el_ritmo_se_puede_cambiar_desde_la_pantalla,
     releer_lo_mismo_no_reescribe_nada,
     un_cambio_de_verdad_si_se_escribe,
     la_firma_sale_de_lo_que_se_guarda_y_no_de_lo_que_manda_opera,

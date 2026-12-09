@@ -3596,16 +3596,21 @@ def opera_estado(user: dict = Depends(exige("importar"))):
 
 @app.post("/api/opera/config")
 async def opera_config(payload: dict, user: dict = Depends(exige("importar", escribir=True))):
-    """Guarda el encendido, el intervalo y la ventana de fechas.
+    """Guarda el encendido, los dos intervalos y la ventana de fechas.
 
-    Se aceptan solo esos cuatro valores y se acotan a rangos con sentido: esta
-    configuración la escribe una pantalla, y un intervalo de 0 minutos o una ventana de
-    tres años dejarían al sistema llamando a Opera sin parar.
+    Se aceptan solo esos valores y se acotan a rangos con sentido: esta configuración la
+    escribe una pantalla, y un intervalo de 0 minutos o una ventana de tres años dejarían
+    al sistema llamando a Opera sin parar.
+
+    'minutos_entre_cambios' admite el 0 y los demás no: ahí el 0 no es un descuido, es
+    apagar la pasada corta y quedarse solo con el recorrido profundo. Por eso su mínimo
+    es 0 y el acotado lo respeta.
     """
     cfg = opera_sync.cargar_config()
     if "activo" in payload:
         cfg["activo"] = bool(payload["activo"])
     for clave, minimo, maximo in (("intervalo_minutos", 5, 1440),
+                                  ("minutos_entre_cambios", 0, 1440),
                                   ("dias_atras", 0, 30),
                                   ("dias_adelante", 1, 365)):
         if clave in payload:
