@@ -1517,8 +1517,90 @@ def la_pantalla_entera_se_tiene_que_poder_leer(c):
             "la pantalla es JavaScript valido\n" + (p.stderr or "")[:600])
 
 
+def _fuera_de_la_hoja_y_de_lo_imprimible(html):
+    """El HTML de la aplicacion, sin la hoja de estilos ni la pagina imprimible del QR.
+
+    Son los dos sitios donde un tamano en px esta bien: la hoja decide a proposito que
+    la barra de arriba no escale, y la pagina del QR es OTRO documento —ahi '--escala'
+    no existe, y un calc() con una variable que no existe tira la linea entera—.
+    """
+    desde = html.index("</style>") + len("</style>")
+    i = html.find("<!doctype html", desde)
+    while i >= 0 and "QR lavanderia" not in html[i:i + 600]:
+        i = html.find("<!doctype html", i + 1)
+    if i < 0:
+        return html[desde:]
+    return html[desde:i] + html[html.index("</html>", i):]
+
+
+def el_texto_de_las_filas_crece_cuando_alguien_aprieta_mas_grande(c):
+    """EL BOTON A+ FUNCIONABA A MEDIAS, Y ESO ERA PEOR QUE NO FUNCIONAR.
+
+    La barra tiene un boton que agranda el texto en tres pasos, multiplicando por
+    '--escala'. Lo obedecian QUINCE reglas de la hoja de estilos. Los 840 tamanos
+    escritos a mano dentro de las filas —etiquetas, notas al pie, insignias— no, asi que
+    al apretarlo crecian las tablas y las tarjetas y el resto se quedaba igual: en varias
+    pantallas la jerarquia se INVERTIA, y el pie de una cifra quedaba del mismo tamano
+    que la cifra.
+
+    Quien lo aprieta es alguien que no esta leyendo bien —sol en la pantalla, vista
+    cansada, un telefono pequeno—, y lo que recibia era media pantalla sin crecer.
+    """
+    cuerpo = _fuera_de_la_hoja_y_de_lo_imprimible(_html())
+    sueltos = re.findall(r"font-size:\s*\d+(?:\.\d+)?px", cuerpo)
+    c.igual(sueltos, [],
+            f"ningun tamano escrito a mano se queda sin escalar (hay {len(sueltos)})")
+    con_escala = len(re.findall(r"font-size:calc\(var\(--t-[a-z]+\) \* var\(--escala\)\)",
+                                cuerpo))
+    c.cierto(con_escala > 700,
+             f"y los que hay pasan por la escala del sistema (son {con_escala})")
+
+
+def la_pantalla_usa_los_seis_tamanos_del_sistema_y_no_catorce(c):
+    """Habia catorce tamanos distintos donde el sistema define seis: 9.5, 10, 10.5, 11,
+    11.5, 12, 12.5, 13, 13.5, 14, 15, 16, 17 y 18 px. Medio pixel de diferencia no se lee
+    como jerarquia —no se ve—: se lee como descuido, y obliga a adivinar cada vez que
+    alguien escribe una fila nueva."""
+    cuerpo = _fuera_de_la_hoja_y_de_lo_imprimible(_html())
+    usados = set(re.findall(r"font-size:calc\(var\((--t-[a-z]+)\)", cuerpo))
+    conocidos = {"--t-xs", "--t-sm", "--t-md", "--t-lg", "--t-xl", "--t-xxl"}
+    c.igual(sorted(usados - conocidos), [], "no se inventan tamanos nuevos")
+    c.cierto(len(usados) <= 6, f"se usan los del sistema y no mas (son {len(usados)})")
+
+
+def la_escala_de_texto_tiene_seis_pasos_y_no_mas(c):
+    """Y SE VIGILA LA ESCALA, NO SOLO QUIEN LA USA. Lo que se descosio la primera vez no
+    fue usar mal los tokens: fue que cada pantalla nueva escribia el tamano que le
+    parecia, y acabaron catorce. Agregar un paso mas a la paleta es la misma puerta,
+    solo que por arriba: se puede hacer, pero tiene que ser una decision —cambiar esta
+    prueba— y no un descuido."""
+    html = _html()
+    raiz = html[html.index(":root {"):html.index("* { box-sizing")]
+    pasos = sorted(re.findall(r"(--t-[a-z]+)\s*:", raiz))
+    c.igual(pasos, ["--t-lg", "--t-md", "--t-sm", "--t-xl", "--t-xs", "--t-xxl"],
+            "la escala de texto son estos seis pasos")
+
+
+def la_pagina_imprimible_no_depende_de_la_escala(c):
+    """Es otro documento: ahi '--escala' no esta definida, y una medida que la use se
+    descarta entera. La hoja saldria con el texto del tamano que herede."""
+    html = _html()
+    i = html.find("<!doctype html", html.index("</style>"))
+    while i >= 0 and "QR lavanderia" not in html[i:i + 600]:
+        i = html.find("<!doctype html", i + 1)
+    c.cierto(i > 0, "la pagina imprimible del QR sigue ahi")
+    if i > 0:
+        imprimible = html[i:html.index("</html>", i)]
+        c.cierto("var(--escala)" not in imprimible,
+                 "y no usa la escala de la aplicacion")
+
+
 PRUEBAS = [
     la_pantalla_entera_se_tiene_que_poder_leer,
+    el_texto_de_las_filas_crece_cuando_alguien_aprieta_mas_grande,
+    la_pantalla_usa_los_seis_tamanos_del_sistema_y_no_catorce,
+    la_escala_de_texto_tiene_seis_pasos_y_no_mas,
+    la_pagina_imprimible_no_depende_de_la_escala,
     el_estado_del_dia_tiene_un_solo_color_en_toda_la_app,
     ni_una_alergia_ni_un_plazo_se_pintan_como_un_movimiento,
     la_cifra_de_cada_tarjeta_se_lee_de_golpe,

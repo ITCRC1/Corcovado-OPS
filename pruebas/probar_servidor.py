@@ -98,6 +98,99 @@ def la_cabecera_puede_traer_varias_etiquetas(c):
         c.igual(r.status_code, 304, f"se reconoce {que}")
 
 
+def los_grupos_no_se_vuelven_a_bajar_si_no_cambiaron(c):
+    """LO QUE SE PIDE MAS VECES AL DIA. La pantalla relee los grupos cada vez que alguien
+    toca el menu —a proposito: una importacion nueva pudo haber ligado habitaciones y la
+    etiqueta tiene que salir al instante—. Son 49 KB sin comprimir, diecisiete pantallas,
+    todo el dia, y casi nunca cambia nada entre un clic y el siguiente.
+
+    Con etiqueta se sigue PREGUNTANDO siempre —no se pierde frescura— y solo se baja
+    cuando de verdad cambio."""
+    main = _main()
+    primera = main.grupos_del_sistema(if_none_match=None, user=USUARIO)
+    c.igual(primera.status_code, 200, "la primera vez vienen enteros")
+    etiqueta = primera.headers.get("etag")
+    c.cierto(bool(etiqueta), "y vienen con etiqueta")
+
+    segunda = main.grupos_del_sistema(if_none_match=etiqueta, user=USUARIO)
+    c.igual(segunda.status_code, 304, "con la misma etiqueta no se vuelven a mandar")
+    c.igual(len(segunda.body), 0, "y sin cuerpo")
+
+    vieja = main.grupos_del_sistema(if_none_match='"de-antes"', user=USUARIO)
+    c.igual(vieja.status_code, 200, "con una etiqueta que no es, se mandan enteros")
+
+
+def la_etiqueta_sale_del_contenido_y_no_de_una_version_a_mano(c):
+    """LO QUE NO PODIA PASAR: que la etiqueta se quede pegada cuando el dato cambia.
+
+    Por eso es el hash de la respuesta y no un numero que alguien tenga que acordarse de
+    subir: si cambia una sola letra, cambia la etiqueta. Si fuera a mano, ligar dos
+    habitaciones dejaria de verse hasta que alguien recargara —y esa etiqueta es lo que
+    evita separar a una familia en el comedor—."""
+    main = _main()
+    a = main._sin_volver_a_bajarlo({"12": {"clave": "g1"}}, None)
+    b = main._sin_volver_a_bajarlo({"12": {"clave": "g2"}}, None)
+    c.cierto(a.headers["etag"] != b.headers["etag"],
+             "dos contenidos distintos llevan etiquetas distintas")
+    otra_vez = main._sin_volver_a_bajarlo({"12": {"clave": "g1"}}, None)
+    c.igual(otra_vez.headers["etag"], a.headers["etag"],
+            "y el mismo contenido, la misma etiqueta")
+    # Con la etiqueta de ANTES en la mano se baja lo nuevo entero, no un 304.
+    r = main._sin_volver_a_bajarlo({"12": {"clave": "g2"}}, a.headers["etag"])
+    c.igual(r.status_code, 200, "quien tenia la vieja recibe lo nuevo")
+    c.cierto(b'"g2"' in r.body, "y es de verdad lo nuevo")
+
+
+def la_respuesta_se_puede_guardar_pero_no_compartir(c):
+    """Viaja con cabecera de autorizacion: 'private' es lo que le dice al navegador que
+    puede quedarsela el, y a cualquier intermediario que no. Sin 'no-cache' se la
+    quedaria sin volver a preguntar, y ahi si se perderia la frescura."""
+    main = _main()
+    cc = main.grupos_del_sistema(if_none_match=None, user=USUARIO).headers["cache-control"]
+    c.cierto("private" in cc, "solo la guarda el navegador de la persona")
+    c.cierto("no-cache" in cc, "y vuelve a preguntar siempre")
+
+
+def el_refresco_automatico_devuelve_a_donde_se_estaba_leyendo(c):
+    """Cada seis segundos, si otra persona cambia algo, la pantalla se repinta entera y
+    la pagina salta al principio. Quien estaba a media tabla de Reservas perdia el sitio
+    por algo que no hizo."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    i = pantalla.find("async function revisarCambios()")
+    c.cierto(i > 0, "el refresco automatico sigue ahi")
+    cuerpo = pantalla[i:i + 4000]
+    c.cierto("window.scrollY" in cuerpo, "se anota donde iba la persona")
+    c.cierto("window.scrollTo(0, ibaPor)" in cuerpo, "y se vuelve ahi")
+    # DESPUES de pintar: antes, la pagina todavia no tiene altura y el salto se recorta.
+    c.cierto(cuerpo.index("const ibaPor") < cuerpo.index("cargar()"),
+             "se anota antes de repintar")
+    c.cierto(cuerpo.index("cargar()") < cuerpo.index("window.scrollTo(0, ibaPor)"),
+             "y se vuelve despues de repintar")
+
+
+def los_carteles_de_abajo_no_tapan_el_final_de_la_pantalla(c):
+    """En el telefono, «instalalo en este telefono» y «hay una version nueva» van fijos
+    encima de la barra de abajo. El aire reservado al final de la pagina era solo el de
+    la barra, asi que el cartel tapaba las ultimas filas —y no habia forma de verlas—.
+    Se veia en Restaurantes: el cartel se comia el primer renglon de «Movimientos del
+    dia»."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("body.con-cartel-abajo .container" in pantalla,
+             "hay una regla que hace sitio cuando hay cartel")
+    c.cierto("function marcarCartelAbajo()" in pantalla,
+             "y alguien la enciende y la apaga")
+    # LA MARCA SE MIRA, NO SE CUENTA: con dos carteles a la vez, apagarla al cerrar uno
+    # dejaria el otro tapando igual.
+    i = pantalla.find("function marcarCartelAbajo()")
+    c.cierto(".instalar-aviso, .aviso-version" in pantalla[i:i + 400],
+             "y mira si queda alguno, en vez de llevar la cuenta")
+    # Que se llame en los cuatro sitios: los dos que ponen cartel y los dos que lo quitan.
+    c.cierto(pantalla.count("marcarCartelAbajo();") >= 4,
+             "se llama tanto al poner el cartel como al quitarlo")
+
+
 def una_cabecera_vacia_no_confunde(c):
     main = _main()
     for cabecera in (None, "", "   ", '""'):
@@ -350,6 +443,12 @@ PRUEBAS = [
     la_copia_comprimida_y_la_otra_no_comparten_etiqueta,
     la_cabecera_puede_traer_varias_etiquetas,
     una_cabecera_vacia_no_confunde,
+
+    los_grupos_no_se_vuelven_a_bajar_si_no_cambiaron,
+    la_etiqueta_sale_del_contenido_y_no_de_una_version_a_mano,
+    la_respuesta_se_puede_guardar_pero_no_compartir,
+    el_refresco_automatico_devuelve_a_donde_se_estaba_leyendo,
+    los_carteles_de_abajo_no_tapan_el_final_de_la_pantalla,
 
     la_bitacora_se_poda,
     se_borran_las_viejas_y_nunca_las_nuevas,

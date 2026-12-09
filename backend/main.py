@@ -8021,24 +8021,30 @@ def descargar_itinerario(conf_no: str, user: dict = Depends(exige("reservas"))):
 
 
 @app.get("/api/grupos")
-def grupos_del_sistema(user: dict = Depends(exige(
+def grupos_del_sistema(if_none_match: str = Header(None), user: dict = Depends(exige(
         "dashboard", "reservas", "agenda", "transporte", "amenidades", "restaurantes",
         "resumen", "publicacion"))):
     """Qué reservas viajan juntas, para marcarlo donde se vea la habitación.
 
     Es informativo: una sola consulta, indexada por número de reserva, que cada pantalla
-    pide una vez y usa para poner la etiqueta de grupo en sus filas. Así no hay que
-    agregar el dato a cada endpoint, y todas las pantallas dicen lo mismo.
+    usa para poner la etiqueta de grupo en sus filas. Así no hay que agregar el dato a
+    cada endpoint, y todas las pantallas dicen lo mismo.
 
     Alcanza con tener acceso a cualquiera de las pantallas que muestran habitaciones,
     porque son las que ponen la etiqueta. Devuelve nombres de huéspedes, así que no se
     deja con solo tener sesión: alguien con acceso únicamente a Analítica o a Catálogo
     no tiene por qué leer la lista de reservas.
+
+    VA CON ETIQUETA, Y ESTO ES LO QUE AHORRA. La pantalla la vuelve a pedir cada vez que
+    alguien toca el menú —a propósito: una importación nueva puede haber ligado
+    habitaciones y la etiqueta tiene que salir al instante—. Pero son 45 KB, y de un
+    clic al siguiente casi nunca cambia nada. Con la etiqueta se sigue preguntando
+    siempre y solo se baja cuando de verdad cambió.
     """
     import grupos as _grupos
     conn = get_connection()
     try:
-        return _grupos.resumen(conn)
+        return _sin_volver_a_bajarlo(_grupos.resumen(conn), if_none_match)
     finally:
         conn.close()
 
@@ -9681,6 +9687,37 @@ def service_worker():
     with open(os.path.join(frontend_dir, "sw.js"), "r", encoding="utf-8") as f:
         return Response(content=f.read(), media_type="application/javascript",
                         headers={"Cache-Control": "no-cache"})
+
+
+def _sin_volver_a_bajarlo(datos, if_none_match):
+    """Entrega `datos` con etiqueta, o un 304 si el navegador ya tiene esa misma versión.
+
+    PARA QUÉ. Algunas respuestas pesan mucho y cambian poco. /api/grupos son 45 KB y se
+    vuelve a pedir CADA vez que alguien toca el menú —diecisiete pantallas, todo el día,
+    por el internet del lodge— aunque nadie haya ligado una habitación en toda la semana.
+
+    La etiqueta es el hash de la respuesta, no una versión inventada: así no hay nada que
+    acordarse de subir cuando cambie el contenido. Si el contenido es el mismo, la
+    etiqueta es la misma, y el navegador se queda con lo que ya tenía.
+
+    EL NAVEGADOR HACE EL RESTO SOLO. Con `no-cache` + `ETag` guarda la respuesta y en la
+    siguiente vuelve a preguntar mandando `If-None-Match`; al recibir el 304 le entrega a
+    la aplicación la copia que ya tenía, con estado 200. Por eso NO hay que tocar el
+    JavaScript: `cargarGrupos()` sigue viendo una respuesta normal.
+
+    `private` va explícito porque estas respuestas viajan con cabecera de autorización:
+    sin él, un navegador puede decidir no guardarlas. Y si decide no guardarlas igual, no
+    se rompe nada — se vuelve a bajar entera, que es justo lo que pasaba antes.
+    """
+    import hashlib as _hl
+    import json as _js
+
+    cuerpo = _js.dumps(datos, ensure_ascii=False, default=str).encode("utf-8")
+    sello = '"' + _hl.sha256(cuerpo).hexdigest()[:32] + '"'
+    cabeceras = {"Cache-Control": "private, no-cache, must-revalidate", "ETag": sello}
+    if _el_navegador_ya_la_tiene(if_none_match, sello):
+        return Response(status_code=304, headers=cabeceras)
+    return Response(content=cuerpo, media_type="application/json", headers=cabeceras)
 
 
 def _sello_de_la_pantalla(comprimida):
