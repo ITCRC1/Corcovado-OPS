@@ -3504,6 +3504,18 @@ def avisos_prueba(user: dict = Depends(current_user)):
 # puerta que lee datos de huéspedes no debe quedar abierta en una instalación que no la
 # usa. Toda la lógica está en portal.py, que solo LEE la base.
 
+# ---------- TCRC_CHAT (chat de finanzas): conteos de operación, solo lectura ----------
+# La llama el servidor de TCRC_CHAT, no una persona: se identifica con TCRC_CHAT_TOKEN.
+# Sin esa variable queda apagada (404). No devuelve nombres; ver tcrc_chat.py.
+import tcrc_chat as _tcrc_chat
+
+
+@app.get("/api/externo/movimiento")
+def externo_movimiento(desde: str, hasta: str, x_tcrc_token: str = Header(None)):
+    _tcrc_chat.exigir_token(x_tcrc_token)
+    return _tcrc_chat.movimiento(desde, hasta)
+
+
 @app.post("/api/portal/verificar")
 async def portal_verificar(payload: dict, x_portal_token: str = Header(None)):
     """Comprueba una reserva por número + apellido + fecha de llegada.
