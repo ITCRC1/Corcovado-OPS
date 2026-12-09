@@ -7,8 +7,9 @@ servicio, así que no la puede leer directo como lee las bases Postgres de las o
 Reglas de esta puerta:
 - Solo LEE. Abre la base en modo solo lectura (mode=ro): aunque alguien cambie el código
   de abajo, SQLite rechaza cualquier escritura.
-- No devuelve nombres de huéspedes, números de confirmación ni notas: solo conteos por
-  día, punto y tour. El chat lo usan gerencia y finanzas, no recepción.
+- No devuelve nombres de huéspedes, números de confirmación ni notas: conteos por día,
+  punto y tour, y el detalle de entradas/salidas solo por NÚMERO DE HABITACIÓN (para
+  cruzarlo con el estado de limpieza de Opera). El chat lo usan gerencia y finanzas.
 - Se identifica con el secreto compartido TCRC_CHAT_TOKEN (encabezado X-Tcrc-Token). Sin
   esa variable la puerta queda apagada (404), igual que la sincronización y el portal.
 - Rango máximo de 92 días por consulta.
@@ -55,6 +56,25 @@ def _fecha(txt, nombre):
         raise HTTPException(status_code=400, detail=f"'{nombre}' debe ser AAAA-MM-DD")
 
 
+def _linea(r, es_entrada):
+    """Una entrada o salida por habitación: número de cuarto, punto, pax, vuelo y hora del
+    traslado (la MISMA regla de Transporte). Sin nombre ni número de reserva."""
+    d = dict(r)
+    try:
+        import traslados as _tras
+        hora, origen = _tras.hora_de_traslado(d, es_entrada)
+    except Exception:
+        hora, origen = None, None
+    return {
+        "habitacion": d.get("room_no"),
+        "punto": d.get("punto_entrada" if es_entrada else "punto_salida") or "Sin definir",
+        "pax": (d.get("adl") or 0) + (d.get("chl") or 0),
+        "vuelo": d.get("vuelo_entrada" if es_entrada else "vuelo_salida"),
+        "hora_vuelo": d.get("hora_vuelo_entrada" if es_entrada else "hora_vuelo_salida"),
+        "hora_traslado": hora, "origen_hora": origen,
+    }
+
+
 def movimiento(desde, hasta):
     d0, d1 = _fecha(desde, "desde"), _fecha(hasta, "hasta")
     if d1 < d0:
@@ -69,6 +89,7 @@ def movimiento(desde, hasta):
             "fecha": d.isoformat(),
             "entradas": {}, "salidas": {},
             "en_casa": {"habitaciones": 0, "adultos": 0, "ninos": 0, "pax": 0},
+            "detalle_entradas": [], "detalle_salidas": [],
         }
         d += datetime.timedelta(days=1)
 
@@ -83,8 +104,7 @@ def movimiento(desde, hasta):
         # llegada por Drake cuando había entrado el 8.
         import estadias as _est
         reservas = conn.execute(
-            f"""SELECT arr_date, dep_date, adl, chl, rooms, punto_entrada, punto_salida,
-                       res_status,
+            f"""SELECT *,
                        CASE WHEN {_est.llegada_real('reserva')} THEN 1 ELSE 0 END AS llega_de_verdad,
                        CASE WHEN {_est.salida_real('reserva')} THEN 1 ELSE 0 END AS sale_de_verdad
                 FROM reserva WHERE res_status IS NULL OR res_status != 'CANCELADA'""").fetchall()
@@ -110,8 +130,10 @@ def movimiento(desde, hasta):
 
             if llega in dias and r["llega_de_verdad"]:
                 sumar(caja_punto(dias[llega]["entradas"], r["punto_entrada"]))
+                dias[llega]["detalle_entradas"].append(_linea(r, True))
             if sale and sale in dias and r["sale_de_verdad"]:
                 sumar(caja_punto(dias[sale]["salidas"], r["punto_salida"]))
+                dias[sale]["detalle_salidas"].append(_linea(r, False))
             # En casa la noche de ese día: llegó ese día o antes y se va después.
             # Los que se van ese día NO cuentan (misma regla que el dashboard).
             for f, info in dias.items():
