@@ -432,13 +432,16 @@ INDICES = [
      "CREATE INDEX IF NOT EXISTS idx_pasaporte_conf ON pasaporte_foto (conf_no)"),
     ("idx_sugerencia_estado",
      "CREATE INDEX IF NOT EXISTS idx_sugerencia_estado ON sugerencia_grupo (estado)"),
-    # --- sync_log ---
+    # --- sync_log, la bitácora de cambios ---
     # Los nueve disparadores de schema.sql hacen 'SELECT MAX(version) FROM sync_log' en
     # CADA alta y CADA modificación. Sin índice eso recorre la tabla, y sync_log no se
-    # purga nunca: importar un PDF era más lento cada mes. Medido: 48 veces más rápido.
+    # purgaba nunca: importar un PDF era más lento cada mes. Medido: 48 veces más rápido.
+    # (Ahora sí se purga — ver podar_bitacora— pero el índice sigue haciendo falta.)
     ("idx_sync_log_version", "CREATE INDEX IF NOT EXISTS idx_sync_log_version ON sync_log (version)"),
-    ("idx_sync_log_pendiente",
-     "CREATE INDEX IF NOT EXISTS idx_sync_log_pendiente ON sync_log (sincronizado)"),
+    # No se indexa sync_log(sincronizado): ese índice era de la sincronización entre
+    # estaciones, que se retiró. La columna vale 0 en todas las filas, así que el índice
+    # no distinguía nada y solo cobraba una escritura más por cada cambio. Se borra en
+    # _retirar_indices_que_sobran.
     # No se indexa restaurante_historico(fecha): su clave primaria (fecha, conf_no) ya
     # sirve las consultas por fecha. Un índice más ahí solo costaría escrituras.
 ]
@@ -475,6 +478,69 @@ def _crear_indices(conn):
     if fallos:
         print("AVISO: no se pudieron crear estos índices: " + "; ".join(fallos))
     return creados
+
+
+# Índices que en su momento hicieron falta y ya no. Borrarlos no es cosmética: un índice
+# cuesta una escritura más en CADA alta y CADA modificación de su tabla, para siempre.
+INDICES_QUE_SOBRAN = [
+    # Era de la sincronización entre estaciones, que se retiró. 'sincronizado' vale 0 en
+    # todas las filas de la bitácora, así que el índice no separaba nada.
+    "idx_sync_log_pendiente",
+]
+
+
+def _retirar_indices_que_sobran(conn):
+    """Borra los índices de la lista de arriba. Idempotente, y no puede tumbar el arranque."""
+    borrados = []
+    existentes = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'index'")}
+    for nombre in INDICES_QUE_SOBRAN:
+        if nombre not in existentes:
+            continue
+        try:
+            conn.execute(f"DROP INDEX IF EXISTS {nombre}")
+            borrados.append(nombre)
+        except sqlite3.Error:
+            continue
+    if borrados:
+        conn.commit()
+        print(f"Índices retirados: {', '.join(borrados)}")
+    return borrados
+
+
+# Cuántos cambios se conservan en la bitácora.
+#
+# POR QUÉ HAY QUE PODARLA. 'sync_log' guarda una fila por cada alta y cada modificación
+# de nueve tablas, desde el primer día. Nació como el diario de la sincronización entre
+# estaciones —que se retiró— y de todo eso hoy se usa UNA sola cosa: el número más alto,
+# que es lo que /api/cambios compara para saber si alguien tocó algo. Para responder esa
+# pregunta no hace falta ninguna fila vieja.
+#
+# POR QUÉ 5.000 Y NO UNA. Porque la tabla sigue sirviendo para mirar qué pasó cuando algo
+# sale raro —«¿se tocó esta reserva ayer?»— y 5.000 cambios son varias semanas de
+# operación. Lo que no puede es crecer sin fin en el mismo disco que lleva la operación.
+#
+# SE BORRAN LAS VIEJAS, NUNCA LAS NUEVAS, y eso importa: /api/cambios usa MAX(id), así
+# que el número que mira no se mueve al podar. Si se borrara por el otro lado, el número
+# retrocedería y todas las pantallas abiertas se refrescarían de golpe.
+CAMBIOS_QUE_SE_GUARDAN = 5000
+
+
+def podar_bitacora(conn, cuantos=CAMBIOS_QUE_SE_GUARDAN):
+    """Deja en la bitácora de cambios solo los últimos. Devuelve cuántos borró.
+
+    No puede fallar hacia afuera: si esto reventara, impediría arrancar el sistema por no
+    poder limpiar una tabla de diagnóstico.
+    """
+    try:
+        borrados = conn.execute(
+            """DELETE FROM sync_log WHERE id NOT IN
+               (SELECT id FROM sync_log ORDER BY id DESC LIMIT ?)""",
+            (max(int(cuantos), 1),)).rowcount
+        conn.commit()
+        return max(borrados, 0)
+    except sqlite3.Error:
+        return 0
 
 
 def _migrar(conn):
@@ -540,6 +606,8 @@ def _migrar(conn):
     _purgar_sesiones(conn)
     # Al final, con las tablas ya creadas y los duplicados ya limpios.
     _crear_indices(conn)
+    _retirar_indices_que_sobran(conn)
+    _sin_tumbar_el_arranque(conn, podar_bitacora)
     return agregadas
 
 

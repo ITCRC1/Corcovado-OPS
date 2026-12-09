@@ -21,6 +21,7 @@ de encender la sincronización, no después.
 import os
 import sys
 import datetime
+import reloj
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -96,7 +97,7 @@ def main():
         return 1
     print("AUTENTICA CORRECTAMENTE.")
 
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     desde = hoy.isoformat()
     hasta = (hoy + datetime.timedelta(days=DIAS)).isoformat()
 

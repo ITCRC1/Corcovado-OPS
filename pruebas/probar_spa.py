@@ -724,7 +724,131 @@ def el_formulario_pregunta_el_nombre_de_primero(c):
     c.igual(spa_pagina.IDIOMA_POR_DEFECTO, "en", "y el ingles sigue siendo el de salida")
 
 
+# ---------------------------------------------------------------------------
+# El catálogo del spa, que no tenía pantalla
+# ---------------------------------------------------------------------------
+
+def _pantalla_del_sistema():
+    ruta = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "frontend", "index.html")
+    with open(ruta, encoding="utf-8") as f:
+        return f.read()
+
+
+def el_catalogo_del_spa_se_puede_editar_desde_la_pantalla(c):
+    """EL AGUJERO QUE ESTO TAPA. El servidor sabia crear y editar tratamientos y
+    terapeutas desde siempre —seis direcciones, con permisos y todo— y NINGUNA pantalla
+    las llamaba. Una terapeuta nueva o un tratamiento con otra duracion obligaban a
+    entrar al servidor; los que habia salian sembrados al crear la base.
+
+    Y la propia pantalla del spa ya mandaba aqui: «Los tratamientos y sus duraciones se
+    editan en Catalogo», a un sitio que no existia.
+    """
+    p = _pantalla_del_sistema()
+    c.cierto("mostrarFormSpaServicio()" in p, "hay boton de nuevo tratamiento")
+    c.cierto("mostrarFormSpaTerapeuta()" in p, "y de nueva terapeuta")
+    c.cierto("/api/spa/servicio`" in p, "la pantalla crea tratamientos")
+    c.cierto("/api/spa/terapeuta`" in p, "y terapeutas")
+    c.cierto("/api/spa/catalogo?todos=true" in p,
+             "y los pide todos, tambien los apagados, que es lo que se va a reactivar")
+
+
+def las_dos_tarjetas_estan_dentro_de_la_pantalla_de_catalogo(c):
+    """Dentro de loadCatalogoAdmin y no sueltas: si quedaran fuera de esa funcion, el
+    HTML estaria escrito y no se dibujaria nunca."""
+    p = _pantalla_del_sistema()
+    i_ini = p.find("async function loadCatalogoAdmin")
+    i_fin = p.find("async function cargarExtrasCatalogo")
+    c.cierto(0 < i_ini < i_fin, "la pantalla de Catalogo existe")
+    cuerpo = p[i_ini:i_fin]
+    c.cierto("Tratamientos del spa" in cuerpo, "la tarjeta de tratamientos esta dentro")
+    c.cierto("Terapeutas del spa" in cuerpo, "y la de terapeutas tambien")
+    c.cierto('cat-spa_servicio-' in cuerpo and 'cat-spa_terapeuta-' in cuerpo,
+             "y cada fila lleva el id que el editor busca")
+
+
+def el_editor_sabe_que_el_spa_vive_en_otra_direccion(c):
+    """Las demas cosas del catalogo se editan por /api/catalogo/<tipo>/...; el spa no.
+    Sin esto, editar un tratamiento pegaria contra una direccion que no existe."""
+    p = _pantalla_del_sistema()
+    c.cierto("function baseDeCatalogo(" in p, "el editor pregunta cual es la direccion")
+    c.cierto("`${baseDeCatalogo(tipo)}/${clave}/editar`" in p,
+             "y la usa al guardar una fila")
+    c.cierto("`${baseDeCatalogo(tipo)}/${id}/estado?activo=" in p,
+             "y al activar o desactivar")
+    # Que el que ya funcionaba siga funcionando: sin 'base', la direccion de siempre.
+    i = p.find("function baseDeCatalogo(")
+    c.cierto("/api/catalogo/${tipo}" in p[i:i + 300],
+             "lo que no declara direccion propia sigue yendo a /api/catalogo")
+
+    # Y QUE EL SPA SI LA DECLARE, cada uno en su ficha del editor. Mirar que la
+    # direccion aparezca «en alguna parte de la pantalla» no sirve: tambien sale en el
+    # boton de crear, asi que la ficha podia quedarse sin 'base' y la prueba pasaba
+    # igual. Sin 'base', editar una fila pega contra /api/catalogo/spa_servicio —que no
+    # existe—: no da error visible, simplemente no guarda.
+    for tipo, direccion in (("spa_servicio", "/api/spa/servicio"),
+                            ("spa_terapeuta", "/api/spa/terapeuta")):
+        i = p.find(tipo + ": {")
+        c.cierto(i > 0, f"la ficha de {tipo} esta en el editor")
+        bloque = p[i:i + 600] if i > 0 else ""
+        c.cierto("base: `${API}" + direccion + "`" in bloque,
+                 f"y declara que {tipo} vive en {direccion}")
+
+
+def el_codigo_del_tratamiento_no_se_edita(c):
+    """Las citas ya agendadas apuntan al codigo. Poder cambiarlo desde la pantalla las
+    dejaria apuntando a un tratamiento que no existe — y eso no da error, da una agenda
+    con citas sin duracion."""
+    p = _pantalla_del_sistema()
+    i = p.find("spa_servicio: {")
+    bloque = p[i:i + 600]
+    c.cierto('id: "nombre"' in bloque and 'id: "minutos"' in bloque,
+             "se editan el nombre y los minutos")
+    c.cierto('id: "codigo"' not in bloque, "y el codigo no")
+
+
+def crear_un_tratamiento_desde_el_endpoint_funciona(c):
+    """Por el camino de verdad, no solo mirando la pantalla."""
+    comun.base_limpia().close()
+    import asyncio
+    import main
+    usuario = {"id": 1, "username": "prueba", "rol": "recepcion"}
+    asyncio.run(main.crear_servicio_spa(
+        {"codigo": "promo90", "nombre": "Promo de la semana", "minutos": 90,
+         "tipo": "masaje"}, user=usuario))
+    conn = comun.conexion()
+    try:
+        f = conn.execute("SELECT * FROM spa_servicio WHERE codigo = 'PROMO90'").fetchone()
+        c.cierto(f is not None, "el tratamiento quedo creado")
+        if f:
+            c.igual(f["minutos"], 90, "con su duracion")
+            c.igual(f["tipo"], "MASAJE", "y el tipo en mayusculas")
+    finally:
+        conn.close()
+
+
+def crear_una_terapeuta_desde_el_endpoint_funciona(c):
+    comun.base_limpia().close()
+    import asyncio
+    import main
+    usuario = {"id": 1, "username": "prueba", "rol": "recepcion"}
+    asyncio.run(main.crear_terapeuta({"nombre": "  Ana   Mora "}, user=usuario))
+    conn = comun.conexion()
+    try:
+        f = conn.execute("SELECT * FROM spa_terapeuta WHERE nombre = 'Ana Mora'").fetchone()
+        c.cierto(f is not None, "la terapeuta quedo creada, con los espacios limpios")
+    finally:
+        conn.close()
+
+
 PRUEBAS = [
+    el_catalogo_del_spa_se_puede_editar_desde_la_pantalla,
+    las_dos_tarjetas_estan_dentro_de_la_pantalla_de_catalogo,
+    el_editor_sabe_que_el_spa_vive_en_otra_direccion,
+    el_codigo_del_tratamiento_no_se_edita,
+    crear_un_tratamiento_desde_el_endpoint_funciona,
+    crear_una_terapeuta_desde_el_endpoint_funciona,
+
     cambiar_el_tratamiento_recalcula_la_duracion,
     cambiar_el_tratamiento_no_cancela_ni_pierde_la_ficha,
     un_tratamiento_que_no_existe_se_rechaza,

@@ -22,6 +22,7 @@ import json
 import os
 import threading
 import time
+import reloj
 
 CONFIG_PATH = os.path.join(
     os.environ.get("HOTEL_DATA_DIR") or os.path.join(os.path.dirname(__file__), "..", "data"),
@@ -250,7 +251,7 @@ def ventana(cfg=None):
     piso. Ver el comentario de 'dias_atras' en CONFIG_POR_DEFECTO para el porqué.
     """
     atras, adelante = dias_de_ventana(cfg)
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     desde = hoy - datetime.timedelta(days=atras)
     hasta = hoy + datetime.timedelta(days=adelante)
     return desde.isoformat(), hasta.isoformat()
@@ -295,7 +296,7 @@ def _anotar_ciclo(resumen, disparo, segundos):
                    (ocurrio_en, resultado, disparo, reservas_cargadas, revisadas,
                     descartadas, completo, segundos, detalle, ventana_desde, ventana_hasta)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (datetime.datetime.now().isoformat(timespec="seconds"),
+                (reloj.marca(),
                  str(resumen.get("estado") or "DESCONOCIDO"),
                  disparo,
                  int(resumen.get("reservas_cargadas") or 0),
@@ -420,7 +421,7 @@ def _sincronizar(cargar=True, solo_cambios=False):
     import opera_cloud as oc
     import opera_mapeo as om
 
-    _anotar(ultimo_intento=datetime.datetime.now().isoformat(timespec="seconds"))
+    _anotar(ultimo_intento=reloj.marca())
 
     faltan = faltantes()
     if faltan:
@@ -525,7 +526,7 @@ def _sincronizar(cargar=True, solo_cambios=False):
                               lambda: _unificar_numero_viejo(reservas), 0, problemas)
 
     if not a_cargar:
-        _anotar(ultimo_exito=datetime.datetime.now().isoformat(timespec="seconds"),
+        _anotar(ultimo_exito=reloj.marca(),
                 resultado="SIN_CAMBIOS", detalle="; ".join(problemas) or None,
                 reservas_cargadas=0,
                 descartadas=descartadas, completo=completo)
@@ -605,7 +606,7 @@ def _sincronizar(cargar=True, solo_cambios=False):
     # completa se le pide el detalle a todas, así que contar las leídas diría «451
     # cargadas» cada media hora y el registro dejaría de significar nada.
     escritas = len(a_cargar) - sin_cambio_real - aplazadas
-    _anotar(ultimo_exito=datetime.datetime.now().isoformat(timespec="seconds"),
+    _anotar(ultimo_exito=reloj.marca(),
             resultado="OK", detalle="; ".join(problemas) or None,
             reservas_cargadas=escritas,
             descartadas=descartadas, completo=completo)

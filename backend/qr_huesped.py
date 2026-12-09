@@ -7,7 +7,6 @@ modo que al cambiar de huésped no hay que reimprimir nada.
 """
 import io
 import os
-import json
 import datetime
 
 import qrcode
@@ -19,46 +18,18 @@ from reportlab.lib.units import inch
 from reportlab.pdfgen import canvas as canvas_mod
 from reportlab.lib.utils import ImageReader
 
+import reloj
+
 VERDE = colors.Color(0.1216, 0.2275, 0.1804)
 
-# Archivo propio que este módulo usaba antes. Ya no se escribe: la configuración
-# es una sola, la de publicador.py. Se sigue leyendo por si quedó de una versión
-# anterior, para no perder la dirección que alguien ya había dejado puesta.
-CONFIG_ANTIGUA_PATH = os.path.join(
-    os.environ.get("HOTEL_DATA_DIR") or os.path.join(os.path.dirname(__file__), "..", "data"),
-    "config_qr.json",
-)
-
-
-def _config_antigua():
-    try:
-        with open(CONFIG_ANTIGUA_PATH, "r", encoding="utf-8") as f:
-            datos = json.load(f)
-        return datos if isinstance(datos, dict) else {}
-    except (ValueError, OSError):
-        return {}
-
-
-def cargar_config():
-    """Dirección base a la que apuntan los QR, compartida con la pantalla de Publicación.
-
-    Antes había dos archivos de configuración distintos —uno de este módulo y otro de
-    publicador.py—, así que la dirección se dejaba puesta en una pantalla y la otra
-    seguía diciendo que faltaba. Ahora hay una sola. Si quedó un archivo viejo con la
-    dirección, se aprovecha una única vez y a partir de ahí manda la compartida.
-    """
-    import publicador as pub
-    cfg = pub.cargar_config()
-    if not cfg.get("base_url"):
-        heredada = (_config_antigua().get("base_url") or "").strip()
-        if heredada:
-            cfg = pub.guardar_config({"base_url": heredada})
-    return cfg
-
-
-def guardar_config(cfg):
-    import publicador as pub
-    return pub.guardar_config(cfg)
+# AQUÍ ESTABAN cargar_config() y guardar_config(), que leían un 'config_qr.json' viejo
+# para heredar la dirección base una sola vez y después dejar mandando la configuración
+# compartida con publicador.py.
+#
+# NUNCA LLEGARON A CORRER. Lo único que las llamaba eran /api/qr/config, /api/qr/hoja y
+# /api/qr/estado, que ninguna pantalla pedía —son la generación anterior de
+# /api/publicacion/*— así que la herencia que prometían no sucedió jamás. Se van con
+# ellas. La dirección se pone en la pantalla de Publicación, que es la que se usa.
 
 
 def ocupante_actual(conn, room_no, fecha=None, dias_adelante=2):
@@ -68,7 +39,7 @@ def ocupante_actual(conn, room_no, fecha=None, dias_adelante=2):
     `dias_adelante` días: así el huésped que llega mañana ya puede ver su itinerario,
     sin que aparezca en el QR alguien que llega la semana entrante.
     """
-    hoy = fecha or datetime.date.today().isoformat()
+    hoy = fecha or reloj.hoy().isoformat()
     y, m, d = hoy.split("-")
     ddmmyy = f"{d}-{m}-{y[2:]}"
 

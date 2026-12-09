@@ -28,6 +28,7 @@ import datetime
 import json
 import os
 import re
+import reloj
 
 # ---------------------------------------------------------------------------
 # Los datos del lodge que van en la orden de compra
@@ -878,7 +879,7 @@ def registrar(conn, tipo, departamento, lineas, fecha=None, observaciones="",
         """INSERT INTO pv_documento (numero, tipo, fecha, departamento, solicitado_por,
                observaciones, origen, creado_por)
            VALUES (?,?,?,?,?,?,?,?)""",
-        (numero, tipo, fecha or datetime.date.today().isoformat(), departamento,
+        (numero, tipo, fecha or reloj.hoy().isoformat(), departamento,
          normalizar_texto(solicitado_por), normalizar_texto(observaciones),
          ORIGEN_APP, usuario))
     doc_id = cur.lastrowid
@@ -1048,7 +1049,7 @@ def consumo(conn, desde=None, hasta=None, dias=7, departamento=None):
 
     import ocupacion as _ocu
 
-    hoy = _dt.date.today()
+    hoy = reloj.hoy()
     if not hasta:
         hasta = (hoy - _dt.timedelta(days=1)).isoformat()
     if not desde:
@@ -1183,7 +1184,7 @@ def a_quien_toca_pedirle(conn, cuando=None):
     no acepta uno el jueves. Pedirle tarde no se nota el jueves, se nota el domingo
     cuando no llegó. El dato ya está en su ficha y hasta ahora no lo miraba nadie.
     """
-    hoy = cuando or datetime.date.today()
+    hoy = cuando or reloj.hoy()
     salida = []
     for r in conn.execute(
             "SELECT id, nombre, dias_pedido, dias_entrega, condicion, dias_credito "
@@ -1274,7 +1275,7 @@ def pedido_sugerido(conn, departamento=None, desde=None, hasta=None, dias=7):
     """
     import ocupacion as _ocu
 
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     desde = desde or hoy.isoformat()
     hasta = hasta or (hoy + datetime.timedelta(days=max(1, dias) - 1)).isoformat()
     factor = _ocu.fraccion(conn, desde, hasta)
@@ -1407,7 +1408,7 @@ def crear_orden_compra(conn, proveedor_id, departamento, lineas, fecha=None,
         """INSERT INTO pv_documento (numero, tipo, fecha, proveedor_id, departamento,
                solicitado_por, observaciones, origen, creado_por)
            VALUES (?,?,?,?,?,?,?,?,?)""",
-        (numero, TIPO_COMPRA, fecha or datetime.date.today().isoformat(), prov["id"],
+        (numero, TIPO_COMPRA, fecha or reloj.hoy().isoformat(), prov["id"],
          departamento, normalizar_texto(solicitado_por),
          normalizar_texto(observaciones), ORIGEN_APP, usuario))
     doc_id = cur.lastrowid
@@ -1948,7 +1949,7 @@ def registrar_credito(conn, doc_id, tipo="NOTA", numero=None, fecha=None, monto=
                paso_id, registrada_por)
            VALUES (?,?,?,?,?,?,?,?)""",
         (doc_id, tipo, normalizar_texto(numero) or None,
-         (fecha or datetime.date.today().isoformat()), monto, motivo or None,
+         (fecha or reloj.hoy().isoformat()), monto, motivo or None,
          paso_id, usuario))
     conn.commit()
     salida = orden(conn, doc_id)

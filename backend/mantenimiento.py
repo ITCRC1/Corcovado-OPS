@@ -21,6 +21,7 @@ import secrets
 import archivos
 import config_archivo
 from init_db import DB_PATH
+import reloj
 
 # EL CAMINO DE UN REPORTE. Tres estados y no más: cada estado que se agrega es uno que
 # alguien tiene que acordarse de marcar, y un estado que nadie marca es peor que no
@@ -220,7 +221,7 @@ def limpiar_fotos_viejas(conn, dias=None):
     reporte nunca tuvo foto, que es distinto de «tuvo una y venció el plazo».
     """
     dias = DIAS_QUE_SE_GUARDA_LA_FOTO if dias is None else dias
-    limite = (datetime.date.today() - datetime.timedelta(days=max(0, dias))).isoformat()
+    limite = (reloj.hoy() - datetime.timedelta(days=max(0, dias))).isoformat()
     cuantas = 0
     for r in conn.execute(
             """SELECT DISTINCT r.id FROM mant_reporte r
@@ -265,7 +266,7 @@ def crear(conn, datos, usuario=None):
     if severidad is not None and not 1 <= severidad <= 5:
         raise ReporteInvalido("La severidad va del 1 al 5.")
 
-    hoy = datetime.date.today().isoformat()
+    hoy = reloj.hoy().isoformat()
     cur = conn.execute(
         """INSERT INTO mant_reporte (reportado_por, fecha, hora, prioridad, area,
                ubicacion, naturaleza, descripcion, severidad, estado)
@@ -312,7 +313,7 @@ def _dias_abierto(d):
         desde = datetime.date.fromisoformat((d.get("fecha") or "")[:10])
     except ValueError:
         return None
-    return (datetime.date.today() - desde).days
+    return (reloj.hoy() - desde).days
 
 
 def listar(conn, estado=None, desde=None, hasta=None, limite=300):
@@ -358,7 +359,7 @@ def conteo(conn):
     for r in conn.execute("SELECT estado, COUNT(*) FROM mant_reporte GROUP BY estado"):
         por_estado[r[0]] = r[1]
     abiertos = sum(v for k, v in por_estado.items() if k != ESTADO_FINAL)
-    hace_una_semana = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
+    hace_una_semana = (reloj.hoy() - datetime.timedelta(days=7)).isoformat()
     viejos = conn.execute(
         "SELECT COUNT(*) FROM mant_reporte WHERE estado != ? AND fecha < ?",
         (ESTADO_FINAL, hace_una_semana)).fetchone()[0]

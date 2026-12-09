@@ -31,6 +31,7 @@ import threading
 import datetime
 
 import habitaciones as _habs
+import reloj
 
 PRIVADA = (os.environ.get("HOTEL_PUSH_PRIVADA") or "").strip()
 PUBLICA = (os.environ.get("HOTEL_PUSH_PUBLICA") or "").strip()
@@ -417,7 +418,7 @@ def aviso_repaso_del_dia(conn, fecha=None):
     """
     if not habilitado():
         return 0
-    hoy = (fecha or datetime.date.today()).isoformat()
+    hoy = (fecha or reloj.hoy()).isoformat()
     marca = conn.execute(
         "SELECT valor FROM config_estacion WHERE clave = 'push_repaso_enviado'"
     ).fetchone()
@@ -460,7 +461,7 @@ def _bucle_repaso():
     time.sleep(60)          # un momento de gracia, que el servidor quede sirviendo
     while True:
         try:
-            if datetime.datetime.now().hour >= HORA_REPASO:
+            if reloj.ahora().hour >= HORA_REPASO:
                 conn = get_connection()
                 try:
                     n = aviso_repaso_del_dia(conn)

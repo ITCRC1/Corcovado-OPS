@@ -13236,6 +13236,34 @@ function resumenPermisos(u) {
   return partes.join(" ");
 }
 
+// EL BOTÓN DE RESPALDO NO BASTA SI NADIE SABE CUÁNDO SE APRETÓ. Un respaldo que se cree
+// hecho y lleva meses sin hacerse es peor que no tener botón: da tranquilidad falsa.
+//
+// Dice «última descarga» y no «último respaldo» a propósito. Lo único que el sistema vio
+// fue que el archivo salió de aquí; si después se guardó en un lugar seguro, o si se
+// quedó en la carpeta de Descargas de una computadora del lodge, eso no puede saberlo.
+function avisoDeRespaldo(estado, que) {
+  if (!estado) return "";          // la consulta no contestó: mejor callar que mentir
+  const caja = (fondo, texto) => `
+    <div style="background:var(--${fondo}-bg);color:var(--${fondo}-text);border-radius:var(--r-sm);
+                padding:10px 12px;margin:0 0 12px;font-size:13px;">${texto}</div>`;
+
+  if (!estado.cuando) {
+    // Al estrenar esto nadie tiene fecha, y acusar de no respaldar a quien quizá sí lo
+    // hizo ayer sería injusto además de inútil. Se dice lo que de verdad pasa.
+    return caja("warn", `El sistema empezó a anotar las descargas ahora, así que
+      todavía no tiene ninguna de ${que}. La próxima que haga queda con fecha aquí.`);
+  }
+  const d = estado.dias;
+  const cuando = d === 0 ? "hoy" : (d === 1 ? "ayer" : `hace ${d} días`);
+  if (estado.hace_falta) {
+    return caja("danger", `<strong>Hace ${d} días que no se baja el respaldo de ${que}.</strong>
+      Si el servidor se pierde hoy, se pierde todo lo de esos ${d} días.`);
+  }
+  return `<p style="font-size:12.5px;color:var(--muted);margin:0 0 10px;">
+    Última descarga de ${que}: <strong>${cuando}</strong>.</p>`;
+}
+
 async function loadUsuarios() {
   setActive(11);
   // El catálogo de pantallas se usa en la rejilla y en el resumen de cada fila.
@@ -13244,6 +13272,11 @@ async function loadUsuarios() {
     (await fetchAuth(`${API}/api/permisos/catalogo`)).json(),
   ]);
   window._catPermisos = cat;
+  // Cuándo se bajó cada respaldo. Va aparte y tolera el fallo: si esto no contestara,
+  // la pantalla de Usuarios tiene que abrir igual — es la pantalla desde la que se
+  // arregla casi todo lo demás.
+  let resp = null;
+  try { resp = await (await fetchAuth(`${API}/api/respaldo/estado`)).json(); } catch (e) {}
   const app = document.getElementById("app");
   app.innerHTML = `
     <div class="card">
@@ -13313,6 +13346,7 @@ async function loadUsuarios() {
           Descargar respaldo
         </button>
       </div>
+      ${avisoDeRespaldo(resp && resp.base, "la base")}
       <p style="font-size:12.5px;color:var(--muted);margin:0;">
         Baja una copia completa de la base —reservas, tours, amenidades, spa, usuarios—
         en un solo archivo. Guárdela <strong>fuera del servidor</strong>: en su computadora
@@ -13329,6 +13363,7 @@ async function loadUsuarios() {
           Descargar archivos
         </button>
       </div>
+      ${avisoDeRespaldo(resp && resp.archivos, "los archivos")}
       <!-- Va en una tarjeta aparte y lo dice en letra grande a propósito: el respaldo de
            arriba NO incluye estos archivos. Dejarlo implícito sería construir una pérdida
            de datos con fecha — alguien respalda, cree que respaldó todo, y no. -->
@@ -13831,6 +13866,16 @@ async function descargarHojaQR() {
 async function loadCatalogoAdmin() {
   setActive(12);
   const cat = await (await fetchAuth(`${API}/api/catalogo?todos=true`)).json();
+  // El catálogo del spa viene de otra dirección y se pega aquí, para que el editor de
+  // filas lo encuentre donde encuentra todo lo demás. Tolera el fallo: quien no tenga
+  // permiso de spa ni de catálogo no debería quedarse sin la pantalla entera.
+  cat.spa_servicios = [];
+  cat.spa_terapeutas = [];
+  try {
+    const spa = await (await fetchAuth(`${API}/api/spa/catalogo?todos=true`)).json();
+    cat.spa_servicios = spa.servicios || [];
+    cat.spa_terapeutas = spa.terapeutas || [];
+  } catch (e) {}
   // Se guarda para poder abrir el editor de una fila con sus valores actuales. Se busca
   // por posición y no por nombre: el nombre puede llevar comillas o acentos, y meterlo
   // dentro de un onclick es justo donde eso rompe.
@@ -13897,8 +13942,134 @@ async function loadCatalogoAdmin() {
         guarda está en inglés y se traduce al enseñarlo.</p>
       <div id="tabla-extra"></div>
     </div>
+
+    <div class="card">
+      <div class="header"><p class="title">Catálogo — Tratamientos del spa</p>
+        ${puedeEscribir("catalogo") ? `<button class="btn btn-primary"
+          onclick="mostrarFormSpaServicio()">+ Nuevo tratamiento</button>` : ""}</div>
+      <div id="form-spa-servicio"></div>
+      <p class="subtitle" style="margin:0 0 10px;">
+        La <strong>duración</strong> es lo que el sistema usa para saber a qué hora queda
+        libre la cabina y la terapeuta; cambiarla aquí cambia la agenda del spa.
+        <br>El <strong>código</strong> no se puede cambiar, y es a propósito: las citas ya
+        agendadas apuntan a él. Para la promoción de la semana se le cambia el nombre y
+        la duración dejando el mismo código, y las citas viejas siguen entendiéndose.</p>
+      <table>
+        <tr><th>Código</th><th>Nombre</th><th>Duración</th><th>Tipo</th><th>Estado</th><th></th></tr>
+        ${(cat.spa_servicios || []).map((s, i) =>
+          `<tr id="cat-spa_servicio-${i}">${filaSpaServicioHTML(s, i)}</tr>`).join("")}
+      </table>
+      ${(cat.spa_servicios || []).length ? "" :
+        `<p class="empty" style="padding:14px 0;">No hay tratamientos.</p>`}
+    </div>
+
+    <div class="card">
+      <div class="header"><p class="title">Catálogo — Terapeutas del spa</p>
+        ${puedeEscribir("catalogo") ? `<button class="btn btn-primary"
+          onclick="mostrarFormSpaTerapeuta()">+ Nueva terapeuta</button>` : ""}</div>
+      <div id="form-spa-terapeuta"></div>
+      <p class="subtitle" style="margin:0 0 10px;">
+        Con cuántas cuenta el spa es lo que decide cuántas citas caben a la misma hora.
+        <br>Renombrar arrastra las citas que ya tenía, igual que con los guías: se usa
+        para corregir un nombre mal escrito, no para poner a otra persona.</p>
+      <table>
+        <tr><th>Nombre</th><th>Estado</th><th></th></tr>
+        ${(cat.spa_terapeutas || []).map((t, i) =>
+          `<tr id="cat-spa_terapeuta-${i}">${filaSpaTerapeutaHTML(t, i)}</tr>`).join("")}
+      </table>
+      ${(cat.spa_terapeutas || []).length ? "" :
+        `<p class="empty" style="padding:14px 0;">No hay terapeutas.<small>Sin ninguna, el
+          spa no puede asignar las citas a nadie.</small></p>`}
+    </div>
   `;
   cargarExtrasCatalogo();
+}
+
+// ---------- El catálogo del spa ----------
+
+function filaSpaServicioHTML(s, i) {
+  return `<td><strong>${escaparHTML(s.codigo)}</strong></td>
+    <td>${escaparHTML(s.nombre)}</td>
+    <td>${s.minutos ? `${s.minutos} min` : "—"}</td>
+    <td style="font-size:11.5px;">${escaparHTML(s.tipo || "—")}</td>
+    <td>${insigniaEstado(s.activo)}</td>
+    <td>${botonesFila("spa_servicio", i, s.activo)}</td>`;
+}
+
+function filaSpaTerapeutaHTML(t, i) {
+  return `<td>${escaparHTML(t.nombre)}</td>
+    <td>${insigniaEstado(t.activo)}</td>
+    <td>${botonesFila("spa_terapeuta", i, t.activo)}</td>`;
+}
+
+function mostrarFormSpaServicio() {
+  const caja = document.getElementById("form-spa-servicio");
+  if (!caja) return;
+  if (caja.innerHTML) { caja.innerHTML = ""; return; }
+  caja.innerHTML = `
+    <div style="background:var(--warn-bg);border-radius:8px;padding:12px;margin-bottom:14px;">
+      <div class="filterbar" style="flex-wrap:wrap;">
+        <input type="text" id="nss-codigo" placeholder="Código (ej. MASAJE60)" style="width:180px;">
+        <input type="text" id="nss-nombre" placeholder="Nombre del tratamiento" style="width:240px;">
+        <input type="number" id="nss-minutos" placeholder="Minutos" min="5" step="5" style="width:110px;">
+        <input type="text" id="nss-tipo" placeholder="Tipo (MASAJE)" style="width:140px;">
+        <button class="btn btn-primary" onclick="crearSpaServicio()">Crear</button>
+      </div>
+      <div id="nss-error" style="color:var(--danger-text);font-size:12px;margin-top:6px;"></div>
+    </div>`;
+}
+
+async function crearSpaServicio() {
+  const codigo = document.getElementById("nss-codigo").value.trim().toUpperCase();
+  const nombre = document.getElementById("nss-nombre").value.trim();
+  const minutos = document.getElementById("nss-minutos").value;
+  const tipo = document.getElementById("nss-tipo").value.trim().toUpperCase() || "MASAJE";
+  const error = document.getElementById("nss-error");
+  if (!codigo || !nombre) { error.textContent = "Hacen falta el código y el nombre."; return; }
+  const res = await fetchAuth(`${API}/api/spa/servicio`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ codigo, nombre, minutos, tipo }),
+  });
+  if (!res.ok) {
+    error.textContent = (await res.json().catch(() => ({}))).detail || "No se pudo crear";
+    return;
+  }
+  CATALOGO = null;
+  _spaCat = null;
+  avisar("Tratamiento creado");
+  loadCatalogoAdmin();
+}
+
+function mostrarFormSpaTerapeuta() {
+  const caja = document.getElementById("form-spa-terapeuta");
+  if (!caja) return;
+  if (caja.innerHTML) { caja.innerHTML = ""; return; }
+  caja.innerHTML = `
+    <div style="background:var(--warn-bg);border-radius:8px;padding:12px;margin-bottom:14px;">
+      <div class="filterbar" style="flex-wrap:wrap;">
+        <input type="text" id="nst-nombre" placeholder="Nombre de la terapeuta" style="width:240px;">
+        <button class="btn btn-primary" onclick="crearSpaTerapeuta()">Crear</button>
+      </div>
+      <div id="nst-error" style="color:var(--danger-text);font-size:12px;margin-top:6px;"></div>
+    </div>`;
+}
+
+async function crearSpaTerapeuta() {
+  const nombre = document.getElementById("nst-nombre").value.trim();
+  const error = document.getElementById("nst-error");
+  if (!nombre) { error.textContent = "Falta el nombre."; return; }
+  const res = await fetchAuth(`${API}/api/spa/terapeuta`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nombre }),
+  });
+  if (!res.ok) {
+    error.textContent = (await res.json().catch(() => ({}))).detail || "No se pudo crear";
+    return;
+  }
+  CATALOGO = null;
+  _spaCat = null;
+  avisar("Terapeuta creada");
+  loadCatalogoAdmin();
 }
 
 // ---------- Información extra del itinerario ----------
@@ -14132,6 +14303,15 @@ function filaTourHTML(t, i) {
 
 // Cada tipo declara qué se edita y cómo se vuelve a dibujar. Tenerlo en un solo sitio
 // evita tres editores casi iguales que después se desincronizan.
+//
+// 'base' es la dirección del servidor, y existe porque el catálogo del spa vive en otra:
+// los tratamientos y las terapeutas se editan por /api/spa/..., no por /api/catalogo/...
+// Lo que no cambia es la forma —.../<clave>/editar y .../<clave>/estado— así que el
+// editor sirve igual para los cinco.
+function baseDeCatalogo(tipo) {
+  return (EDITOR_CATALOGO[tipo] || {}).base || `${API}/api/catalogo/${tipo}`;
+}
+
 const EDITOR_CATALOGO = {
   guia: {
     lista: "guias", llave: "nombre", volver: filaGuiaHTML,
@@ -14173,6 +14353,26 @@ const EDITOR_CATALOGO = {
         valor: t.itin_horario, ancho: 260, filas: 2 },
       { id: "itin_detalles", etiqueta: "Itinerario · detalles", tipo: "bloque",
         valor: t.itin_detalles, ancho: 320, filas: 3 },
+    ],
+  },
+  // EL CATÁLOGO DEL SPA. El servidor sabía hacer esto desde siempre, pero no había
+  // ninguna pantalla que lo llamara: una terapeuta nueva o un tratamiento con otro
+  // precio obligaban a entrar al servidor. Y el propio horario del spa ya mandaba aquí
+  // —«Los tratamientos y sus duraciones se editan en Catálogo»— a un sitio que no existía.
+  spa_servicio: {
+    base: `${API}/api/spa/servicio`,
+    lista: "spa_servicios", llave: "codigo", volver: filaSpaServicioHTML,
+    campos: (s) => [
+      { id: "nombre", etiqueta: "Nombre", tipo: "texto", valor: s.nombre, ancho: 220 },
+      { id: "minutos", etiqueta: "Minutos", tipo: "numero", valor: s.minutos, ancho: 80 },
+      { id: "tipo", etiqueta: "Tipo", tipo: "texto", valor: s.tipo, ancho: 110 },
+    ],
+  },
+  spa_terapeuta: {
+    base: `${API}/api/spa/terapeuta`,
+    lista: "spa_terapeutas", llave: "nombre", volver: filaSpaTerapeutaHTML,
+    campos: (t) => [
+      { id: "nombre", etiqueta: "Nombre", tipo: "texto", valor: t.nombre, ancho: 200 },
     ],
   },
 };
@@ -14235,7 +14435,7 @@ async function guardarFilaCatalogo(tipo, i) {
 
   const error = document.getElementById(`ed-${tipo}-${i}-error`);
   const clave = encodeURIComponent(item[cfg.llave]);
-  const res = await fetchAuth(`${API}/api/catalogo/${tipo}/${clave}/editar`, {
+  const res = await fetchAuth(`${baseDeCatalogo(tipo)}/${clave}/editar`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
@@ -14250,6 +14450,7 @@ async function guardarFilaCatalogo(tipo, i) {
   if (d.aviso) avisar(d.aviso);
   else avisar("Catálogo actualizado");
   CATALOGO = null;      // la copia que usan las otras pantallas quedó vieja
+  _spaCat = null;       // y la del spa, que es aparte
   loadCatalogoAdmin();
 }
 
@@ -14370,8 +14571,9 @@ async function crearTour() {
 }
 
 async function toggleCatalogo(tipo, id, activo) {
-  await fetchAuth(`${API}/api/catalogo/${tipo}/${id}/estado?activo=${activo}`, { method: "POST" });
+  await fetchAuth(`${baseDeCatalogo(tipo)}/${id}/estado?activo=${activo}`, { method: "POST" });
   CATALOGO = null;
+  _spaCat = null;              // el spa guarda su propia copia del catálogo
   avisar(activo === "true" || activo === true ? "Activado" : "Desactivado");
   loadCatalogoAdmin();
 }

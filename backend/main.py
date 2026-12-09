@@ -23,6 +23,7 @@ import tours_pax
 import alertas as _alertas
 import horas as _horas
 import estadias as _est
+import reloj
 
 app = FastAPI(title="Sistema de Operación Hotelera - Sierpe/Drake")
 
@@ -414,7 +415,7 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
 
     # Resumen de entradas SINAC cuyo plazo de compra (15 días antes) está vencido o
     # por vencer, para avisarlo en el dashboard sin tener que entrar a esa pantalla.
-    hoy_d = datetime.date.today()
+    hoy_d = reloj.hoy()
     pendientes = conn.execute(
         "SELECT fecha, tour_codigo, pax_total_grupo FROM entrada_sinac WHERE estado != 'COMPRADA'"
     ).fetchall()
@@ -2267,7 +2268,7 @@ def entradas_sinac(desde: str = None, hasta: str = None, user: dict = Depends(ex
     import tiquetes
     comprobantes = tiquetes.del_rango(conn, desde, hasta) if rows else []
 
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     for r in rows:
         r["tiquetes"] = [t["id"] for t in comprobantes if tiquetes.cubre(t, r)]
         reservas_rel = relacionadas.get(
@@ -2694,7 +2695,7 @@ def _avisar_amenidades_del_reporte():
             return
         conn = get_connection()
         try:
-            hoy = datetime.date.today()
+            hoy = reloj.hoy()
             de_hoy = notif.pendientes_para(conn, hoy.isoformat())
             de_manana = notif.pendientes_para(
                 conn, (hoy + datetime.timedelta(days=1)).isoformat())
@@ -2909,7 +2910,7 @@ def asignar_guia_bote(tour_id: int, guia: str = None, bote: str = None, user: di
 
     cambio_ultimo_momento = None
     if anterior:
-        hoy = datetime.date.today().isoformat()
+        hoy = reloj.hoy().isoformat()
         # Quitar un guía el mismo día del tour también es un cambio de último momento.
         cambio_real = ((guia is not None and nuevo_guia != anterior["guia_nombre"])
                        or (bote is not None and nuevo_bote != anterior["bote_nombre"]))
@@ -3325,19 +3326,28 @@ def marcar_entrada(entrada_id: int, estado: str = "COMPRADA", user: dict = Depen
     return {"status": "ok"}
 
 
-# ---------- SINCRONIZACIÓN (máquina a máquina, sin login de usuario) ----------
-import sync_engine
+# ---------- LA BITÁCORA DE CAMBIOS ----------
+#
+# AQUÍ VIVÍA LA SINCRONIZACIÓN ENTRE DOS ESTACIONES. El sistema se diseñó para correr en
+# Sierpe y en Drake, cada una con su base, intercambiándose los cambios cuando hubiera
+# señal. Nunca llegó a haber una segunda estación: corre en un solo servidor, y el
+# secreto que habilitaba esas puertas (HOTEL_SYNC_TOKEN) nunca se puso, así que
+# respondían 404 desde el primer día.
+#
+# Lo que quedaba era un hilo despertándose cada 30 segundos, para siempre, a leer un
+# archivo de configuración que no existe, y cuatro direcciones abiertas que de haberse
+# encendido por error leían todas las reservas y escribían en la base.
+#
+# LO QUE SÍ SE QUEDA, Y HAY QUE DECIRLO CLARO: la tabla 'sync_log' y sus nueve
+# disparadores. Ya no son el diario de una sincronización — son LA BITÁCORA DE CAMBIOS,
+# y es de lo que vive /api/cambios: cada computadora del lodge pregunta cada seis
+# segundos si alguien tocó algo, y la respuesta es el último número de esa tabla.
+# Quitarla dejaría todas las pantallas sin refresco automático.
+import init_db as _bd
 
 _startup_conn = get_connection()
-_cfg = sync_engine.load_sync_config()
-sync_engine.ensure_station_name(_startup_conn, _cfg.get("nombre_estacion", "Sierpe"))
-_startup_conn.execute(
-    "UPDATE sync_log SET origen_estacion = ? WHERE origen_estacion IS NULL",
-    (_cfg.get("nombre_estacion", "Sierpe"),),
-)
-_startup_conn.commit()
+_bd.podar_bitacora(_startup_conn)
 _startup_conn.close()
-sync_engine.iniciar_sync_en_segundo_plano()
 
 
 @app.get("/api/cambios")
@@ -3519,44 +3529,10 @@ async def portal_verificar(payload: dict, x_portal_token: str = Header(None)):
         conn.close()
 
 
-@app.get("/api/sync/estado")
-def sync_estado(user: dict = Depends(exige("usuarios"))):
-    conn = get_connection()
-    pendientes = conn.execute("SELECT COUNT(*) c FROM sync_log WHERE sincronizado = 0").fetchone()["c"]
-    ultimo = conn.execute("SELECT MAX(creado_en) t FROM sync_log WHERE sincronizado = 1").fetchone()["t"]
-    conn.close()
-    cfg = sync_engine.load_sync_config()
-    return {"estacion": cfg.get("nombre_estacion"), "peer_configurado": bool(cfg.get("peer_url")),
-            "cambios_pendientes": pendientes, "ultimo_cambio_sincronizado": ultimo}
-
-
-@app.post("/api/sync/ahora")
-def sync_ahora(user: dict = Depends(exige("usuarios", escribir=True))):
-    return sync_engine.intentar_sincronizar()
-
-
-# Estas dos las llama la OTRA estación, no una persona, así que no llevan sesión de
-# usuario: se identifican con el secreto compartido HOTEL_SYNC_TOKEN. Sin esa variable
-# quedan apagadas (404), que es lo correcto ahora que el sistema corre en un solo
-# servidor: si no hay una segunda estación con la que sincronizar, no hay motivo para
-# tener abierta una puerta que lee todas las reservas y escribe en la base.
-@app.get("/api/sync/pending")
-def sync_pending(x_sync_token: str = Header(None)):
-    sync_engine.exigir_token(x_sync_token)
-    conn = get_connection()
-    cfg = sync_engine.load_sync_config()
-    changes = sync_engine.get_pending_changes(conn, cfg.get("nombre_estacion"))
-    conn.close()
-    return {"changes": changes}
-
-
-@app.post("/api/sync/apply")
-async def sync_apply(payload: dict, x_sync_token: str = Header(None)):
-    sync_engine.exigir_token(x_sync_token)
-    conn = get_connection()
-    aplicados = sync_engine.apply_remote_changes(conn, payload.get("changes", []))
-    conn.close()
-    return {"aplicados": aplicados}
+# AQUÍ ESTABAN /api/sync/estado, /api/sync/ahora, /api/sync/pending y /api/sync/apply.
+# Las dos últimas no llevaban sesión de usuario —las llamaba la otra estación, no una
+# persona— y leían todas las reservas o escribían en la base. Se fueron con el resto de
+# la sincronización entre estaciones: ver la nota de la bitácora de cambios, más arriba.
 
 
 # ---------- OPERA CLOUD (traer reservas del PMS automáticamente) ----------
@@ -3690,6 +3666,83 @@ async def opera_credenciales(payload: dict,
             "configurado": not faltan}
 
 
+# ---------------------------------------------------------------------------
+# Cuándo fue el último respaldo
+# ---------------------------------------------------------------------------
+#
+# EL BOTÓN NO ALCANZA. Bajar el respaldo es un botón que alguien tiene que acordarse de
+# apretar, y nada en la pantalla decía cuándo se apretó por última vez. Un respaldo que
+# se cree hecho y lleva cuatro meses sin hacerse es peor que no tener botón: da una
+# tranquilidad falsa. Aquí queda anotado, y la pantalla lo dice.
+#
+# SE ANOTA AL TERMINAR DE MANDAR EL ARCHIVO, no al pedirlo: si se corta a mitad —el
+# internet del lodge se cae a mitad de una descarga de varios megas— no se anota nada,
+# que es lo correcto.
+#
+# LO QUE ESTO NO PUEDE SABER es si el archivo se guardó en un lugar seguro después. Por
+# eso la pantalla dice «última descarga» y no «último respaldo»: lo que el sistema vio
+# fue una descarga.
+RESPALDO_BASE = "ultimo_respaldo_base"
+RESPALDO_ARCHIVOS = "ultimo_respaldo_archivos"
+
+# A partir de cuántos días sin bajar nada la pantalla lo marca en rojo. Un mes: la
+# instrucción de la pantalla es «una vez por semana y antes de cada despliegue», así que
+# treinta días son cuatro avisos desoídos, no un descuido de un día.
+DIAS_SIN_RESPALDO_QUE_PREOCUPAN = 30
+
+
+def _anotar_respaldo(clave):
+    """Deja escrito que ese respaldo terminó de bajarse. No puede fallar hacia afuera:
+    tumbar una descarga que ya salió bien por no poder anotarla sería al revés."""
+    try:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "INSERT INTO config_estacion (clave, valor) VALUES (?, ?) "
+                "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor",
+                (clave, reloj.marca()))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def _terminar_respaldo(carpeta, clave):
+    """Limpia la carpeta temporal y anota el respaldo, en ese orden."""
+    import shutil as _sh
+    _sh.rmtree(carpeta, ignore_errors=True)
+    _anotar_respaldo(clave)
+
+
+def _cuanto_hace(marca_iso):
+    """{cuando, dias, hace_falta} a partir de la marca guardada."""
+    if not marca_iso:
+        return {"cuando": None, "dias": None, "hace_falta": True}
+    try:
+        dia = datetime.date.fromisoformat(str(marca_iso)[:10])
+    except ValueError:
+        return {"cuando": None, "dias": None, "hace_falta": True}
+    dias = (reloj.hoy() - dia).days
+    return {"cuando": marca_iso, "dias": dias,
+            "hace_falta": dias >= DIAS_SIN_RESPALDO_QUE_PREOCUPAN}
+
+
+@app.get("/api/respaldo/estado")
+def respaldo_estado(user: dict = Depends(exige("usuarios"))):
+    """Cuándo se bajó por última vez cada respaldo. Lo pide la pantalla de Usuarios."""
+    conn = get_connection()
+    try:
+        guardado = {r["clave"]: r["valor"] for r in conn.execute(
+            "SELECT clave, valor FROM config_estacion WHERE clave IN (?, ?)",
+            (RESPALDO_BASE, RESPALDO_ARCHIVOS))}
+    finally:
+        conn.close()
+    return {"base": _cuanto_hace(guardado.get(RESPALDO_BASE)),
+            "archivos": _cuanto_hace(guardado.get(RESPALDO_ARCHIVOS)),
+            "dias_que_preocupan": DIAS_SIN_RESPALDO_QUE_PREOCUPAN}
+
+
 @app.get("/api/respaldo")
 def descargar_respaldo(user: dict = Depends(exige("usuarios"))):
     """Una copia completa y consistente de la base, para descargar y guardar afuera.
@@ -3725,13 +3778,14 @@ def descargar_respaldo(user: dict = Depends(exige("usuarios"))):
     finally:
         origen.close()
 
-    marca = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
+    marca = reloj.ahora().strftime("%Y-%m-%d_%H%M")
     return FileResponse(
         destino_ruta, media_type="application/octet-stream",
         filename=f"corcovado_respaldo_{marca}.db",
-        # Se borra la carpeta temporal cuando termina de enviarse: sin esto, cada
-        # respaldo dejaría una copia entera de la base en el disco del servidor.
-        background=BackgroundTask(shutil.rmtree, carpeta, ignore_errors=True))
+        # Se borra la carpeta temporal cuando termina de enviarse —sin esto, cada
+        # respaldo dejaría una copia entera de la base en el disco del servidor— y ahí
+        # mismo queda anotada la fecha, que es cuando se sabe que el archivo salió.
+        background=BackgroundTask(_terminar_respaldo, carpeta, RESPALDO_BASE))
 
 
 # ---------------------------------------------------------------------------
@@ -4100,16 +4154,10 @@ async def cambiar_password_usuario(usuario_id: int, payload: dict, user: dict = 
     return {"status": "ok"}
 
 
-@app.get("/api/catalogo/guias")
-def listar_guias(user: dict = Depends(exige("usuarios", "catalogo", "agenda"))):
-    """Los guías activos. La pantalla de Usuarios los necesita para enlazar cada cuenta
-    con su guía, que es lo que decide qué pasaportes ve."""
-    conn = get_connection()
-    try:
-        return [dict(r) for r in conn.execute(
-            "SELECT nombre, es_externo FROM guia WHERE activo = 1 ORDER BY nombre")]
-    finally:
-        conn.close()
+# AQUÍ ESTABA /api/catalogo/guias. Decía servir para «enlazar cada cuenta de usuario con
+# su guía, que es lo que decide qué pasaportes ve», y ese enlace no existe: la tabla
+# 'usuario' no tiene ninguna columna de guía y nada en el sistema la busca. La lista de
+# guías activos ya viene dentro de /api/catalogo, que es de donde la saca la pantalla.
 
 
 @app.post("/api/catalogo/guia")
@@ -5119,7 +5167,7 @@ def enlaces_spa(fecha: str = None, user: dict = Depends(exige("spa", escribir=Tr
     —los QR se imprimen una vez— así que un huésped anterior podría abrir el del
     siguiente.
     """
-    fecha = fecha or datetime.date.today().isoformat()
+    fecha = fecha or reloj.hoy().isoformat()
     yy = yymmdd(fecha)
     conn = get_connection()
     try:
@@ -5641,7 +5689,7 @@ async def estado_prenda_hk(codigo: str, payload: dict,
 @app.get("/api/housekeeping/pedidos")
 def pedidos_hk(desde: str = None, hasta: str = None, conf_no: str = None,
                user: dict = Depends(exige("housekeeping"))):
-    hoy = datetime.date.today().isoformat()
+    hoy = reloj.hoy().isoformat()
     conn = get_connection()
     try:
         return {"pedidos": _pedidos_hk(conn, desde or hoy, hasta or desde or hoy,
@@ -6196,7 +6244,7 @@ def _rango_de_informe(fecha=None, desde=None, hasta=None):
         return fecha, fecha
     if desde and hasta:
         return desde, hasta
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     import calendar as _cal
     return (desde or hoy.replace(day=1).isoformat(),
             hasta or hoy.replace(day=_cal.monthrange(hoy.year, hoy.month)[1]).isoformat())
@@ -6708,7 +6756,7 @@ def traslados_listar(fecha: str = None, desde: str = None, hasta: str = None,
     if fecha:
         desde = hasta = fecha
     if not desde or not hasta:
-        hoy = datetime.date.today()
+        hoy = reloj.hoy()
         desde = desde or hoy.isoformat()
         hasta = hasta or (hoy + datetime.timedelta(days=7)).isoformat()
 
@@ -7534,7 +7582,7 @@ async def agregar_tour(payload: dict,
                          (tour_codigo, fecha, conf_entrada, pax_total_grupo, estado)
                        VALUES (?,?,NULL,?,'SIN_COMPRAR')""", (codigo, fecha, total))
             limite = datetime.date.fromisoformat(fecha) - datetime.timedelta(days=15)
-            dias = (limite - datetime.date.today()).days
+            dias = (limite - reloj.hoy()).days
             sinac = {"pax_total": total, "fecha_limite": limite.isoformat(),
                      "dias_para_limite": dias, "a_tiempo": dias >= 0}
 
@@ -7736,7 +7784,7 @@ def cambiar_fecha_tour(tour_id: int, fecha: str, user: dict = Depends(exige("age
             entrada_movida = ta["conf_entrada_sinac"]
 
     # Si el tour se mueve al día de hoy o a mañana, es un cambio de último momento
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     try:
         nueva = datetime.date.fromisoformat(fecha)
         if (nueva - hoy).days <= 1:
@@ -8064,72 +8112,17 @@ def itinerario_publico_con_codigo(room_no: str, token: str):
     return _pagina_huesped(room_no)
 
 
-@app.get("/api/qr/config")
-def qr_config(user: dict = Depends(exige("publicacion"))):
-    cfg = qrh.cargar_config()
-    conn = get_connection()
-    habs = [dict(r)["room_no"] for r in conn.execute(
-        "SELECT DISTINCT room_no FROM reserva WHERE room_no IS NOT NULL "
-        "ORDER BY " + _habs.ORDEN)]
-    conn.close()
-    if not cfg.get("habitaciones"):
-        cfg["habitaciones"] = habs
-    cfg["habitaciones_detectadas"] = habs
-    return cfg
-
-
-@app.post("/api/qr/config")
-async def guardar_qr_config(payload: dict, user: dict = Depends(exige("publicacion", escribir=True))):
-    cfg = qrh.cargar_config()
-    if "base_url" in payload:
-        cfg["base_url"] = (payload["base_url"] or "").strip()
-    if "habitaciones" in payload:
-        cfg["habitaciones"] = [str(h).strip() for h in payload["habitaciones"] if str(h).strip()]
-    qrh.guardar_config(cfg)
-    return {"status": "ok", **cfg}
-
-
-@app.get("/api/qr/hoja")
-def qr_hoja(user: dict = Depends(exige("publicacion"))):
-    """PDF con el QR de cada habitación, para imprimir una sola vez."""
-    cfg = qrh.cargar_config()
-    if not cfg.get("base_url"):
-        raise HTTPException(status_code=400,
-                            detail="Primero configura la dirección base de los códigos QR")
-    conn = get_connection()
-    habs = cfg.get("habitaciones") or [dict(r)["room_no"] for r in conn.execute(
-        "SELECT DISTINCT room_no FROM reserva WHERE room_no IS NOT NULL "
-        "ORDER BY " + _habs.ORDEN)]
-    # Las direcciones las arma publicador, que es quien sabe si los enlaces llevan
-    # código secreto; si no, el QR impreso apuntaría a una página que no existe.
-    pares = [(h, pub.url_habitacion(conn, h)) for h in habs]
-    conn.close()
-    buf = qrh.hoja_qr_pdf_urls(pares)
-    return Response(content=buf.getvalue(), media_type="application/pdf",
-                    headers={"Content-Disposition": 'attachment; filename="Codigos_QR_habitaciones.pdf"'})
-
-
-@app.get("/api/qr/estado")
-def qr_estado(user: dict = Depends(exige("publicacion"))):
-    """Muestra qué huésped vería hoy cada habitación al escanear su QR."""
-    cfg = qrh.cargar_config()
-    conn = get_connection()
-    habs = cfg.get("habitaciones") or [dict(r)["room_no"] for r in conn.execute(
-        "SELECT DISTINCT room_no FROM reserva WHERE room_no IS NOT NULL "
-        "ORDER BY " + _habs.ORDEN)]
-    resultado = []
-    for h in habs:
-        r = qrh.ocupante_actual(conn, h)
-        resultado.append({
-            "room_no": h,
-            "url": pub.url_habitacion(conn, h),
-            "huesped": r["nombre_principal"] if r else None,
-            "conf_no": r["conf_no"] if r else None,
-            "arr_date": r["arr_date"] if r else None,
-            "dep_date": r["dep_date"] if r else None,
-        })
-    conn.close()
-    return {"base_url": cfg.get("base_url", ""), "habitaciones": resultado}
+# AQUÍ ESTABAN /api/qr/config (leer y guardar), /api/qr/hoja y /api/qr/estado.
+#
+# ERAN LA GENERACIÓN ANTERIOR DE LO DE ABAJO. Cuando los códigos QR y la publicación del
+# itinerario se juntaron en una sola pantalla, estas cuatro direcciones quedaron
+# duplicadas: /api/publicacion/estado, /api/publicacion/config y /api/publicacion/qr
+# hacen lo mismo, y son las que llama la pantalla. Ninguna pantalla llamaba a estas.
+#
+# No era solo peso muerto: /api/qr/config GUARDABA la misma configuración que la de
+# publicación, pero sin pasar por 'enlaces_con_codigo'. Dos puertas que escriben el mismo
+# archivo con reglas distintas es la clase de cosa que un día deja los QR impresos
+# apuntando a una página que ya no abre.
 
 
 @app.get("/api/publicacion/estado")
@@ -8146,7 +8139,7 @@ def publicacion_estado(fecha: str = None, filtro: str = "todas",
     conn = get_connection()
     cfg = pub.cargar_config()
     por_hab = {h["room_no"]: h for h in pub.estado_por_habitacion(conn)}
-    hoy = fecha or datetime.date.today().isoformat()
+    hoy = fecha or reloj.hoy().isoformat()
     y, m, d = hoy.split("-")
     dd = f"{d}-{m}-{y[2:]}"
 
@@ -8228,13 +8221,11 @@ def publicacion_qr(user: dict = Depends(exige("publicacion"))):
                     headers={"Content-Disposition": 'attachment; filename="Codigos_QR_habitaciones.pdf"'})
 
 
-@app.get("/api/publicacion/vista-previa/{room_no}", response_class=HTMLResponse)
-def publicacion_vista_previa(room_no: str, user: dict = Depends(exige("publicacion"))):
-    """Permite a recepción ver exactamente lo que verá el huésped de esa habitación.
-
-    Se salta el código secreto a propósito: quien mira ya inició sesión en el sistema.
-    """
-    return _pagina_huesped(room_no)
+# AQUÍ ESTABA /api/publicacion/vista-previa/{habitación}, para que recepción viera la
+# página del huésped saltándose el código secreto. No la llamaba nadie, y resultó que no
+# hace falta: el botón «Ver» de cada fila abre la MISMA página por el enlace de verdad
+# —el que lleva impreso el código QR, con su código secreto si está activado—, que
+# además es mejor prueba, porque comprueba el enlace que el huésped va a usar.
 
 
 @app.get("/api/buscar")
@@ -8294,7 +8285,7 @@ def buscar(q: str, user: dict = Depends(exige("reservas"))):
                 WHERE conf_no IN ({marcas}) GROUP BY conf_no""", lote).fetchall():
             tours_por_conf[x["conf_no"]] = x["c"]
 
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     resultados = []
     for f in filas:
         d = dict(f)
@@ -8368,7 +8359,7 @@ def agenda_disponibilidad(fecha: str, tour_codigo: str = None, excluir_id: int =
 def pendientes_manana(fecha: str = None, user: dict = Depends(exige("dashboard"))):
     """Lo que falta asignar para la operación del día siguiente. Se cuenta solo el día
     relevante, no el mes: '3 tours de mañana sin guía' es útil, '74 del mes' es ruido."""
-    objetivo = fecha or (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
+    objetivo = fecha or (reloj.hoy() + datetime.timedelta(days=1)).isoformat()
     conn = get_connection()
     filas = [dict(r) for r in conn.execute(
         """SELECT ta.id, ta.tour_codigo, ta.grupo_operativo, ta.guia_nombre, ta.bote_nombre,
@@ -9081,7 +9072,7 @@ def restaurantes_regimen(fecha: str = None, desde: str = None, hasta: str = None
     import restaurantes as rest
     import traducciones as tr
 
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     if fecha:
         inicio = fin = datetime.date.fromisoformat(fecha)
     else:
@@ -9217,7 +9208,7 @@ def pasaportes_del_dia(fecha: str = None, user: dict = Depends(exige("pasaportes
     salidas juntas, y es la misma respuesta que usa la carga silenciosa para dejar las
     fotos en el teléfono antes de que el guía salga del lodge.
     """
-    fecha = fecha or datetime.date.today().isoformat()
+    fecha = fecha or reloj.hoy().isoformat()
     conn = get_connection()
     try:
         return {
@@ -9424,7 +9415,7 @@ def respaldo_de_archivos(user: dict = Depends(exige("usuarios"))):
                           f"{p['id']}_{_legible(p['paso'])}_{etiqueta}.{ext}")
         z.writestr("LEEME.txt",
                    f"Archivos del Corcovado Wilderness Lodge\n"
-                   f"Generado: {datetime.datetime.now():%Y-%m-%d %H:%M}\n"
+                   f"Generado: {reloj.ahora():%Y-%m-%d %H:%M}\n"
                    f"\nFotos de pasaporte: {len(fotos) - faltan} de {len(fotos)} anotadas\n"
                    f"{'FALTAN ' + str(faltan) + ' archivos de foto en el disco.' if faltan else ''}\n"
                    f"Tiquetes del SINAC: {len(tiqs) - faltan_t} de {len(tiqs)} anotados\n"
@@ -9434,16 +9425,11 @@ def respaldo_de_archivos(user: dict = Depends(exige("usuarios"))):
                    f"\nEste ZIP NO incluye la base de datos. El respaldo de la base se\n"
                    f"baja aparte, desde el mismo sitio.\n")
 
-    marca = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
+    marca = reloj.ahora().strftime("%Y-%m-%d_%H%M")
     return FileResponse(
         destino, media_type="application/zip",
         filename=f"corcovado_archivos_{marca}.zip",
-        background=BackgroundTask(shutil_rmtree, carpeta_tmp))
-
-
-def shutil_rmtree(carpeta):
-    import shutil
-    shutil.rmtree(carpeta, ignore_errors=True)
+        background=BackgroundTask(_terminar_respaldo, carpeta_tmp, RESPALDO_ARCHIVOS))
 
 
 # ---------------------------------------------------------------------------
@@ -9685,9 +9671,41 @@ def service_worker():
                         headers={"Cache-Control": "no-cache"})
 
 
+def _sello_de_la_pantalla(comprimida):
+    """La etiqueta que identifica ESTA versión de la pantalla.
+
+    Se arma con el sello de versión y el commit, que es justo lo que cambia en cada
+    despliegue y nada más. Va legible a propósito: si algún día hay que mirar por qué
+    un navegador no se actualiza, en el registro se lee la versión, no un revoltijo.
+
+    Y distingue la copia comprimida de la que no lo está: son bytes distintos, y darles
+    la misma etiqueta le permitiría a un intermediario entregar una por la otra.
+    """
+    v = _version_sistema()
+    return f'"{v["version"]}-{v["commit"] or "local"}-{"gz" if comprimida else "txt"}"'
+
+
+def _el_navegador_ya_la_tiene(if_none_match, sello):
+    """Si lo que el navegador dice tener es exactamente esta versión.
+
+    La cabecera puede traer VARIAS etiquetas separadas por comas, y cada una puede venir
+    con el prefijo 'W/' —la marca de comparación débil—. Comparar la cabecera entera
+    contra el sello diría que no la tiene en cuanto venga más de una.
+    """
+    if not if_none_match:
+        return False
+    for etiqueta in if_none_match.split(","):
+        etiqueta = etiqueta.strip()
+        if etiqueta.startswith("W/"):
+            etiqueta = etiqueta[2:].strip()
+        if etiqueta == "*" or etiqueta == sello:
+            return True
+    return False
+
+
 @app.get("/", response_class=HTMLResponse)
 @app.get("/index.html", response_class=HTMLResponse)
-def index(accept_encoding: str = Header(None)):
+def index(accept_encoding: str = Header(None), if_none_match: str = Header(None)):
     """Entrega la aplicación con el sello de versión dentro.
 
     Va antes del montaje de archivos estáticos, así que gana sobre él; el resto de
@@ -9697,10 +9715,26 @@ def index(accept_encoding: str = Header(None)):
     venir con Content-Encoding puesto, la compresión general del sistema la deja pasar
     tal cual en vez de comprimirla otra vez. Y si no lo acepta —un navegador viejo, o
     alguna herramienta— recibe el HTML de siempre.
+
+    Y SI YA LA TIENE, NO SE LE MANDA OTRA VEZ. 'no-cache' no quiere decir «no la
+    guardes»: quiere decir «antes de usarla, preguntá». Pero sin una etiqueta que
+    comparar no hay nada que preguntar, así que el navegador se bajaba la pantalla
+    ENTERA en cada carga —212 KB comprimidos, 806 sin comprimir— para acabar con lo
+    mismo que ya tenía. Con la etiqueta, una recarga sin cambios son unos 200 bytes.
+    Por el internet del lodge eso se nota, y en el teléfono del muelle más.
+
+    Lo que NO cambia: un despliegue nuevo se sigue viendo de inmediato. La etiqueta
+    lleva dentro el sello de la versión, así que cambia en el mismo momento en que
+    cambia la pantalla, y entonces el servidor manda la nueva entera.
     """
+    comprimida = "gzip" in (accept_encoding or "").lower()
+    sello = _sello_de_la_pantalla(comprimida)
     cabeceras = {"Cache-Control": "no-cache, must-revalidate",
-                 "Vary": "Accept-Encoding"}
-    if "gzip" in (accept_encoding or "").lower():
+                 "Vary": "Accept-Encoding",
+                 "ETag": sello}
+    if _el_navegador_ya_la_tiene(if_none_match, sello):
+        return Response(status_code=304, headers=cabeceras)
+    if comprimida:
         return Response(content=_index_comprimido(), media_type="text/html; charset=utf-8",
                         headers={**cabeceras, "Content-Encoding": "gzip"})
     return HTMLResponse(content=_index_con_version(), headers=cabeceras)

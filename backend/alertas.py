@@ -46,6 +46,7 @@ quedan en el dashboard, que es el único sitio que queda para lo que no es de na
 """
 import datetime
 import re
+import reloj
 
 # Avisos que nacen de UN tour. Su referencia_id apunta a tour_asignado, que tiene fecha.
 POR_TOUR = ("CAPACIDAD_BOTE", "CAPACIDAD_GUIA", "CAMBIO_ULTIMO_MOMENTO",
@@ -330,7 +331,7 @@ def repartir(conn, filas, fecha, hoy=None):
     el día siguiente. Dependiendo solo el contador, lo peor que pasa es que el número de
     «otras fechas» se quede corto unas horas.
     """
-    hoy = hoy or datetime.date.today().isoformat()
+    hoy = hoy or reloj.hoy().isoformat()
     del_dia, sin_fecha, otros = [], [], 0
     for a in con_fecha(conn, filas):
         if a["cancelada"]:

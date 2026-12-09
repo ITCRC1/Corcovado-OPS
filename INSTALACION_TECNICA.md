@@ -64,7 +64,7 @@ El servidor queda escuchando en `0.0.0.0:8000` y sirve tanto la API como el fron
 | `HOTEL_ADMIN_PASSWORD` | — | Contraseña de la cuenta inicial. **Obligatoria en producción**. También se usa para recuperar el acceso (§6.12) |
 | `HOTEL_RESET_ADMIN` | — | `1` repone la contraseña de la cuenta de administración en el próximo arranque. Borrarla después |
 | `HOTEL_SESION_HORAS` | `12` | Horas que dura una sesión antes de caducar |
-| `HOTEL_SYNC_TOKEN` | — | Secreto compartido entre estaciones. Sin él la sincronización queda apagada |
+| `HOTEL_HORAS_UTC` | `6` | Cuántas horas va el lodge por detrás de UTC. Costa Rica son 6 todo el año, así que normalmente no hay que ponerla |
 | `HOTEL_CORS_ORIGINS` | — | Orígenes extra permitidos, separados por coma. Vacío = solo el propio dominio |
 
 #### Opera Cloud (OHIP)
@@ -649,7 +649,7 @@ montado en `/data`):
 | `hotel.db` | Base de datos completa |
 | `hotel.db-wal`, `hotel.db-shm` | Archivos de trabajo de SQLite (WAL) |
 | `config_publicacion.json` | Credenciales de publicación de itinerarios |
-| `sync_config.json` | Configuración de sincronización Sierpe ↔ Drake |
+| `config_opera.json` | Ritmo y ventana de la sincronización con Opera |
 | `cache_itinerarios/` | PDF en caché, se puede borrar sin consecuencias |
 
 En Railway esta carpeta debe ser un **volumen montado en `/data`**; si no, se pierde
@@ -715,11 +715,11 @@ contraseña de otro puede tomar su rol, así que gerencia —que sí escribe en 
 del sistema— no llega a esa pantalla. Tampoco se puede desactivar la última cuenta de
 recepción activa.
 
-**6. Sincronización entre estaciones.** `GET /api/sync/pending` y `POST /api/sync/apply`
-los usa la otra máquina, no una persona, así que no llevan sesión de usuario. Van
-protegidos por el secreto compartido `HOTEL_SYNC_TOKEN` (cabecera `X-Sync-Token`). Si
-la variable no está definida, ambas rutas responden 404 y la sincronización queda
-apagada — que es lo correcto cuando hay una sola instalación.
+**6. La sincronización entre estaciones se retiró.** `GET /api/sync/pending` y
+`POST /api/sync/apply` no llevaban sesión de usuario —las iba a llamar la otra máquina,
+no una persona— y leían todas las reservas o escribían en la base. Nunca hubo una
+segunda estación: el secreto que las habilitaba no se definió jamás, así que
+respondieron 404 desde el primer día. Ya no existen.
 
 **7. CORS cerrado por omisión.** El frontend lo sirve el mismo proceso, así que no se
 necesita. `HOTEL_CORS_ORIGINS` permite listar orígenes concretos si algún día se sirve
@@ -808,6 +808,13 @@ más lenta 0.74 s. Lecturas y escrituras en paralelo sin bloqueos (SQLite en WAL
 **Limitación conocida:** si dos usuarios editan el mismo registro al mismo tiempo,
 prevalece el último que guarda, sin aviso. No hay bloqueo optimista.
 
+**La pantalla se descarga una sola vez por versión.** `index.html` pesa cerca de medio
+mega. El servidor le pone una etiqueta (`ETag`) armada con la versión desplegada, así
+que al recargar el navegador pregunta y recibe un `304` de tres líneas en vez de
+bajarla entera. Cuando se despliega una versión nueva la etiqueta cambia sola y la
+pantalla se baja completa una vez. Por eso **no hay que tocar el `Cache-Control`**: la
+pantalla sigue consultándose en cada carga, lo que se ahorra es el cuerpo.
+
 ---
 
 ## 9. Estructura del proyecto
@@ -836,7 +843,7 @@ Corcovado-OPS/
 │   ├── traducciones.py      Catálogo de idiomas
 │   ├── qr_huesped.py        Página pública por QR y enlaces por habitación
 │   ├── publicador.py        Publicación de las páginas de huésped
-│   └── sync_engine.py       Sincronización Sierpe ↔ Drake
+│   └── reloj.py             La hora del lodge (el servidor corre en UTC)
 ├── frontend/
 │   ├── index.html           Toda la interfaz
 │   └── assets/              Logo, tipografías e imágenes
@@ -865,28 +872,24 @@ desde *Deployments → ⋯ → Redeploy*.
 
 ---
 
-## 11. Sincronización entre sedes (hoy sin usar)
+## 11. La bitácora de cambios
 
-Con el sistema en la nube y una sola instalación, **esto no se usa**: todos entran al
-mismo servidor por navegador. El motor queda apagado por omisión (sin
-`HOTEL_SYNC_TOKEN` las rutas responden 404 y el hilo de fondo no arranca), y al
-arrancar se podan las filas de `sync_log` de más de 7 días para que la tabla no crezca
-sin fin.
+Nueve *triggers* de SQLite anotan en la tabla `sync_log` cada vez que se toca una
+reserva, una asignación, un turno de restaurante o un cambio de estadía. Esa tabla es
+la que hace que las pantallas se refresquen solas: cada pantalla le pregunta a
+`/api/cambios` cada 6 segundos cuál es el último número anotado, y si cambió, vuelve a
+cargar lo suyo. **No se debe borrar ni la tabla ni sus triggers** — sin ellas las
+pantallas se quedan congeladas hasta que alguien recargue a mano.
 
-Se documenta por si algún día se instala un nodo en el lodge para operar sin internet.
-Mantiene sincronizadas dos instalaciones que operan en redes distintas. Se configura en
-`data/sync_config.json`:
+Al arrancar se conservan las **últimas 5 000 anotaciones** y se borran las anteriores,
+para que la tabla no crezca sin fin. Se borran siempre las más viejas, nunca las más
+nuevas: el número que miran las pantallas tiene que seguir subiendo. Si la poda falla
+por lo que sea, el arranque continúa igual.
 
-```json
-{ "nombre_estacion": "Sierpe", "peer_url": "http://<ip-o-dominio-de-la-otra-sede>:8000" }
-```
-
-Además hay que definir `HOTEL_SYNC_TOKEN` con **el mismo valor en ambas sedes**: sin
-esa variable el motor queda apagado y las rutas de sincronización responden 404.
-
-Funciona por diferencias, en segundo plano cada 30 segundos, con resolución
-*último cambio gana*. Si una sede está sin conexión, acumula y envía al reconectar.
-El hilo de fondo solo se levanta si hay un `peer_url` configurado.
-
-**No usar esto para computadoras de la misma sede** — esas deben apuntar todas al
-mismo servidor por navegador.
+**Lo que sí se retiró.** El proyecto traía un motor para mantener sincronizadas dos
+instalaciones en sedes distintas (Sierpe ↔ Drake), con dos rutas abiertas sin sesión
+de usuario. Nunca hubo una segunda sede: el secreto que lo habilitaba no se definió
+jamás, así que respondió 404 desde el primer día. Se eliminó —motor, rutas y el índice
+que solo él usaba—. Si algún día hace falta operar sin internet desde el lodge, se
+diseña de nuevo; sigue valiendo la regla de entonces: **varias computadoras de la misma
+sede nunca se sincronizan entre sí**, todas apuntan al mismo servidor por navegador.

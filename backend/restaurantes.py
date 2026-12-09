@@ -52,6 +52,7 @@ import datetime
 
 import grupos
 import habitaciones
+import reloj
 
 TERRA = "Terra Kitchen"
 # Antes se llamaba "Vitrales". El nombre viejo quedó guardado en los cambios manuales,
@@ -1389,7 +1390,7 @@ def congelar_dias_pasados(conn, hasta=None):
     la rotación quedaría mal y una deuda de cena de bienvenida podría desaparecer
     después de que recepción ya se lo prometió al huésped.
     """
-    hoy = hasta or datetime.date.today()
+    hoy = hasta or reloj.hoy()
     ultimo = conn.execute("SELECT MAX(fecha) f FROM restaurante_historico").fetchone()["f"]
     if ultimo:
         desde = datetime.date.fromisoformat(ultimo) + datetime.timedelta(days=1)
@@ -1432,7 +1433,7 @@ def avisos_anticipados(conn, dias=30, desde=None):
     Igual que el aviso de entradas al SINAC: mejor saberlo con semanas de
     anticipación que descubrirlo el mismo día.
     """
-    inicio = desde or datetime.date.today()
+    inicio = desde or reloj.hoy()
     problemas = []
     cache = {}          # una lectura de reservas para los 30 días, no 30 lecturas
     for i in range(dias):

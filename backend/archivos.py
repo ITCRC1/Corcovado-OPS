@@ -18,6 +18,7 @@ no garantiza nada. Lo que decide qué es un archivo son sus primeros bytes.
 import datetime
 import os
 import re
+import reloj
 
 # Las firmas de lo que el sistema sabe guardar. Cada módulo elige cuáles acepta: el
 # pasaporte solo imágenes —es una foto tomada con el teléfono—, el tiquete del SINAC
@@ -93,7 +94,7 @@ def nombre_nuevo(carpeta_relativa, ext):
     Se usa la hora y no un contador porque así el archivo es único sin preguntarle nada a
     la base, y porque ordenados por nombre quedan ordenados por cuándo se subieron.
     """
-    marca = datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
+    marca = reloj.ahora().strftime("%Y%m%d%H%M%S%f")
     return os.path.join(seguro(carpeta_relativa), f"{marca}.{ext}")
 
 

@@ -63,6 +63,8 @@ from reportlab.lib.units import mm
 from reportlab.platypus import (BaseDocTemplate, Frame, Image, PageTemplate,
                                 Paragraph, Spacer, Table, TableStyle)
 
+import reloj
+
 # ---------------------------------------------------------------------------
 # Identidad. Los mismos colores de la pantalla.
 # ---------------------------------------------------------------------------
@@ -514,7 +516,7 @@ def documento(spec):
         canvas.drawString(MARGEN, 5.5 * mm, PIE_LIBRO)
         canvas.drawRightString(
             A4[0] - MARGEN, 5.5 * mm,
-            f"Generated {datetime.datetime.now().strftime('%d/%m/%Y %H:%M')}")
+            f"Generated {reloj.ahora().strftime('%d/%m/%Y %H:%M')}")
         canvas.restoreState()
 
     doc.addPageTemplates([PageTemplate(id="u", frames=[marco], onPage=pie)])

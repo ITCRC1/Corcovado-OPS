@@ -860,9 +860,8 @@ Corcovado-OPS/
 │   ├── exports.py             Reportes en Excel y PDF
 │   ├── itinerario.py          Arma el itinerario del huésped
 │   ├── traducciones.py        Catálogo de idiomas
-│   ├── qr_huesped.py          Página pública del QR y hoja imprimible
 │   ├── qr_huesped.py          Página pública del QR, enlaces y hoja imprimible
-│   ├── sync_engine.py         Motor de sincronización Sierpe ↔ Drake
+│   ├── reloj.py               La hora del lodge (el servidor corre en UTC)
 │   ├── launcher.py            Punto de entrada (arranca todo)
 │   └── main.py                API (FastAPI)
 ├── frontend/
@@ -886,13 +885,8 @@ se revisa la vista previa y se confirma.
 - **Decidir el plazo de sesión.** El vencimiento ya está implementado y apagado
   (`HOTEL_SESION_HORAS`). Lo que falta es la decisión del hotel: cuántas horas, mirando
   los turnos de recepción. Mientras esté apagado, los tokens no vencen.
-- **Purga del registro de sincronización.** La tabla `sync_log` anota cada cambio y no
-  se vacía nunca. Ya no hace lento el sistema (tiene índice) y el espacio no aprieta
-  —unos 80 bytes por fila—, así que no es urgente. Y hay que hacerlo con cuidado: esa
-  tabla es también el reloj que usa `sync_engine` para resolver conflictos entre Sierpe
-  y Drake (`MAX(creado_en)` por registro), así que borrar historia vieja cambiaría quién
-  gana un conflicto si algún día se enciende la sincronización.
-- Respaldo automático programado de la base de datos.
+- Respaldo automático programado de la base de datos. Hoy hay que bajarlo a mano desde
+  la pantalla de Usuarios, que avisa cuántos días hace de la última descarga.
 - Bloqueo optimista: hoy, si dos personas editan el mismo registro a la vez, gana
   la última que guarda, sin aviso.
 - Integración directa con OTAs, facturación, app móvil nativa (fuera de alcance v1).

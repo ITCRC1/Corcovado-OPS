@@ -24,6 +24,7 @@ cuesta más que no tenerlo.
 import datetime
 
 import informe as inf
+import reloj
 
 LODGE = "Corcovado Wilderness Lodge"
 
@@ -633,7 +634,7 @@ def sinac(conn, desde, hasta):
     filas = [dict(r) for r in conn.execute(
         "SELECT * FROM entrada_sinac WHERE fecha BETWEEN ? AND ? ORDER BY fecha",
         (desde, hasta))]
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     compradas = [f for f in filas if f["estado"] == "COMPRADA"]
     pendientes = [f for f in filas if f["estado"] != "COMPRADA"]
     por_vencer = [f for f in pendientes

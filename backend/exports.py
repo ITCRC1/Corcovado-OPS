@@ -14,6 +14,7 @@ from reportlab.lib.pagesizes import letter, landscape
 from reportlab.lib.units import inch
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+import reloj
 
 FOREST = "2C4A3E"
 FOREST_RGB = colors.HexColor("#2C4A3E")
@@ -74,7 +75,7 @@ def to_xlsx(columns, rows, title):
 
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(columns))
     ws.cell(row=1, column=1, value=title).font = Font(size=14, bold=True, color=FOREST)
-    ws.cell(row=2, column=1, value=f"Generado: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}").font = Font(size=9, italic=True, color="6E6A5C")
+    ws.cell(row=2, column=1, value=f"Generado: {reloj.ahora().strftime('%Y-%m-%d %H:%M')}").font = Font(size=9, italic=True, color="6E6A5C")
 
     header_row = 4
     for i, (key, label) in enumerate(columns, start=1):
@@ -122,7 +123,7 @@ def to_pdf(columns, rows, title, subtitle=None):
     elements.append(Paragraph(title, title_style))
     if subtitle:
         elements.append(Paragraph(subtitle, sub_style))
-    elements.append(Paragraph(f"Generado: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}", sub_style))
+    elements.append(Paragraph(f"Generado: {reloj.ahora().strftime('%Y-%m-%d %H:%M')}", sub_style))
     elements.append(Spacer(1, 14))
 
     headers = [label for _, label in columns]

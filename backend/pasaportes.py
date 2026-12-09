@@ -42,6 +42,7 @@ import unicodedata
 import archivos
 import habitaciones as _habs
 from init_db import DB_PATH
+import reloj
 
 # Lo que se acepta subir. La pantalla ya achica la foto a JPEG antes de mandarla, así que
 # en la práctica siempre llega JPEG; los otros dos están porque un navegador raro podría
@@ -113,7 +114,7 @@ def _nombre_de_archivo(conf_no, ext):
 
 
 def _marca():
-    return datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
+    return reloj.ahora().strftime("%Y%m%d%H%M%S%f")
 
 
 def _seguro(texto):

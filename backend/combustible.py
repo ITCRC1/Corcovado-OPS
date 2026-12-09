@@ -15,6 +15,7 @@ sitio a cosas que se usan todo el día.
 """
 import datetime
 import re
+import reloj
 
 # LOS CUATRO RENGLONES DEL PAPEL, en su orden. Vienen puestos al abrir una boleta nueva
 # para que llenarla sea escribir cuatro números, igual que en el papel.
@@ -83,7 +84,7 @@ def crear(conn, datos, usuario=None):
     —casi siempre se pide uno o dos productos, no los cuatro— y guardar ceros haría que
     la suma por tipo contara boletas que no pidieron nada de ese producto.
     """
-    fecha = _texto(datos.get("fecha")) or datetime.date.today().isoformat()
+    fecha = _texto(datos.get("fecha")) or reloj.hoy().isoformat()
     lineas = []
     for i, l in enumerate(datos.get("lineas") or []):
         producto = _texto(l.get("producto"))

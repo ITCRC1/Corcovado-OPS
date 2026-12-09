@@ -42,6 +42,7 @@ import secrets
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 
 import config_archivo
+import reloj
 
 CONFIG_PATH = os.path.join(
     os.environ.get("HOTEL_DATA_DIR") or os.path.join(os.path.dirname(__file__), "..", "data"),
@@ -546,7 +547,7 @@ def buscar_reserva(conn, nombre, room_no, fecha=None):
     try:
         dia = datetime.date.fromisoformat((fecha or "").strip())
     except ValueError:
-        dia = datetime.date.today()
+        dia = reloj.hoy()
     # Las fechas se guardan como 'DD-MM-YY' y se comparan reordenadas a 'YY-MM-DD'.
     # La expresión se toma de init_db para que sea LA MISMA que usa el resto del
     # sistema: dos versiones que se separen darían resultados distintos para el mismo

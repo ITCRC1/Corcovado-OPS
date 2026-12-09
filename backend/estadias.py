@@ -55,6 +55,7 @@ import re
 import unicodedata
 
 import grupos
+import reloj
 
 PENDIENTE = "PENDIENTE"
 CONFIRMADO = "CONFIRMADO"
@@ -778,7 +779,7 @@ def estado_de_las_habitaciones(conn, conf_no):
 
     # La ventana a cubrir: desde hoy —o desde que llega, si todavía no llegó— hasta que
     # se va. Mover un cuarto por un daño es de hoy en adelante; lo de ayer ya pasó.
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     llega = _fecha(fila["arr_date"])
     sale = _fecha(fila["dep_date"])
     desde = max(llega, hoy) if llega else hoy
@@ -878,7 +879,7 @@ def mover(conn, conf_no, room_no, usuario=None, fecha=None):
         return tramo, str(destino["conf_no"])
 
     # EL CASO DE HOY: el cuarto está libre y el lodge crea la reserva que falta.
-    hoy = datetime.date.today()
+    hoy = reloj.hoy()
     llega = _fecha(fila["arr_date"])
     desde = _fecha(fecha) if fecha else (max(llega, hoy) if llega else hoy)
     sale = _fecha(fila["dep_date"])
