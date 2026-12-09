@@ -77,10 +77,17 @@ def movimiento(desde, hasta):
         # Se traen todas las reservas no canceladas y se filtran en Python: las fechas
         # están como texto 'DD-MM-YY' y así no hay que pelear con su orden en SQL. Son
         # unos pocos miles de filas como mucho.
+        # Una estadía partida en dos reservas (noche adicional, cambio de cuarto) NO es una
+        # salida y una entrada: se usa la MISMA regla que el dashboard y Transporte
+        # (estadias.llegada_real / salida_real). Sin esto el 9-dic contaba la hab 26 como
+        # llegada por Drake cuando había entrado el 8.
+        import estadias as _est
         reservas = conn.execute(
-            """SELECT arr_date, dep_date, adl, chl, rooms, punto_entrada, punto_salida,
-                      res_status
-               FROM reserva WHERE res_status IS NULL OR res_status != 'CANCELADA'""").fetchall()
+            f"""SELECT arr_date, dep_date, adl, chl, rooms, punto_entrada, punto_salida,
+                       res_status,
+                       CASE WHEN {_est.llegada_real('reserva')} THEN 1 ELSE 0 END AS llega_de_verdad,
+                       CASE WHEN {_est.salida_real('reserva')} THEN 1 ELSE 0 END AS sale_de_verdad
+                FROM reserva WHERE res_status IS NULL OR res_status != 'CANCELADA'""").fetchall()
 
         sin_fecha = 0
         for r in reservas:
@@ -101,9 +108,9 @@ def movimiento(desde, hasta):
                 p = (punto or "").strip() or "Sin definir"
                 return grupo.setdefault(p, {"habitaciones": 0, "adultos": 0, "ninos": 0, "pax": 0})
 
-            if llega in dias:
+            if llega in dias and r["llega_de_verdad"]:
                 sumar(caja_punto(dias[llega]["entradas"], r["punto_entrada"]))
-            if sale and sale in dias:
+            if sale and sale in dias and r["sale_de_verdad"]:
                 sumar(caja_punto(dias[sale]["salidas"], r["punto_salida"]))
             # En casa la noche de ese día: llegó ese día o antes y se va después.
             # Los que se van ese día NO cuentan (misma regla que el dashboard).
@@ -145,7 +152,9 @@ def movimiento(desde, hasta):
         "fuente": "CWL OPS (cwl-ops.up.railway.app): Reservas, Transporte y Agenda de tours",
         "desde": d0.isoformat(), "hasta": d1.isoformat(),
         "reglas": ("Sin reservas canceladas. pax = adultos + niños. 'En casa' = huéspedes "
-                   "que duermen esa noche (no cuenta a los que salen ese día). Puntos de "
+                   "que duermen esa noche (no cuenta a los que salen ese día). Una estadía partida "
+                   "en dos reservas (noche adicional o cambio de cuarto) no cuenta como salida "
+                   "ni entrada, igual que en Transporte y el dashboard. Puntos de "
                    "embarque: Sierpe (bote) o Drake (aeropuerto)."),
         "ultimo_cambio_agenda": ultima,
         "reservas_sin_fecha_valida": sin_fecha,
