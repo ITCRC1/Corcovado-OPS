@@ -5142,9 +5142,13 @@ function pintarCombustible() {
 // escrito a mano con lapicero.
 function nuevaBoletaComb() {
   const d = window._combData || {};
+  // La lista de reserva es para cuando la API todavía no contestó. Tiene que decir lo
+  // mismo que combustible.RENGLONES: si se agrega un renglón allá y aquí no, la boleta
+  // sale incompleta justo el día que la carga falle, que es cuando nadie lo revisa.
   const renglones = (d.renglones || []).length ? d.renglones : [
     "Diesel pichinga 20 gls", "Gasolina regular / pichinga 20 gls",
-    "Gasolina regular pichinga 18 gls", "Gasolina regular pichinga 15 gls"];
+    "Gasolina regular pichinga 18 gls", "Gasolina regular pichinga 15 gls",
+    "Diesel tanqueta 277 gls", "Gasolina regular tanqueta 277 gls"];
   window._combLineas = renglones.map(p => ({ producto: p, cantidad: "" }));
 
   const fondo = document.createElement("div");

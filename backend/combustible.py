@@ -17,17 +17,28 @@ import datetime
 import re
 import reloj
 
-# LOS CUATRO RENGLONES DEL PAPEL, en su orden. Vienen puestos al abrir una boleta nueva
-# para que llenarla sea escribir cuatro números, igual que en el papel.
+# LOS RENGLONES DEL PAPEL, en su orden. Vienen puestos al abrir una boleta nueva para que
+# llenarla sea escribir números, igual que en el papel.
 #
 # SON UN PUNTO DE PARTIDA, NO UNA LISTA CERRADA: en la foto de la boleta del lodge hay un
-# quinto renglón agregado a mano con lapicero encima del primero. Se puede agregar
-# cualquier otro, y el que se agregue queda ofrecido la próxima vez (ver `productos`).
+# renglón agregado a mano con lapicero encima del primero. Se puede agregar cualquier
+# otro, y el que se agregue queda ofrecido la próxima vez (ver `productos`).
+#
+# LAS TANQUETAS VAN AL FINAL, después de las pichingas. Las pichingas son lo de todos los
+# días —se piden de a diez o quince— y las tanquetas son el pedido grande, el que se hace
+# de vez en cuando. Poniéndolas arriba, el renglón que casi nadie llena quedaría primero.
+#
+# Y LLEVAN SU MEDIDA EN EL NOMBRE como todos los demás, que es de donde la lee
+# `galones_por_unidad`. Por eso el número que se escribe en una tanqueta son TANQUETAS,
+# no galones: un «1» son 277 galones y un «0.5» son 138.5. Es la misma regla de la
+# pichinga, y es lo que permite que el total del período sume unas con otras.
 RENGLONES = (
     "Diesel pichinga 20 gls",
     "Gasolina regular / pichinga 20 gls",
     "Gasolina regular pichinga 18 gls",
     "Gasolina regular pichinga 15 gls",
+    "Diesel tanqueta 277 gls",
+    "Gasolina regular tanqueta 277 gls",
 )
 
 

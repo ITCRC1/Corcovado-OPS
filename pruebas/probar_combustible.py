@@ -87,12 +87,11 @@ def una_boleta_se_llena_como_el_papel(c):
     c.igual(d["creado_por"], "pruebas",
             "y aparte, quien la hizo en el sistema: es distinto de la firma")
 
-    # LOS CUATRO RENGLONES DEL PAPEL VIENEN PUESTOS, para que llenarla sea escribir
-    # cuatro numeros.
-    c.igual(len(cb.RENGLONES), 4, "son los cuatro renglones del papel")
+    # LOS RENGLONES DEL PAPEL VIENEN PUESTOS, para que llenarla sea escribir numeros.
+    c.igual(len(cb.RENGLONES), 6, "son los seis renglones de la boleta")
     c.cierto(any("Diesel" in r for r in cb.RENGLONES), "con el diesel")
     c.cierto(all("gls" in r.lower() for r in cb.RENGLONES),
-             "y cada uno dice su medida, que es donde vive el tamaño de la pichinga")
+             "y cada uno dice su medida, que es donde vive el tamaño del envase")
 
     # LOS RENGLONES EN BLANCO NO ENTRAN. En el papel casi siempre se piden uno o dos
     # productos; guardar ceros haria que la suma por tipo contara boletas que no pidieron
@@ -151,6 +150,68 @@ def se_puede_agregar_un_renglon_escrito_a_mano(c):
     c.cierto("Diesel pichinga 20 gls" not in tot,
              "sin mezclarse con la pichinga de otra medida")
     conn.close()
+
+
+def las_tanquetas_son_un_renglon_mas_y_miden_277_galones(c):
+    """LO PIDIO EL LODGE: una tanqueta de gasolina y otra de diesel, de 277 galones.
+
+    VAN COMO UN RENGLON MAS Y NO COMO UNA COSA APARTE. Una tanqueta es otro envase, igual
+    que la pichinga: lo unico que cambia es cuanto le cabe. Tratarlas como un tipo
+    distinto obligaria a sumar dos cosas por separado y volver a juntarlas para saber
+    cuanto combustible entro al lodge, que es justo lo que esta pantalla existe para no
+    tener que hacer.
+
+    Y EL NUMERO QUE SE ESCRIBE SON TANQUETAS, NO GALONES, como en todos los demas
+    renglones. Un «1» son 277 galones. Si algun dia alguien le quitara el «277 gls» al
+    nombre, el renglon dejaria de sumar en el total SIN AVISAR -- se guardaria igual y la
+    cantidad se seguiria viendo, pero quedaria fuera de los galones. Por eso aqui se
+    comprueba que la medida se lee del nombre, y no solo que el renglon exista."""
+    conn, cb = _base()
+
+    diesel = "Diesel tanqueta 277 gls"
+    gasolina = "Gasolina regular tanqueta 277 gls"
+    c.cierto(diesel in cb.RENGLONES, "la tanqueta de diesel viene puesta en la boleta")
+    c.cierto(gasolina in cb.RENGLONES, "y la de gasolina tambien")
+
+    # LA MEDIDA SE LEE DEL NOMBRE. Es lo que convierte tanquetas en galones.
+    c.igual(cb.galones_por_unidad(diesel), 277, "una tanqueta de diesel son 277 galones")
+    c.igual(cb.galones_por_unidad(gasolina), 277, "y una de gasolina, otros 277")
+
+    # VAN AL FINAL: las pichingas son el pedido de todos los dias y se llenan primero.
+    c.cierto(cb.RENGLONES.index(diesel) > cb.RENGLONES.index("Diesel pichinga 20 gls"),
+             "y van despues de las pichingas, que es lo que se pide a diario")
+
+    # SE SUMAN CON LO DEMAS, que es la razon de que la medida viva en el nombre.
+    cb.crear(conn, {"fecha": "2026-12-09", "lineas": [
+        {"producto": diesel, "cantidad": "2"},
+        {"producto": "Diesel pichinga 20 gls", "cantidad": "3"}]})
+    tot = {t["producto"]: t for t in cb.totales(conn)}
+    c.igual(tot[diesel]["galones"], 554, "dos tanquetas de diesel son 554 galones")
+    c.igual(tot["Diesel pichinga 20 gls"]["galones"], 60,
+            "y la pichinga de diesel cuenta aparte: 277 galones no son 20")
+    r = cb.resumen(conn)
+    c.igual(r["galones"], 614, "el total suma tanquetas con pichingas: 554 + 60")
+    c.igual(r["sin_medida"], [],
+            "y ninguna queda fuera del total por no decir su medida")
+
+    # UNA TANQUETA A MEDIAS TAMBIEN. Un tanque de 277 galones casi nunca se llena exacto,
+    # y el renglon tiene que aguantar el decimal sin convertirlo en otra cosa.
+    cb.crear(conn, {"lineas": [{"producto": gasolina, "cantidad": "0.5"}]})
+    tot = {t["producto"]: t for t in cb.totales(conn)}
+    c.igual(tot[gasolina]["galones"], 138.5, "media tanqueta son 138.5 galones")
+    conn.close()
+
+    # LA PANTALLA TIENE SU PROPIA COPIA DE LA LISTA, para cuando la API todavia no
+    # contesto. Si se agrega un renglon en el backend y ahi no, la boleta sale incompleta
+    # justo el dia que la carga falle -- y ese dia nadie esta revisando la lista.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    i = pantalla.find("const renglones = (d.renglones")
+    c.cierto(i > 0, "la pantalla trae una lista de reserva")
+    reserva = pantalla[i:pantalla.find("];", i)]
+    for renglon in cb.RENGLONES:
+        c.cierto(renglon in reserva,
+                 f"y su lista de reserva tambien trae «{renglon}»")
 
 
 def la_suma_por_tipo_es_la_razon_de_digitalizar_esto(c):
@@ -392,6 +453,7 @@ def vive_en_transporte_sin_estorbar(c):
 PRUEBAS = [
     una_boleta_se_llena_como_el_papel,
     se_puede_agregar_un_renglon_escrito_a_mano,
+    las_tanquetas_son_un_renglon_mas_y_miden_277_galones,
     la_suma_por_tipo_es_la_razon_de_digitalizar_esto,
     el_renglon_sin_medida_no_se_suma_en_galones,
     el_pdf_sale_de_verdad_y_se_parece_al_papel,
