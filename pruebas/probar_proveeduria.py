@@ -3996,6 +3996,219 @@ def reimportar_la_hoja_no_se_lleva_lo_creado_aqui(c):
     conn.close()
 
 
+def reimportar_no_revienta_por_lo_que_la_aplicacion_esta_usando(c):
+    """EL FALLO QUE VIO EL LODGE: «se trato de subir un documento pero dio ese error».
+
+    Lo unico que decia la pantalla era «No se pudo importar», sin motivo, y por una razon
+    que vale la pena dejar escrita: la excepcion se escapaba del endpoint, FastAPI
+    contestaba «Internal Server Error» en TEXTO PLANO -- que no es JSON-- y el navegador
+    no tenia ningun `detail` que enseñar. Un error sin motivo no se puede ni empezar a
+    buscar.
+
+    Y debajo habia dos choques de claves foraneas. `cargar` borraba TODAS las cuentas y
+    todos los proveedores de la hoja antes de recargarlos; con las claves encendidas
+    (PRAGMA foreign_keys = ON) eso explota en cuanto algo hecho AQUI cuelga de ellos: una
+    orden de compra guarda su cuenta contable en la linea y su proveedor en la cabecera.
+
+    LA FECHA DEL ESTRENO NO ES LA FECHA DEL FALLO. Mientras nadie hubiera hecho una orden
+    desde la aplicacion no habia manera de que apareciera: la hoja se importaba cien veces
+    sin problema. Empieza a fallar el dia que la aplicacion se empieza a usar de verdad, y
+    entonces falla SIEMPRE, que es el peor momento para quedarse sin importacion."""
+    conn, _, datos = _importar()
+    import proveeduria as pv
+    import proveeduria_excel as pvx
+
+    cuenta_id = conn.execute("SELECT id FROM pv_cuenta LIMIT 1").fetchone()[0]
+    proveedor_id = _proveedor(conn)
+
+    # UNA ORDEN HECHA DESDE LA PANTALLA: cuelga del proveedor de la hoja y guarda la
+    # cuenta contable en su linea. Es lo normal, no un caso raro.
+    orden = pv.crear_orden_compra(
+        conn, proveedor_id, "F&B",
+        [{"codigo": "ARSU", "cantidad": 5, "cuenta_id": cuenta_id}], usuario="bodega")
+    c.igual(pv.orden(conn, orden["id"])["lineas"][0]["cuenta_id"], cuenta_id,
+            "la orden nace con su cuenta contable puesta")
+
+    # UNA CUENTA QUE NO USA NADIE Y QUE LA HOJA NO TRAE: esa si se tiene que ir, o
+    # importar dejaria de servir para poner las cuentas al dia.
+    conn.execute("INSERT INTO pv_cuenta (codigo, grupo, nombre, detalle) VALUES (?,?,?,?)",
+                 ("99999 - Cuenta vieja", "F&B", "Vieja", ""))
+    conn.commit()
+
+    # Y SE REIMPORTA LA MISMA HOJA. Esto es lo que reventaba.
+    pvx.cargar(conn, datos, usuario="pruebas")
+
+    d = pv.orden(conn, orden["id"])
+    c.igual(d["lineas"][0]["cuenta_id"], cuenta_id,
+            "la orden hecha aqui sobrevive con su cuenta: no se borro lo que usa")
+    c.igual(d["proveedor_id"], proveedor_id, "y con su proveedor")
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_cuenta WHERE codigo = ?",
+                         ("99999 - Cuenta vieja",)).fetchone()[0], 0,
+            "pero la cuenta que no usa nadie y la hoja ya no trae si se va")
+
+    # LA CUENTA QUE SE SALVO QUEDA CON LO QUE DICE LA HOJA AHORA, no con lo de la vez
+    # pasada: una cuenta contable con el nombre viejo es un asiento mal clasificado.
+    conn.execute("UPDATE pv_cuenta SET nombre = 'nombre viejo' WHERE id = ?", (cuenta_id,))
+    conn.commit()
+    pvx.cargar(conn, datos, usuario="pruebas")
+    c.igual(conn.execute("SELECT nombre FROM pv_cuenta WHERE id = ?",
+                         (cuenta_id,)).fetchone()[0], CUENTAS[0][3],
+            "la cuenta que no se pudo borrar se pone al dia con la hoja igual")
+
+    # Y EL PROVEEDOR TAMBIEN, por lo mismo: se salvo porque una orden cuelga de el, no
+    # porque alguien lo hubiera corregido a mano.
+    conn.execute("UPDATE pv_proveedor SET contacto = 'telefono viejo' WHERE id = ?",
+                 (proveedor_id,))
+    conn.commit()
+    recuento = pvx.cargar(conn, datos, usuario="pruebas")
+    c.igual(conn.execute("SELECT contacto FROM pv_proveedor WHERE id = ?",
+                         (proveedor_id,)).fetchone()[0], PROVEEDORES[0][2],
+            "el proveedor que se salvo tambien se pone al dia con la hoja")
+    c.igual(recuento["proveedores_de_la_app"], 0,
+            "y no se cuenta como «corregido aqui»: eso seria decir que se respeto una "
+            "correccion que nadie hizo")
+
+    # EL ENDPOINT TIENE QUE DECIR EL MOTIVO si guardar falla, en vez de dejar escapar la
+    # excepcion. Es la mitad del arreglo que no se ve en la base.
+    with open(os.path.join(RAIZ, "backend", "main.py"), encoding="utf-8") as f:
+        servidor = f.read()
+    cuerpo = servidor[servidor.find("async def proveeduria_importar("):]
+    cuerpo = cuerpo[:cuerpo.find("@app.", 10)]
+    c.cierto("pvx.cargar(" in cuerpo and "no se pudo guardar" in cuerpo,
+             "guardar va dentro de un except que explica que paso")
+    c.cierto(cuerpo.find("except Exception") < cuerpo.find("conn.rollback()"),
+             "y deshace lo que llevara hecho antes de contestar")
+
+    # Y LA PANTALLA TIENE QUE ENSEÑAR ALGO aunque la respuesta no sea JSON, que es
+    # justamente el caso en que se cayo el servidor.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("async function motivoDelFallo(" in pantalla,
+             "la pantalla saca el motivo de la respuesta, sea JSON o no")
+    c.cierto("res.status" in pantalla[pantalla.find("async function motivoDelFallo("):]
+             [:900], "y si no hay motivo, al menos dice el codigo que contesto el servidor")
+    c.igual(pantalla.count('.detail || "No se pudo importar"'), 0,
+            "ya no queda el aviso que se tragaba el motivo")
+    conn.close()
+
+
+def un_conteo_que_no_se_entiende_no_se_cuenta_como_que_coincide(c):
+    """EL OTRO FALLO DE LA MISMA PANTALLA, y el mas caro de los dos porque no parece uno.
+
+    El lodge subio un conteo de STAFF COMEDOR y la pantalla contesto «LINEAS LEIDAS 0» y,
+    debajo, «Lo contado coincide con lo que dice el sistema: no hay nada que ajustar».
+    Cero lineas leidas NO es un conteo que coincide: es un archivo que no se entendio. El
+    mensaje daba por bueno el inventario sin haber mirado nada.
+
+    Y EL MOTIVO YA EXISTIA. `leer_conteo` devuelve `hojas` con el motivo pestaña por
+    pestaña desde el primer dia; la pantalla nunca lo enseño. Todo el trabajo de explicar
+    el fallo estaba hecho y se tiraba a la basura un renglon antes de pintarlo.
+
+    POR QUE NO SE ENTENDIA. En la hoja del lodge, el titulo de la columna de codigos de
+    INV_STAFF_COMEDOR dice «f» y el de INV_BAR «50000 - Cost of Sale - F&B». El archivo
+    de conteo que alguien saca de ahi hereda el titulo roto. Se lee igual que los niveles:
+    el codigo es la PRIMERA COLUMNA cuando el titulo no lo dice."""
+    import tempfile
+    import proveeduria_excel as pvx
+
+    def leer(hojas):
+        buf = _excel_de_conteo(hojas)
+        with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+            tmp.write(buf.getvalue())
+            ruta = tmp.name
+        try:
+            return pvx.leer_conteo(ruta)
+        finally:
+            os.remove(ruta)
+
+    # LA PESTAÑA CON EL TITULO ROTO, tal como viene de la hoja del lodge.
+    leido = leer({"INV_STAFF_COMEDOR": [
+        ["f", "Departamento", "Descripción", "Unidad", "Valor Unitario", "Stock Actual"],
+        [221122, "STAFF COMEDOR", "Carne Molida", "UNIDAD", 4135, 26],
+        [58, "STAFF COMEDOR", "Brocoli", "KG", 1500, 4],
+    ]})
+    c.igual(len(leido["lineas"]), 2,
+            "la pestaña sin titulo en la columna de codigos ya se lee")
+    c.igual([l["codigo"] for l in leido["lineas"]], ["221122", "58"],
+            "y el codigo sale de la primera columna, igual que en los niveles")
+    c.igual(leido["lineas"][0]["contado"], 26, "con lo contado de su columna")
+
+    # SE DICE CON QUE COLUMNAS SE LEYO. Un conteo que agarro la columna de al lado se ve
+    # igual de creible que uno bien leido, y aplicado deja la bodega en cualquier cosa.
+    hoja = leido["hojas"][0]
+    c.cierto("primera columna" in hoja["columnas"]["codigo"],
+             "y se avisa de que el codigo se tomo por posicion, no por su titulo")
+    c.igual(hoja["columnas"]["cantidad"], "Stock Actual",
+            "y de cual columna se tomo lo contado, que es lo que hay que revisar")
+
+    # LA QUE DE VERDAD NO SE ENTIENDE SIGUE SIN LEERSE, pero DICE POR QUE.
+    vacio = leer({"Hoja1": [["lo que sea", "otra cosa"], ["a", "b"]]})
+    c.igual(len(vacio["lineas"]), 0, "lo que no es un conteo no se lee")
+    c.cierto(any(h["motivo"] for h in vacio["hojas"]),
+             "pero cada pestaña vuelve con su motivo, que es lo que habia que enseñar")
+
+    # Y LA PANTALLA NO PUEDE LLAMARLE «COINCIDE» A ESO.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    fn = pantalla[pantalla.find("function pintarConteoPv("):]
+    fn = fn[:fn.find("\nfunction ", 10)]
+    i_guarda = fn.find("const leidas")
+    i_coincide = fn.find("Lo contado coincide")
+    c.cierto(0 <= i_guarda < i_coincide, "la pantalla cuenta las lineas leidas")
+    c.cierto("leidas ?" in fn[i_guarda:i_coincide],
+             "y el «coincide» queda detras de haber leido alguna: cero lineas no es "
+             "un inventario que cuadra")
+    c.cierto("No se leyó ni una línea" in fn,
+             "cuando no se leyo nada se dice eso, no que todo este bien")
+    c.cierto(fn.find("h.motivo") > 0 and fn.find("h.columnas") > 0,
+             "y se enseña el motivo y las columnas de cada pestaña, que ya venian")
+
+
+def la_hoja_de_proveeduria_no_se_puede_subir_como_conteo(c):
+    """LOS DOS BOTONES ESTAN JUNTOS Y LOS DOS PIDEN UN .xlsx.
+
+    Subir la hoja entera en «conteo fisico» no daba ningun error: «HISTORIAL GENERAL»
+    tiene una columna «Código» y otra «Cantidad», asi que encajaba con lo que busca el
+    lector. Medido contra la hoja de verdad del lodge, entraban 14.077 lineas -- 11.506 de
+    ellas movimientos del historial leidos como existencias contadas.
+
+    APLICAR ESO REESCRIBE TODAS LAS BODEGAS. Y como entra igual que un conteo legitimo
+    --un ajuste por bodega, con su documento-- no habria nada raro que mirar: la forma de
+    enterarse seria ir a buscar un producto y no encontrarlo. Vale mas rechazarlo."""
+    import tempfile
+    import proveeduria_excel as pvx
+
+    carpeta = os.environ.get("HOTEL_DATA_DIR") or "."
+    ruta = _hoja(os.path.join(carpeta, "hoja_de_prueba.xlsx"))
+    try:
+        pvx.leer_conteo(ruta)
+        c.cierto(False, "la hoja de proveeduria entera NO se puede leer como un conteo")
+    except ValueError as e:
+        c.cierto("Importar la hoja" in str(e),
+                 "y se dice cual es el boton que si la carga, no solo que esta mal")
+
+    # LA PESTAÑA SUELTA TAMPOCO, por si viene copiada dentro de otro archivo.
+    buf = _excel_de_conteo({
+        "HISTORIAL GENERAL": [
+            ["Orden", "Código", "Descripción", "Cantidad", "Departamento"],
+            [1, "ARSU", "Arroz Sushi", 20, "F&B"],
+        ],
+        "INV_F&B": [["Código", "Contado"], ["ARSU", 3]],
+    })
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(buf.getvalue())
+        ruta2 = tmp.name
+    try:
+        leido = pvx.leer_conteo(ruta2)
+    finally:
+        os.remove(ruta2)
+    c.igual(len(leido["lineas"]), 1,
+            "del historial no entra ni una linea: no son existencias contadas")
+    c.igual(leido["lineas"][0]["bodega"], "F&B", "y lo que si es un conteo se lee igual")
+    c.cierto(any(h["hoja"] == "HISTORIAL GENERAL" and h["motivo"] for h in leido["hojas"]),
+             "y se dice que esa pestaña se salto, en vez de dejarla caer en silencio")
+
+
 def el_proveedor_se_puede_crear_desde_la_ficha(c):
     """LO ENCONTRO EL LODGE: «como elijo o agrego el proveedor ahi, no me da opcion, solo
     dice sin proveedor».
@@ -4560,6 +4773,9 @@ PRUEBAS = [
     la_orden_generada_por_error_se_puede_borrar,
     el_proveedor_se_puede_crear_desde_la_ficha,
     reimportar_la_hoja_no_se_lleva_lo_creado_aqui,
+    reimportar_no_revienta_por_lo_que_la_aplicacion_esta_usando,
+    un_conteo_que_no_se_entiende_no_se_cuenta_como_que_coincide,
+    la_hoja_de_proveeduria_no_se_puede_subir_como_conteo,
     el_ajuste_tambien_sabe_quitar_y_agregar,
     el_conteo_fisico_se_sube_desde_un_excel,
     la_nota_de_credito_se_escribe_en_cantidades,

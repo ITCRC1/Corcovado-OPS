@@ -910,6 +910,25 @@ async function fetchAuth(url, options) {
   return res;
 }
 
+// EL MOTIVO O, SI NO HAY MOTIVO, AL MENOS EL CÓDIGO. Cuando el servidor se cae de verdad
+// la respuesta NO es JSON —FastAPI contesta «Internal Server Error» en texto plano, y un
+// proxy de por medio devuelve una página— así que `res.json()` revienta y se perdía el
+// único dato que quedaba: el estado HTTP. Lo que veía quien subía el archivo era un «no se
+// pudo» a secas, que no deja por dónde empezar a buscar. Pasó con la importación de
+// proveeduría y costó encontrarlo justamente por eso.
+async function motivoDelFallo(res, generico) {
+  let cuerpo = "";
+  try { cuerpo = await res.text(); } catch (e) { cuerpo = ""; }
+  try {
+    const d = JSON.parse(cuerpo);
+    if (d && d.detail) {
+      return typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail);
+    }
+  } catch (e) { /* no era JSON; queda el texto crudo, que también sirve */ }
+  const suelto = (cuerpo || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+  return `${generico} (el servidor contestó ${res.status}${suelto ? ": " + suelto : ""}).`;
+}
+
 async function doLogin() {
   const username = document.getElementById("login-user").value.trim();
   const password = document.getElementById("login-pass").value;
@@ -8837,7 +8856,7 @@ async function leerConteoPv(campo) {
   const res = await fetchAuth(`${API}/api/proveeduria/conteo/leer`,
                               { method: "POST", body: cuerpo });
   if (!res.ok) {
-    avisar((await res.json().catch(() => ({}))).detail || "No se pudo leer", true);
+    avisar(await motivoDelFallo(res, "No se pudo leer el conteo"), true);
     return;
   }
   const d = await res.json();
@@ -8847,6 +8866,8 @@ async function leerConteoPv(campo) {
 
 function pintarConteoPv(nombre) {
   const d = window._pvConteo || {};
+  const leidas = (d.lineas || []).length;
+  const hojas = d.hojas || [];
   const cambian = (d.lineas || []).filter(l => l.diferencia !== 0);
   const suben = cambian.filter(l => l.diferencia > 0);
   const bajan = cambian.filter(l => l.diferencia < 0);
@@ -8932,6 +8953,29 @@ function pintarConteoPv(nombre) {
             x => `${x.codigo} (${x.motivo || "no se entendió"})`).join(", "))}.
         </div>` : ""}
 
+      <!-- DE DÓNDE SALIÓ CADA NÚMERO. Un conteo que agarró la columna de al lado se ve
+           exactamente igual que uno bien leído: la misma lista de diferencias, igual de
+           creíble, y aplicado deja la bodega en cualquier cosa. Decir con qué columnas se
+           leyó cada pestaña es lo único que lo hace visible ANTES de aplicarlo. Viene
+           abierto cuando no se leyó nada, que es cuando hay que mirarlo sí o sí. -->
+      ${hojas.length ? `
+        <details style="margin-top:12px;"${leidas ? "" : " open"}>
+          <summary style="cursor:pointer;font-size:calc(var(--t-sm) * var(--escala));">
+            De dónde salió lo leído (${hojas.length} pestaña${hojas.length === 1 ? "" : "s"})</summary>
+          <table style="margin:6px 0 0;">
+            <tr><th>Pestaña</th><th>Líneas</th><th>Se leyó</th></tr>
+            ${hojas.map(h => `<tr>
+              <td>${escaparHTML(h.hoja)}</td>
+              <td>${h.lineas}</td>
+              <td style="font-size:calc(var(--t-xs) * var(--escala));
+                         color:${h.motivo ? "var(--warn-text)" : "var(--muted)"};">
+                ${h.motivo ? escaparHTML(h.motivo)
+                  : (Object.entries(h.columnas || {}).map(([campo, titulo]) =>
+                       `${escaparHTML(campo)}: «${escaparHTML(titulo)}»`).join(" · ") || "—")}</td>
+            </tr>`).join("")}
+          </table>
+        </details>` : ""}
+
       ${cambian.length ? `
         <p style="font-weight:600;margin:14px 0 4px;font-size:calc(var(--t-sm) * var(--escala));">Lo que va a cambiar</p>
         <div style="max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:8px;">
@@ -8949,8 +8993,15 @@ function pintarConteoPv(nombre) {
         </div>
         ${cambian.length > 300 ? `<p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:4px 0 0;">
           Se enseñan las 300 primeras de ${cambian.length}. Se aplican todas.</p>` : ""}`
-        : `<p class="empty" style="padding:16px 0;">Lo contado coincide con lo que dice el
-           sistema: no hay nada que ajustar.</p>`}
+        : leidas ? `<p class="empty" style="padding:16px 0;">Lo contado coincide con lo que
+           dice el sistema: no hay nada que ajustar.</p>`
+        : `<div style="background:var(--warn-bg);color:var(--warn-text);border-radius:8px;
+               padding:11px 13px;margin-top:12px;font-size:calc(var(--t-sm) * var(--escala));">
+             <strong>No se leyó ni una línea de este archivo.</strong> Cero líneas NO
+             quiere decir que el conteo coincida con el sistema: quiere decir que no se
+             entendió nada de lo que trae, y nada se puede aplicar. El detalle de arriba
+             dice por qué pestaña por pestaña; casi siempre es que falta una columna que
+             diga «Código» y otra con la cantidad contada.</div>`}
 
       <label style="font-size:calc(var(--t-sm) * var(--escala));display:block;margin-top:12px;">Nota
         <input id="pv-conteo-nota" placeholder="quién contó, qué día…"
@@ -11203,7 +11254,7 @@ async function importarProveeduria() {
                               { method: "POST", body: cuerpo });
   if (!res.ok) {
     caja.innerHTML = "";
-    avisar((await res.json().catch(() => ({}))).detail || "No se pudo importar", true);
+    avisar(await motivoDelFallo(res, "No se pudo importar"), true);
     return;
   }
   const d = await res.json();

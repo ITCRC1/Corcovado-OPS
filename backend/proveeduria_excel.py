@@ -231,6 +231,12 @@ def leer(ruta):
 
 # Lo que puede decir cada encabezado. En minúsculas y sin acentos, y basta con que lo
 # CONTENGA: la hoja de un conteo dice «CODIGO», «Código del producto» o «cod.».
+# Las pestañas de datos de la hoja de proveeduría NO son conteos, aunque dos de ellas lo
+# parezcan: tienen columna de código y columna de cantidad. Se nombran aquí para saltarlas
+# cuando vengan sueltas dentro de otro archivo.
+_NO_SON_CONTEO = {HOJA_PRODUCTOS, HOJA_PROVEEDORES, HOJA_CUENTAS, HOJA_HISTORIAL,
+                  "Orden de compra"}
+
 _ENCABEZADOS = {
     "codigo": ("codigo", "cod.", "cod ", "sku"),
     "cantidad": ("contado", "conteo", "cantidad", "fisico", "físico", "existencia",
@@ -254,8 +260,14 @@ def _sin_acentos(texto):
     return t
 
 
-def _buscar_encabezados(fila):
-    """{campo: índice} de la fila que parece el encabezado, o {} si no lo parece."""
+def _buscar_encabezados(fila, sin_codigo=False):
+    """{campo: índice} de la fila que parece el encabezado, o {} si no lo parece.
+
+    Con `sin_codigo` se acepta la fila a la que le falta el título de la columna de
+    código, siempre que se reconozcan la cantidad y dos columnas más: eso ya no es una
+    fila cualquiera, es un encabezado al que le falta un título. Quien llama pone
+    entonces el código en la primera columna, igual que hace `leer` con los niveles.
+    """
     hallado = {}
     for i, celda in enumerate(fila):
         texto = _sin_acentos(celda)
@@ -267,6 +279,8 @@ def _buscar_encabezados(fila):
             if any(_sin_acentos(s) in texto for s in señales):
                 hallado[campo] = i
                 break
+    if sin_codigo:
+        return hallado if "cantidad" in hallado and len(hallado) >= 3 else {}
     # Sin código y cantidad no es un encabezado de conteo, es una fila cualquiera.
     return hallado if "codigo" in hallado and "cantidad" in hallado else {}
 
@@ -283,21 +297,62 @@ def leer_conteo(ruta):
     """
     from openpyxl import load_workbook
     wb = load_workbook(ruta, data_only=True, read_only=True)
+
+    # EL ARCHIVO EQUIVOCADO SE DICE ENSEGUIDA Y NO SE LEE. Los dos botones están uno al
+    # lado del otro, los dos piden un .xlsx, y subir aquí la hoja de proveeduría entera es
+    # la equivocación fácil. Leída como conteo no da error: «HISTORIAL GENERAL» tiene una
+    # columna «Código» y otra «Cantidad», así que encaja — y son 11.506 filas de
+    # movimientos que entrarían como existencias contadas. Aplicar eso deja todas las
+    # bodegas del lodge en cualquier cosa, y la forma de enterarse sería ir a buscar un
+    # producto y no encontrarlo.
+    if {HOJA_PRODUCTOS, HOJA_HISTORIAL} <= set(wb.sheetnames):
+        wb.close()
+        raise ValueError(
+            "Esto es la hoja de proveeduría completa, no un conteo físico. Para cargarla "
+            "usá el botón «Importar la hoja»; aquí va solo el archivo con lo que se "
+            "contó en bodega.")
+
     lineas, rechazos, hojas = [], [], []
     try:
         for ws in wb.worksheets:
-            cols, encabezado_en = {}, None
+            if ws.title in _NO_SON_CONTEO:
+                hojas.append({"hoja": ws.title, "lineas": 0, "columnas": {},
+                              "motivo": "es una pestaña de la hoja de proveeduría, no un "
+                                        "conteo: no se leyó"})
+                continue
+            cols, encabezado_en, sin_titulo = {}, None, False
             filas = list(_celdas(ws))
             for n, fila in filas[:15]:          # el encabezado no está más abajo
                 cols = _buscar_encabezados(fila)
                 if cols:
                     encabezado_en = n
                     break
+            # EL ENCABEZADO AL QUE LE FALTA EL TÍTULO DEL CÓDIGO. En la hoja del lodge,
+            # encima de los códigos de INV_STAFF_COMEDOR dice «f», y en INV_BAR «50000 -
+            # Cost of Sale - F&B». El archivo de conteo que alguien saca de ahí hereda el
+            # título roto, y la pestaña entera se perdía: 0 líneas leídas, sin una palabra
+            # de por qué, y la pantalla lo contaba como que todo coincidía.
             if not cols:
-                hojas.append({"hoja": ws.title, "lineas": 0,
+                for n, fila in filas[:15]:
+                    otras = _buscar_encabezados(fila, sin_codigo=True)
+                    if otras:
+                        cols = dict(otras, codigo=0)
+                        encabezado_en, sin_titulo = n, True
+                        break
+            if not cols:
+                hojas.append({"hoja": ws.title, "lineas": 0, "columnas": {},
                               "motivo": "no se encontró una columna de código y otra de "
                                         "cantidad contada"})
                 continue
+
+            # CON QUÉ COLUMNAS SE LEYÓ, para que se pueda mirar antes de aplicar. Es lo
+            # único que distingue un conteo bien leído de uno que agarró la columna de al
+            # lado, y las dos cosas se ven igual en la lista de diferencias.
+            fila_enc = next(f for n, f in filas if n == encabezado_en)
+            columnas = {campo: (str(_col(fila_enc, i) or "").strip() or f"columna {i + 1}")
+                        for campo, i in cols.items()}
+            if sin_titulo:
+                columnas["codigo"] = "primera columna (no tenía título)"
             # LA BODEGA DEL NOMBRE DE LA PESTAÑA: «INV_BAR» y «Bar» son la misma bodega,
             # así que se le quita el prefijo y se compara en mayúsculas.
             de_la_hoja = pv.normalizar_texto(ws.title).upper()
@@ -347,7 +402,10 @@ def leer_conteo(ruta):
                     fila_leida[campo] = str(valor).strip()
                 lineas.append(fila_leida)
                 cuantas += 1
-            hojas.append({"hoja": ws.title, "lineas": cuantas, "motivo": ""})
+            hojas.append({"hoja": ws.title, "lineas": cuantas, "columnas": columnas,
+                          "motivo": "" if cuantas else
+                                    "se encontraron las columnas pero ninguna fila "
+                                    "traía código y cantidad"})
     finally:
         wb.close()
     return {"lineas": lineas, "rechazos": rechazos, "hojas": hojas}
@@ -455,8 +513,28 @@ def cargar(conn, datos, usuario=None):
     # se llevaría por delante el producto que alguien dio de alta, dejando sus movimientos
     # colgados de un código sin ficha.
     cur.execute("DELETE FROM pv_producto WHERE origen = ?", (pv.ORIGEN_HOJA,))
-    cur.execute("DELETE FROM pv_cuenta")
-    cur.execute("DELETE FROM pv_proveedor WHERE origen = ?", (pv.ORIGEN_HOJA,))
+
+    # Y TAMPOCO SE BORRA LO QUE ALGO DE LA APLICACIÓN ESTÉ USANDO, aunque sea de la hoja.
+    # Las claves foráneas están encendidas (PRAGMA foreign_keys = ON), así que borrar una
+    # cuenta a la que apunta una línea, o un proveedor del que cuelga una orden hecha
+    # aquí, no deja una fila huérfana: tumba la importación entera con «FOREIGN KEY
+    # constraint failed».
+    #
+    # PASÓ EN PRODUCCIÓN Y DE LA PEOR MANERA. El error se escapaba del endpoint, el
+    # servidor contestaba «Internal Server Error» en texto plano —que no es JSON—, y la
+    # pantalla se quedaba sin ningún motivo que enseñar: salía «No se pudo importar» a
+    # secas. Empezó el día que se hizo la primera orden de compra desde la aplicación con
+    # una cuenta contable puesta, y hasta entonces no había manera de que apareciera.
+    cur.execute("DELETE FROM pv_cuenta WHERE id NOT IN "
+                "(SELECT cuenta_id FROM pv_movimiento WHERE cuenta_id IS NOT NULL)")
+    cur.execute(
+        """DELETE FROM pv_proveedor
+            WHERE origen = ?
+              AND id NOT IN (SELECT proveedor_id FROM pv_producto
+                              WHERE proveedor_id IS NOT NULL)
+              AND id NOT IN (SELECT proveedor_id FROM pv_documento
+                              WHERE proveedor_id IS NOT NULL)""",
+        (pv.ORIGEN_HOJA,))
 
     # LO QUE SE QUEDÓ, para poder decirlo al final. Una fila de la hoja que no entra
     # porque aquí ya hay una editada a mano no es un error, pero callarlo sería dejar a
@@ -477,7 +555,22 @@ def cargar(conn, datos, usuario=None):
              p["nombre_contacto"], p["condicion"], p["dias_credito"],
              p["dias_pedido"], p["dias_entrega"], pv.ORIGEN_HOJA))
         if not cur.rowcount:
-            fichas_conservadas["proveedores"] += 1
+            # SALVO EL QUE SÍ ERA DE LA HOJA y no se pudo borrar arriba porque una orden
+            # hecha aquí cuelga de él. Ese no es la corrección de nadie: es el de la hoja
+            # de la importación anterior, y la hoja manda sobre lo suyo. Sin esto se
+            # quedaría congelado en los datos viejos y además se contaría como «ficha de
+            # la aplicación», que es decirle a quien importa que respetó una corrección
+            # que nunca existió.
+            cur.execute(
+                """UPDATE pv_proveedor SET tipo_compra = ?, contacto = ?, correo = ?,
+                       nombre_contacto = ?, condicion = ?, dias_credito = ?,
+                       dias_pedido = ?, dias_entrega = ?
+                    WHERE nombre = ? AND origen = ?""",
+                (p["tipo_compra"], p["contacto"], p["correo"], p["nombre_contacto"],
+                 p["condicion"], p["dias_credito"], p["dias_pedido"], p["dias_entrega"],
+                 p["nombre"], pv.ORIGEN_HOJA))
+            if not cur.rowcount:
+                fichas_conservadas["proveedores"] += 1
         fila = cur.execute("SELECT id FROM pv_proveedor WHERE nombre = ?",
                            (p["nombre"],)).fetchone()
         if fila:
@@ -513,9 +606,14 @@ def cargar(conn, datos, usuario=None):
     niveles_guardados = cur.execute("SELECT COUNT(*) FROM pv_nivel").fetchone()[0]
 
     for c in datos["cuentas"]:
+        # UPSERT Y NO «OR IGNORE»: la cuenta que no se pudo borrar arriba —porque una
+        # línea la está usando— tiene que quedar con lo que dice la hoja AHORA. Con OR
+        # IGNORE se quedaría con el nombre y el grupo de la importación anterior, y una
+        # cuenta contable con el nombre viejo es un asiento mal clasificado.
         cur.execute(
-            "INSERT OR IGNORE INTO pv_cuenta (codigo, grupo, nombre, detalle) "
-            "VALUES (?,?,?,?)",
+            """INSERT INTO pv_cuenta (codigo, grupo, nombre, detalle) VALUES (?,?,?,?)
+               ON CONFLICT(codigo) DO UPDATE SET grupo = excluded.grupo,
+                   nombre = excluded.nombre, detalle = excluded.detalle""",
             (c["codigo"], c["grupo"], c["nombre"], c["detalle"]))
 
     # Las líneas se agrupan por su documento: en la hoja el número de orden se repite en

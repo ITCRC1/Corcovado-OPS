@@ -2165,6 +2165,11 @@ async def proveeduria_leer_conteo(file: UploadFile = File(...),
         leido = pvx.leer_conteo(ruta)
         return {"status": "ok", **leido,
                 **pv.revisar_conteo(conn, leido["lineas"])}
+    except ValueError as e:
+        # El lector ya explicó qué pasa con este archivo —por ejemplo, que es la hoja de
+        # proveeduría entera y no un conteo—. Envolverlo en «¿Es el Excel del conteo?»
+        # sería contestar con una pregunta a alguien que ya tiene la respuesta delante.
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(
             status_code=400,
@@ -2232,6 +2237,18 @@ async def proveeduria_importar(file: UploadFile = File(...),
     conn = get_connection()
     try:
         cuenta = pvx.cargar(conn, datos, usuario=user.get("usuario"))
+    except Exception as e:
+        # GUARDAR TAMBIÉN PUEDE FALLAR, y tiene que decirlo. Sin este `except` el error se
+        # escapaba del endpoint y FastAPI contestaba «Internal Server Error» en TEXTO
+        # PLANO: la pantalla intenta leer la respuesta como JSON, no puede, y se queda sin
+        # ningún motivo que enseñar. Quien importaba veía «No se pudo importar» a secas y
+        # no había por dónde empezar a buscar. Así pasó con el choque de claves foráneas
+        # que arreglamos en `proveeduria_excel.cargar`.
+        conn.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail=f"La hoja se leyó bien, pero no se pudo guardar "
+                   f"({type(e).__name__}: {e}). No se cambió nada del inventario.")
     finally:
         conn.close()
     # Los rechazos se devuelven, no se cuentan y ya: una fila que se cae en silencio es
