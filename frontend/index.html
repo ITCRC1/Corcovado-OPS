@@ -8396,6 +8396,9 @@ function cfCambiar(campo, valor) {
   if (campo === "dept") { s.dept = valor; s.abiertas = []; }
   if (campo === "mes") { s.mes = Number(valor); }
   if (campo === "sub") { s.sub = valor; }
+  // Sin datos, el aviso de qué falta conectar se queda a la vista (antes se borraba
+  // al tocar una sub-pestaña y la pantalla quedaba en blanco).
+  if (!s.res) { loadControlesFin(); return; }
   cfCargarDepto();
 }
 
@@ -8530,11 +8533,14 @@ function cfSemanas(r, d) {
   const s = window._cf, sem = s.sem;
   if (!sem) return `<p class="subtitle">Cargando las semanas del Weekly Report…</p>`;
   const nd = (a, m) => new Date(a, m, 0).getDate();
-  // El ritmo recorta lo de las semanas que ya pasaron, la que corre y las de los próximos
-  // 14 días, cuando lo que está en libros ya es casi lo que va a ser. Más adelante
-  // todavía faltan reservas por entrar: queda el Budget, salvo que ya lo supere.
+  // EL RITMO SOLO SUBE EL PERMISO CUANDO LA OCUPACIÓN YA SE LOGRÓ: en una semana pasada.
+  // En la que corre y en las de los próximos 14 días puede BAJARLO (lo que está en
+  // libros ya es casi lo que va a ser), nunca subirlo: no se gasta por adelantado una
+  // ocupación que todavía no existe (lo pidió el lodge, 2026-12-11). Más adelante
+  // todavía faltan reservas por entrar: queda el Budget.
   const limite = new Date(); limite.setDate(limite.getDate() + 14);
-  const factorDe = w => (w.estado !== "futura" || new Date(w.desde + "T00:00:00") <= limite) ? w.factor : Math.max(1, w.factor);
+  const factorDe = w => w.estado === "pasada" ? w.factor
+    : (w.estado === "en_curso" || new Date(w.desde + "T00:00:00") <= limite) ? Math.min(1, w.factor) : 1;
   const semanal = w => {
     let bud = 0, perm = 0;
     const f = factorDe(w);
@@ -8589,7 +8595,7 @@ function cfSemanas(r, d) {
           <td style="${CF_TDL}">${consejo(w)}</td></tr>`;
       }).join("")}
     </table></div>
-    <p class="subtitle" style="margin-top:8px;">Ritmo = noches en libros ÷ noches del Budget de la semana (las semanas del Weekly Report). «Puede gastar» aplica el ritmo a la parte variable de cada cuenta en las semanas pasadas, la que corre y las de los próximos 14 días; más adelante todavía faltan reservas por entrar, así que un ritmo bajo ahí es una alerta para mirar el pace y queda el Budget. La planilla sigue el plan de FTE.</p>`;
+    <p class="subtitle" style="margin-top:8px;">Ritmo = noches en libros ÷ noches del Budget de la semana (las semanas del Weekly Report). «Puede gastar» aplica el ritmo a la parte variable de cada cuenta. Más que el Budget solo en una semana que ya pasó y se llenó más. En la que corre y en las de los próximos 14 días el ritmo puede bajarlo, nunca subirlo. Más adelante queda el Budget: un ritmo bajo ahí es una alerta para mirar el pace. La planilla sigue el plan de FTE.</p>`;
 }
 
 // ─────────── OPEX Checkbook ───────────
@@ -8746,7 +8752,7 @@ async function cfGuardarCosto(fecha) {
 function cfOcupacion(r) {
   const o = r.ocupacion, reales = r.meses_reales || [];
   const n = v => v == null ? "–" : Math.round(v).toLocaleString("en-US");
-  return `<p class="subtitle">Lo que cada departamento puede gastar en sus cuentas variables se ajusta con el factor: noches de referencia ÷ noches del Budget. La referencia es la real si el mes ya tiene Pre-Cierre; en un mes futuro, lo que está en libros solo si ya supera al Budget (a un mes de distancia todavía faltan reservas por entrar). Para decidir semana a semana, mirá «Semanas (pace)».</p>
+  return `<p class="subtitle">Solo un mes con Pre-Cierre ajusta lo que se puede gastar: factor = noches reales ÷ noches del Budget, para arriba o para abajo. Un mes que todavía no pasó queda en el Budget, ni más ni menos: no se gasta por adelantado una ocupación que no se logró. Para decidir semana a semana con el pace, mirá «Semanas (pace)».</p>
     <div style="overflow-x:auto;"><table style="${CF_TABLA}">
       <tr><th style="${CF_THL}">Habitaciones</th>${CF_MESES.map(m => `<th style="${CF_TH}">${m}</th>`).join("")}</tr>
       ${[["Noches del Budget", o.presupuesto], ["Noches reales", o.real], ["En libros (OTB)", o.en_libros], ["Proyección (pacing)", o.proyeccion]].map(([t, xs]) =>
