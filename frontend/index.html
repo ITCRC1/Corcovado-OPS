@@ -8645,7 +8645,6 @@ function cfHeadcount(d) {
   const ex = d.exceso_sdg && d.exceso_sdg[mes < 12 ? mes : 11];
   // Los gerentes ven solo el puesto (el servidor ya les quita los nombres); quien administra, también el nombre.
   const conNombres = d.ver_nombres !== false;
-  const span = conNombres ? 3 : 2;
   let h = "";
   if (d.sdg_conectado) {
     h += `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
@@ -8668,13 +8667,28 @@ function cfHeadcount(d) {
       <div class="stat" style="${cfTono("ok")}"><p class="stat-label">Entran o suben jornada en ${CF_MESES_L[mes]} (${sig.entran.length})</p>
         ${sig.entran.length ? `<ul style="margin:4px 0 0;padding-left:18px;">${sig.entran.map(p => `<li>${escaparHTML(p.puesto)}${cfPersona(p)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}</ul>` : "<p>Nadie.</p>"}</div></div>`;
   }
+  // Agrupado por sub-departamento (owner, 2026-12-11: «esto por departamento, bien
+  // organizado»): un título por sub-depto, sus puestos debajo y su total de FTE.
+  const nombreSub = Object.fromEntries((d.headcount_por_subdepto || []).map(hs => [hs.subdepto, hs.nombre]));
+  const grupos = {};
+  for (const p of d.posiciones) (grupos[p.subdepto] = grupos[p.subdepto] || []).push(p);
+  const subs = Object.keys(grupos).sort();
+  const cols = (conNombres ? 2 : 1);
+  const celdaMes = (v, ant, j) => `<td style="${CF_TD}${j === mes - 1 ? "background:var(--warn-bg);" : ""}${j > 0 && v < ant ? cfTono("rojo") : j > 0 && v > ant ? cfTono("ok") : ""}">${v ? cfFte(v) : "·"}</td>`;
+  const sumaMeses = ps => Array.from({ length: 12 }, (_, k) => ps.reduce((a, p) => a + (p.fte[k] || 0), 0));
   h += `<div style="overflow-x:auto;"><table style="${CF_TABLA}">
-    <tr><th style="${CF_THL}">Puesto</th>${conNombres ? `<th style="${CF_THL}">Persona</th>` : ""}<th style="${CF_THL}">Sub-depto</th>${CF_MESES.map((m, k) => `<th style="${CF_TH}${k === mes - 1 ? "background:var(--warn-bg);" : ""}">${m}</th>`).join("")}</tr>
-    ${d.posiciones.map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(p.puesto)}${p.contrato ? ' <span style="color:var(--muted);">(contrato)</span>' : ""}</td>${conNombres ? `<td style="${CF_TDL}">${escaparHTML(p.nombre)}</td>` : ""}<td style="${CF_TDL}">${escaparHTML(p.subdepto)}</td>
-      ${p.fte.map((v, j) => `<td style="${CF_TD}${j > 0 && v < p.fte[j - 1] ? cfTono("rojo") : j > 0 && v > p.fte[j - 1] ? cfTono("ok") : ""}">${v ? cfFte(v) : "·"}</td>`).join("")}</tr>`).join("")}
-    ${(d.headcount_por_subdepto || []).length > 1 ? d.headcount_por_subdepto.map(hs => `<tr style="border-top:1px solid var(--border);color:var(--muted);"><td style="${CF_TDL}" colspan="${span}">FTE ${escaparHTML(hs.nombre)} (${escaparHTML(hs.subdepto)})</td>${hs.fte.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>`).join("") : ""}
-    <tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}" colspan="${span}">Total FTE del Budget</td>${d.headcount_presupuesto.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>
-    <tr style="color:var(--muted);"><td style="${CF_TDL}" colspan="${span}">FTE real</td>${d.headcount_real.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>
+    <tr><th style="${CF_THL}">Puesto</th>${conNombres ? `<th style="${CF_THL}">Persona</th>` : ""}${CF_MESES.map((m, k) => `<th style="${CF_TH}${k === mes - 1 ? "background:var(--warn-bg);" : ""}">${m}</th>`).join("")}</tr>
+    ${subs.map(sd => {
+      const ps = grupos[sd].slice().sort((a, b) => (a.puesto || "").localeCompare(b.puesto || ""));
+      const tot = sumaMeses(ps);
+      return `<tr style="border-top:2px solid var(--border);background:var(--surface-2, rgba(0,0,0,0.035));">
+          <td style="${CF_TDL}font-weight:700;padding-top:10px;" colspan="${cols + 12}">${escaparHTML(sd)} · ${escaparHTML(nombreSub[sd] || "")} <span style="font-weight:400;color:var(--muted);">— ${ps.length} ${ps.length === 1 ? "posición" : "posiciones"}</span></td></tr>
+        ${ps.map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}padding-left:22px;">${escaparHTML(p.puesto)}${p.contrato ? ' <span style="color:var(--muted);">(contrato)</span>' : ""}</td>${conNombres ? `<td style="${CF_TDL}">${escaparHTML(p.nombre)}</td>` : ""}
+          ${p.fte.map((v, j) => celdaMes(v, p.fte[j - 1], j)).join("")}</tr>`).join("")}
+        <tr style="border-top:1px solid var(--border);font-weight:600;"><td style="${CF_TDL}padding-left:22px;" colspan="${cols}">Total ${escaparHTML(nombreSub[sd] || sd)}</td>${tot.map((v, k) => `<td style="${CF_TD}${k === mes - 1 ? "background:var(--warn-bg);" : ""}">${cfFte(v)}</td>`).join("")}</tr>`;
+    }).join("")}
+    <tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}" colspan="${cols}">Total FTE del Budget${subs.length > 1 ? " (todo el departamento)" : ""}</td>${d.headcount_presupuesto.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>
+    <tr style="color:var(--muted);"><td style="${CF_TDL}" colspan="${cols}">FTE real</td>${d.headcount_real.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>
   </table></div>
   <p class="subtitle" style="margin-top:8px;">Rojo: baja el FTE ese mes (sale o baja jornada). Verde: sube. Sin salarios.</p>`;
   return h;
