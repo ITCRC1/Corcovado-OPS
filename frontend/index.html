@@ -8297,10 +8297,9 @@ window._mtFechas = { modo: "todas", fecha: "", desde: "", hasta: "" };
 const CF_MESES = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Set","Oct","Nov","Dic"];
 const CF_MESES_L = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","setiembre","octubre","noviembre","diciembre"];
 const CF_FUENTE = { real: "real", proyeccion: "proyección", en_libros: "en libros", budget: "sin dato (Budget)" };
-const CF_CLASES = { "5": "Costo de ventas", "6": "Planilla", "7": "OPEX" };
 window._cf = window._cf || {
   anio: new Date().getMonth() === 11 ? new Date().getFullYear() + 1 : new Date().getFullYear(),
-  mes: new Date().getMonth() + 1, dept: "", sub: "resumen", clases: ["7", "5"], abiertas: [],
+  mes: new Date().getMonth() + 1, dept: "", sub: "resumen", abiertas: [],
   res: null, det: null, sem: null, ayb: null, areas: null, error: "", cargando: false,
 };
 
@@ -8334,6 +8333,11 @@ function cfCaja(tono, html) {
   const bg = { rojo: "var(--danger-bg)", amarillo: "var(--warn-bg)", ok: "var(--ok-bg)", info: "var(--sand)" }[tono] || "var(--card)";
   const tx = { rojo: "var(--danger-text)", amarillo: "var(--warn-text)", ok: "var(--ok-text)" }[tono] || "var(--text)";
   return `<div style="background:${bg};color:${tx};border-radius:8px;padding:12px 14px;margin:0 0 14px;font-size:calc(var(--t-sm) * var(--escala));">${html}</div>`;
+}
+// « — Nombre» solo si el servidor lo mandó (a los gerentes no se lo manda).
+function cfPersona(p) {
+  const n = [p.apellidos, p.nombre].filter(Boolean).join(" ");
+  return n ? ` — ${escaparHTML(n)}` : "";
 }
 function cfTarjeta(titulo, valor, sub, tono) {
   return `<div class="stat" style="${cfTono(tono)}"><p class="stat-label">${titulo}</p>
@@ -8440,7 +8444,7 @@ function pintarControlesFin() {
       <div class="panel-head">
         <div>
           <p class="title">Controles diarios financieros</p>
-          <p class="subtitle">${r && r.presupuesto ? `Contra el Budget ${r.presupuesto.anio} · ${escaparHTML(r.presupuesto.version || "")}. ` : ""}Lo que puede gastar = la parte fija del Budget + la parte variable ajustada por la ocupación. La planilla sigue el plan de FTE.</p>
+          <p class="subtitle">${r && r.presupuesto ? `Contra el Budget ${r.presupuesto.anio} · ${escaparHTML(r.presupuesto.version || "")}. ` : ""}La plata que se controla acá es OPEX (7xxx): lo que puede gastar = la parte fija del Budget + la parte variable ajustada por la ocupación. La planilla se controla por headcount y el costo de ventas por su food/beverage cost.</p>
           ${up ? `<p class="subtitle" style="font-weight:600;">Gasto real al Pre-Cierre de ${CF_MESES_L[up.mes - 1]}${up.subido ? ` subido el ${new Date(up.subido).toLocaleDateString("es-CR", { weekday: "long", day: "numeric", month: "long" })}` : ""}${up.estado !== "pasado_a_final" ? " · el mes está a medias hasta el cierre" : ""}.</p>` : ""}
         </div>
       </div>
@@ -8468,29 +8472,29 @@ function cfResumen(r, d, ytd) {
   const sig = s.mes < 12 ? d.cambios[s.mes] : null;
   const umbral = r.umbral;
   let h = `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">
-    ${cfTarjeta(`Budget ${CF_MESES_L[i]}`, cfUsd(x.presupuesto[i]))}
-    ${cfTarjeta("Puede gastar", cfUsd(x.permitido[i]), `ocupación ${CF_FUENTE[r.ocupacion.fuente[i]] || ""} · factor ${r.ocupacion.factor[i].toFixed(2)}`)}
-    ${cfTarjeta("Gastado", real ? cfUsd(x.gastado[i]) : "–", real ? `${cfPct(x.gastado[i], x.permitido[i])} de lo permitido` : "sin Pre-Cierre del mes", real ? cfNivel(x.gastado[i], x.permitido[i], umbral) : "")}
-    ${cfTarjeta("Acumulado del año", cfUsd(cfSuma(x.gastado, ytd)), `permitido ${cfUsd(cfSuma(x.permitido, ytd))} · ${cfPct(cfSuma(x.gastado, ytd), cfSuma(x.permitido, ytd))}`, ytd.length ? cfNivel(cfSuma(x.gastado, ytd), cfSuma(x.permitido, ytd), umbral) : "")}
+    ${cfTarjeta(`Budget OPEX ${CF_MESES_L[i]}`, cfUsd(x.presupuesto[i]))}
+    ${cfTarjeta("OPEX que puede gastar", cfUsd(x.permitido[i]), `ocupación ${CF_FUENTE[r.ocupacion.fuente[i]] || ""} · factor ${r.ocupacion.factor[i].toFixed(2)}`)}
+    ${cfTarjeta("OPEX gastado", real ? cfUsd(x.gastado[i]) : "–", real ? `${cfPct(x.gastado[i], x.permitido[i])} de lo permitido` : "sin Pre-Cierre del mes", real ? cfNivel(x.gastado[i], x.permitido[i], umbral) : "")}
+    ${cfTarjeta("OPEX acumulado del año", cfUsd(cfSuma(x.gastado, ytd)), `permitido ${cfUsd(cfSuma(x.permitido, ytd))} · ${cfPct(cfSuma(x.gastado, ytd), cfSuma(x.permitido, ytd))}`, ytd.length ? cfNivel(cfSuma(x.gastado, ytd), cfSuma(x.permitido, ytd), umbral) : "")}
     ${cfTarjeta(`Headcount ${CF_MESES_L[i]}`, `${cfFte(x.headcount_presupuesto[i])} FTE`, x.personas_sdg != null ? `${x.personas_sdg} personas hoy en SDG` : "según el Budget")}
   </div>`;
   if (sig && (sig.salen.length || sig.entran.length)) {
     h += cfCaja("amarillo", `<strong>Para ${CF_MESES_L[s.mes]}: ${sig.salen.length} deben salir o bajar jornada, ${sig.entran.length} entran o suben.</strong>
-      <ul style="margin:6px 0 0;padding-left:18px;">${sig.salen.map(p => `<li>Sale: ${escaparHTML(p.puesto)} — ${escaparHTML(p.nombre)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}
-      ${sig.entran.map(p => `<li>Entra: ${escaparHTML(p.puesto)} — ${escaparHTML(p.nombre)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}</ul>`);
+      <ul style="margin:6px 0 0;padding-left:18px;">${sig.salen.map(p => `<li>Sale: ${escaparHTML(p.puesto)}${cfPersona(p)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}
+      ${sig.entran.map(p => `<li>Entra: ${escaparHTML(p.puesto)}${cfPersona(p)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}</ul>`);
   }
   if (d.metricas && d.metricas.length) h += cfMetricas(d, ytd);
   h += `<div style="overflow-x:auto;margin-bottom:14px;"><table style="${CF_TABLA}">
-    <tr><th style="${CF_THL}">${escaparHTML(x.nombre)}</th>${CF_MESES.map(m => `<th style="${CF_TH}">${m}</th>`).join("")}<th style="${CF_TH}">Año</th></tr>
+    <tr><th style="${CF_THL}">${escaparHTML(x.nombre)} · OPEX</th>${CF_MESES.map(m => `<th style="${CF_TH}">${m}</th>`).join("")}<th style="${CF_TH}">Año</th></tr>
     ${[["Budget", x.presupuesto], ["Puede gastar", x.permitido], ["Gastado", x.gastado]].map(([t, xs]) => `<tr style="border-top:1px solid var(--border);">
       <td style="${CF_TDL}">${t}</td>${xs.map((v, k) => `<td style="${CF_TD}${t === "Gastado" && r.meses_reales.includes(k + 1) ? cfTono(x.nivel[k]) : ""}">${t === "Gastado" && !r.meses_reales.includes(k + 1) ? "–" : cfUsd(v)}</td>`).join("")}
       <td style="${CF_TD}font-weight:600;">${cfUsd(xs.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
     <tr style="border-top:1px solid var(--border);color:var(--muted);"><td style="${CF_TDL}">Headcount (FTE Budget)</td>${x.headcount_presupuesto.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}<td></td></tr>
   </table></div>`;
   if (r.departamentos.length > 1) {
-    h += `<p style="font-weight:600;margin:6px 0;">Todos mis departamentos · ${CF_MESES_L[i]} y acumulado</p>
+    h += `<p style="font-weight:600;margin:6px 0;">Todos mis departamentos · OPEX de ${CF_MESES_L[i]} y acumulado · headcount</p>
     <div style="overflow-x:auto;"><table style="${CF_TABLA}">
-      <tr><th style="${CF_THL}">Departamento</th><th style="${CF_TH}">Budget mes</th><th style="${CF_TH}">Puede gastar</th><th style="${CF_TH}">Gastado</th><th style="${CF_TH}">%</th>
+      <tr><th style="${CF_THL}">Departamento</th><th style="${CF_TH}">Budget OPEX</th><th style="${CF_TH}">Puede gastar</th><th style="${CF_TH}">Gastado</th><th style="${CF_TH}">%</th>
         <th style="${CF_TH}">Acum. permitido</th><th style="${CF_TH}">Acum. gastado</th><th style="${CF_TH}">%</th><th style="${CF_TH}">FTE Budget</th><th style="${CF_TH}">Gente (SDG)</th></tr>
       ${r.departamentos.map(z => {
         const ap = cfSuma(z.permitido, ytd), ag = cfSuma(z.gastado, ytd);
@@ -8545,7 +8549,7 @@ function cfSemanas(r, d) {
     let bud = 0, perm = 0;
     const f = factorDe(w);
     for (const c of d.cuentas) {
-      const pv = c.clase === "6" ? 0 : c.pct_variable;
+      const pv = c.pct_variable;
       for (const [m, n] of Object.entries(w.dias_por_mes)) {
         const b = (c.presupuesto[Number(m) - 1] || 0) * n / nd(s.anio, Number(m));
         bud += b; perm += b * (1 - pv) + b * pv * f;
@@ -8599,15 +8603,14 @@ function cfSemanas(r, d) {
 }
 
 // ─────────── OPEX Checkbook ───────────
-function cfToggleClase(k, on) { const s = window._cf; s.clases = on ? [...s.clases, k] : s.clases.filter(x => x !== k); pintarControlesFin(); }
 function cfToggleCuenta(c) { const s = window._cf; s.abiertas = s.abiertas.includes(c) ? s.abiertas.filter(x => x !== c) : [...s.abiertas, c]; pintarControlesFin(); }
 function cfOpex(d, ytd) {
   const s = window._cf, i = s.mes - 1;
   const real = d.meses_reales.includes(s.mes);
-  const cuentas = d.cuentas.filter(c => s.clases.includes(c.clase));
+  const cuentas = d.cuentas;   // solo OPEX: el servidor no manda planilla ni costo de ventas
   const tot = f => cuentas.reduce((a, c) => a + f(c), 0);
-  return `<div class="filterbar" style="margin:0 0 8px;">${Object.entries(CF_CLASES).map(([k, v]) => `<label style="display:flex;gap:4px;align-items:center;"><input type="checkbox" ${s.clases.includes(k) ? "checked" : ""} onchange="cfToggleClase('${k}', this.checked)"> ${v} (${k}xxx)</label>`).join("")}
-      <span class="subtitle">Tocá una cuenta para ver las líneas del checkbook del Budget. El gasto real llega por cuenta.</span></div>
+  return `<div class="filterbar" style="margin:0 0 8px;">
+      <span class="subtitle">Cuentas OPEX (7xxx) del departamento. Tocá una cuenta para ver las líneas del checkbook del Budget. El gasto real llega por cuenta.</span></div>
     <div style="overflow-x:auto;"><table style="${CF_TABLA}">
       <tr><th style="${CF_THL}">Cuenta</th><th style="${CF_TH}">% var.</th><th style="${CF_TH}">Budget ${CF_MESES[i]}</th><th style="${CF_TH}">Puede gastar</th><th style="${CF_TH}">Gastado</th><th style="${CF_TH}">%</th>
         <th style="${CF_TH}">Acum. permitido</th><th style="${CF_TH}">Acum. gastado</th><th style="${CF_TH}">%</th><th style="${CF_TH}">Budget año</th></tr>
@@ -8616,7 +8619,7 @@ function cfOpex(d, ytd) {
         const ab = s.abiertas.includes(c.cuenta);
         return `<tr style="border-top:1px solid var(--border);cursor:pointer;" onclick="cfToggleCuenta('${escaparAtributo(c.cuenta)}')">
           <td style="${CF_TDL}">${c.lineas_checkbook.length ? (ab ? "▾ " : "▸ ") : ""}${escaparHTML(c.cuenta)} ${escaparHTML(c.nombre)}</td>
-          <td style="${CF_TD}">${c.clase === "6" ? "plan" : Math.round(c.pct_variable * 100) + "%"}</td>
+          <td style="${CF_TD}">${Math.round(c.pct_variable * 100) + "%"}</td>
           <td style="${CF_TD}">${cfUsd(c.presupuesto[i])}</td><td style="${CF_TD}">${cfUsd(c.permitido[i])}</td>
           <td style="${CF_TD}">${real ? cfUsd(c.gastado[i]) : "–"}</td>
           <td style="${CF_TD}${real ? cfTono(c.nivel[i]) : ""}">${real ? cfPct(c.gastado[i], c.permitido[i]) : "–"}</td>
@@ -8640,6 +8643,9 @@ function cfHeadcount(d) {
   const s = window._cf, mes = s.mes;
   const sig = mes < 12 ? d.cambios[mes] : null;
   const ex = d.exceso_sdg && d.exceso_sdg[mes < 12 ? mes : 11];
+  // Los gerentes ven solo el puesto (el servidor ya les quita los nombres); quien administra, también el nombre.
+  const conNombres = d.ver_nombres !== false;
+  const span = conNombres ? 3 : 2;
   let h = "";
   if (d.sdg_conectado) {
     h += `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
@@ -8647,10 +8653,10 @@ function cfHeadcount(d) {
       ${ex ? cfTarjeta(`Plazas del Budget en ${CF_MESES_L[ex.mes - 1]}`, ex.plazas_budget) : ""}
       ${ex ? cfTarjeta(`Sobran en ${CF_MESES_L[ex.mes - 1]}`, ex.sobran, "", ex.sobran ? "rojo" : "ok") : ""}</div>`;
     if (ex && ex.sobran > 0)
-      h += cfCaja("rojo", `<strong>Por fecha de ingreso, los más nuevos primero:</strong><ul style="margin:6px 0 0;padding-left:18px;">${ex.candidatos.map(c => `<li>${escaparHTML(c.apellidos)} ${escaparHTML(c.nombre)} — ${escaparHTML(c.puesto)} (ingresó ${escaparHTML(c.fecha_ingreso || "sin fecha")})</li>`).join("")}</ul>`);
+      h += cfCaja("rojo", `<strong>Por fecha de ingreso, los más nuevos primero:</strong><ul style="margin:6px 0 0;padding-left:18px;">${ex.candidatos.map(c => `<li>${escaparHTML(c.puesto)}${cfPersona(c)} (ingresó ${escaparHTML(c.fecha_ingreso || "sin fecha")})</li>`).join("")}</ul>`);
     h += `<details style="margin:0 0 14px;"><summary style="cursor:pointer;">Ver las ${d.personas_sdg.length} personas activas</summary>
-      <div style="overflow-x:auto;"><table style="${CF_TABLA}"><tr><th style="${CF_THL}">Persona</th><th style="${CF_THL}">Puesto (SDG)</th><th style="${CF_THL}">Ingreso</th><th style="${CF_THL}">En el Budget</th></tr>
-      ${d.personas_sdg.map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(p.apellidos)} ${escaparHTML(p.nombre)}</td><td style="${CF_TDL}">${escaparHTML(p.puesto)}</td><td style="${CF_TDL}">${escaparHTML(p.fecha_ingreso || "–")}</td><td style="${CF_TDL}">${p.en_budget ? "sí, por nombre" : `<span style="color:var(--warn-text);">no aparece por nombre</span>`}</td></tr>`).join("")}
+      <div style="overflow-x:auto;"><table style="${CF_TABLA}"><tr>${conNombres ? `<th style="${CF_THL}">Persona</th>` : ""}<th style="${CF_THL}">Puesto (SDG)</th><th style="${CF_THL}">Ingreso</th><th style="${CF_THL}">En el Budget</th></tr>
+      ${d.personas_sdg.map(p => `<tr style="border-top:1px solid var(--border);">${conNombres ? `<td style="${CF_TDL}">${escaparHTML(p.apellidos)} ${escaparHTML(p.nombre)}</td>` : ""}<td style="${CF_TDL}">${escaparHTML(p.puesto)}</td><td style="${CF_TDL}">${escaparHTML(p.fecha_ingreso || "–")}</td><td style="${CF_TDL}">${p.en_budget ? "sí" : `<span style="color:var(--warn-text);">no</span>`}</td></tr>`).join("")}
       </table></div></details>`;
   } else {
     h += cfCaja("amarillo", `Gente real: ${escaparHTML(d.sdg_motivo || "SDG no conectado.")}`);
@@ -8658,17 +8664,17 @@ function cfHeadcount(d) {
   if (sig) {
     h += `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
       <div class="stat" style="${cfTono("rojo")}"><p class="stat-label">Deben salir o bajar jornada en ${CF_MESES_L[mes]} (${sig.salen.length})</p>
-        ${sig.salen.length ? `<ul style="margin:4px 0 0;padding-left:18px;">${sig.salen.map(p => `<li>${escaparHTML(p.puesto)} — ${escaparHTML(p.nombre)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}</ul>` : "<p>Nadie.</p>"}</div>
+        ${sig.salen.length ? `<ul style="margin:4px 0 0;padding-left:18px;">${sig.salen.map(p => `<li>${escaparHTML(p.puesto)}${cfPersona(p)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}</ul>` : "<p>Nadie.</p>"}</div>
       <div class="stat" style="${cfTono("ok")}"><p class="stat-label">Entran o suben jornada en ${CF_MESES_L[mes]} (${sig.entran.length})</p>
-        ${sig.entran.length ? `<ul style="margin:4px 0 0;padding-left:18px;">${sig.entran.map(p => `<li>${escaparHTML(p.puesto)} — ${escaparHTML(p.nombre)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}</ul>` : "<p>Nadie.</p>"}</div></div>`;
+        ${sig.entran.length ? `<ul style="margin:4px 0 0;padding-left:18px;">${sig.entran.map(p => `<li>${escaparHTML(p.puesto)}${cfPersona(p)} (${cfFte(p.fte_antes)} → ${cfFte(p.fte_ahora)})</li>`).join("")}</ul>` : "<p>Nadie.</p>"}</div></div>`;
   }
   h += `<div style="overflow-x:auto;"><table style="${CF_TABLA}">
-    <tr><th style="${CF_THL}">Puesto</th><th style="${CF_THL}">Persona</th><th style="${CF_THL}">Sub-depto</th>${CF_MESES.map((m, k) => `<th style="${CF_TH}${k === mes - 1 ? "background:var(--warn-bg);" : ""}">${m}</th>`).join("")}</tr>
-    ${d.posiciones.map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(p.puesto)}${p.contrato ? ' <span style="color:var(--muted);">(contrato)</span>' : ""}</td><td style="${CF_TDL}">${escaparHTML(p.nombre)}</td><td style="${CF_TDL}">${escaparHTML(p.subdepto)}</td>
+    <tr><th style="${CF_THL}">Puesto</th>${conNombres ? `<th style="${CF_THL}">Persona</th>` : ""}<th style="${CF_THL}">Sub-depto</th>${CF_MESES.map((m, k) => `<th style="${CF_TH}${k === mes - 1 ? "background:var(--warn-bg);" : ""}">${m}</th>`).join("")}</tr>
+    ${d.posiciones.map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(p.puesto)}${p.contrato ? ' <span style="color:var(--muted);">(contrato)</span>' : ""}</td>${conNombres ? `<td style="${CF_TDL}">${escaparHTML(p.nombre)}</td>` : ""}<td style="${CF_TDL}">${escaparHTML(p.subdepto)}</td>
       ${p.fte.map((v, j) => `<td style="${CF_TD}${j > 0 && v < p.fte[j - 1] ? cfTono("rojo") : j > 0 && v > p.fte[j - 1] ? cfTono("ok") : ""}">${v ? cfFte(v) : "·"}</td>`).join("")}</tr>`).join("")}
-    ${(d.headcount_por_subdepto || []).length > 1 ? d.headcount_por_subdepto.map(hs => `<tr style="border-top:1px solid var(--border);color:var(--muted);"><td style="${CF_TDL}" colspan="3">FTE ${escaparHTML(hs.nombre)} (${escaparHTML(hs.subdepto)})</td>${hs.fte.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>`).join("") : ""}
-    <tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}" colspan="3">Total FTE del Budget</td>${d.headcount_presupuesto.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>
-    <tr style="color:var(--muted);"><td style="${CF_TDL}" colspan="3">FTE real</td>${d.headcount_real.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>
+    ${(d.headcount_por_subdepto || []).length > 1 ? d.headcount_por_subdepto.map(hs => `<tr style="border-top:1px solid var(--border);color:var(--muted);"><td style="${CF_TDL}" colspan="${span}">FTE ${escaparHTML(hs.nombre)} (${escaparHTML(hs.subdepto)})</td>${hs.fte.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>`).join("") : ""}
+    <tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}" colspan="${span}">Total FTE del Budget</td>${d.headcount_presupuesto.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>
+    <tr style="color:var(--muted);"><td style="${CF_TDL}" colspan="${span}">FTE real</td>${d.headcount_real.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}</tr>
   </table></div>
   <p class="subtitle" style="margin-top:8px;">Rojo: baja el FTE ese mes (sale o baja jornada). Verde: sube. Sin salarios.</p>`;
   return h;

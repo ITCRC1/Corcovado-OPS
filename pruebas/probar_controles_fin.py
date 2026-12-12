@@ -157,6 +157,33 @@ def la_pantalla_no_lleva_salarios(c):
         c.cierto(palabra not in bloque.lower().replace("sin salarios", ""), f"la pantalla no muestra «{palabra}»")
 
 
+def un_gerente_no_recibe_nombres(c):
+    """Owner 2026-12-11: «para los gerentes, solo poner posición». El nombre no viaja al
+    navegador del gerente; quien administra sí lo ve."""
+    cf = _preparar()
+    original = cf.finplan
+    cf.finplan = lambda ruta: {
+        "posiciones": [{"nombre": "PEREZ JUAN", "puesto": "COCINERO", "fte": [1] * 12}],
+        "cambios": [{"salen": [{"nombre": "PEREZ JUAN", "puesto": "COCINERO", "fte_antes": 1, "fte_ahora": 0}],
+                     "entran": []}, None],
+        "personas_sdg": [{"nombre": "JUAN", "apellidos": "PEREZ", "puesto": "COCINERO", "fecha_ingreso": "2026-01-01"}],
+        "exceso_sdg": [{"mes": 1, "candidatos": [{"nombre": "JUAN", "apellidos": "PEREZ", "puesto": "COCINERO"}]}, None],
+        "cuentas": [{"cuenta": "5101"}, {"cuenta": "6000"}, {"cuenta": "7065"}]}
+    try:
+        gerente = repr(cf.detalle(2027, "0120", ver_nombres=False))
+        admin = repr(cf.detalle(2027, "0120", ver_nombres=True))
+    finally:
+        cf.finplan = original
+    c.cierto("PEREZ" not in gerente and "JUAN" not in gerente, "el gerente no recibe ningún nombre")
+    c.cierto("COCINERO" in gerente, "el gerente sí recibe el puesto")
+    c.cierto("PEREZ" in admin, "quien administra ve el nombre")
+    # Owner 2026-12-11: «ellos deben preocuparse solo por OPEX, y en la nómina solo
+    # deben ver el headcount». Ni la planilla en plata ni el costo de ventas viajan.
+    for quien, texto in (("gerente", gerente), ("administrador", admin)):
+        c.cierto("7065" in texto and "6000" not in texto and "5101" not in texto,
+                 f"al {quien} le llegan solo cuentas OPEX (7xxx)")
+
+
 PRUEBAS = [
     _cierra(cada_gerente_ve_solo_su_departamento),
     _cierra(el_resumen_se_filtra_por_departamento),
@@ -164,6 +191,7 @@ PRUEBAS = [
     _cierra(un_dia_viejo_no_se_vuelve_a_pedir),
     _cierra(un_costo_negativo_no_se_guarda),
     la_pantalla_no_lleva_salarios,
+    un_gerente_no_recibe_nombres,
 ]
 
 if __name__ == "__main__":

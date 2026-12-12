@@ -9856,7 +9856,7 @@ def controles_fin_depto(dept: str, anio: int, user: dict = Depends(exige("contro
     finally:
         conn.close()
     try:
-        return cf.detalle(anio, dept)
+        return cf.detalle(anio, dept, ver_nombres=cf.es_admin(user))
     except Exception as e:
         _cf_error(e)
 

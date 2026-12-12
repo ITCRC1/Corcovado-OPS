@@ -147,8 +147,42 @@ def resumen(conn, user: dict, anio: int) -> dict:
     return r
 
 
-def detalle(anio: int, dept: str) -> dict:
-    return finplan(f"/control-budget-servicio/{anio}/dept/{dept}/")
+def detalle(anio: int, dept: str, ver_nombres: bool = False) -> dict:
+    """Un departamento. Quien administra ve los nombres; un gerente, solo el puesto.
+
+    LO PIDIÓ EL OWNER (2026-12-11): «para los gerentes, solo poner posición». Los
+    nombres se quitan acá, en el servidor: si se escondieran en la pantalla, igual
+    viajarían al navegador del gerente.
+    """
+    d = dict(finplan(f"/control-budget-servicio/{anio}/dept/{dept}/"))
+    # La plata que el gerente controla es solo OPEX (7xxx). La planilla se mira por
+    # headcount y el costo de ventas por su indicador (food/beverage cost): esas
+    # cuentas no viajan a esta pantalla. Owner, 2026-12-11: «ellos deben preocuparse
+    # solo por OPEX, y en la nómina solo deben ver el headcount».
+    d["cuentas"] = [c for c in d.get("cuentas") or [] if str(c.get("cuenta", ""))[:1] == CLASE_OPEX]
+    return d if ver_nombres else sin_nombres(d)
+
+
+CLASE_OPEX = "7"
+
+
+_NOMBRES = ("nombre", "apellidos")
+
+
+def sin_nombres(d: dict) -> dict:
+    """El mismo detalle, sin el nombre de ninguna persona: queda el puesto."""
+    def limpio(p: dict) -> dict:
+        return {k: v for k, v in p.items() if k not in _NOMBRES}
+    r = dict(d)
+    r["posiciones"] = [limpio(p) for p in d.get("posiciones") or []]
+    r["cambios"] = [None if c is None else {**c, "salen": [limpio(p) for p in c.get("salen") or []],
+                                            "entran": [limpio(p) for p in c.get("entran") or []]}
+                    for c in d.get("cambios") or []]
+    r["personas_sdg"] = [limpio(p) for p in d.get("personas_sdg") or []]
+    r["exceso_sdg"] = [None if e is None else {**e, "candidatos": [limpio(p) for p in e.get("candidatos") or []]}
+                       for e in d.get("exceso_sdg") or []]
+    r["ver_nombres"] = False
+    return r
 
 
 # ───────────────────────────── por semana (Weekly Report) ─────────────────────────────
