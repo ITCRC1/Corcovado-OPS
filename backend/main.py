@@ -9819,6 +9819,125 @@ def index(accept_encoding: str = Header(None), if_none_match: str = Header(None)
 CACHE_ASSETS = "public, max-age=2592000"
 
 
+# ═════════════════════ CONTROLES DIARIOS FINANCIEROS ═════════════════════
+# El Budget por departamento (FinPlan), el ritmo semanal de la ocupación (Daily-Ops) y
+# la plantilla diaria de food cost y beverage cost. Ver controles_fin.py.
+#
+# Cada llamada a FinPlan o al Daily-Ops es de red: estas rutas son `def` (no async)
+# para que FastAPI las corra en su pool de hilos y no frenen al resto de la app.
+def _cf_error(e):
+    import controles_fin as cf
+    if isinstance(e, cf.FuenteError):
+        raise HTTPException(status_code=503, detail=str(e))
+    raise e
+
+
+@app.get("/api/controles-fin/resumen")
+def controles_fin_resumen(anio: int, user: dict = Depends(exige("controles_fin"))):
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        return cf.resumen(conn, user, anio)
+    except Exception as e:
+        _cf_error(e)
+    finally:
+        conn.close()
+
+
+@app.get("/api/controles-fin/depto/{dept}")
+def controles_fin_depto(dept: str, anio: int, user: dict = Depends(exige("controles_fin"))):
+    import controles_fin as cf
+    if not dept.isalnum():
+        raise HTTPException(status_code=422, detail="Departamento inválido.")
+    conn = get_connection()
+    try:
+        if not cf.puede_ver_depto(conn, user, dept):
+            raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
+    finally:
+        conn.close()
+    try:
+        return cf.detalle(anio, dept)
+    except Exception as e:
+        _cf_error(e)
+
+
+@app.get("/api/controles-fin/semanas")
+def controles_fin_semanas(anio: int, user: dict = Depends(exige("controles_fin"))):
+    import controles_fin as cf
+    try:
+        return cf.semanas(anio)
+    except Exception as e:
+        _cf_error(e)
+
+
+@app.get("/api/controles-fin/costo-ayb")
+def controles_fin_costo_ayb(anio: int, mes: int, user: dict = Depends(exige("controles_fin"))):
+    import controles_fin as cf
+    if not 1 <= mes <= 12:
+        raise HTTPException(status_code=422, detail="Mes inválido.")
+    conn = get_connection()
+    try:
+        if not cf.puede_ver_depto(conn, user, cf.DEPTO_AYB):
+            raise HTTPException(status_code=403, detail="Alimentos y Bebidas no está asignado a tu usuario.")
+        return cf.costos_ayb(conn, anio, mes)
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/costo-ayb/{fecha}")
+def controles_fin_costo_ayb_guardar(fecha: str, payload: dict,
+                                    user: dict = Depends(exige("controles_fin", escribir=True))):
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        if not cf.puede_ver_depto(conn, user, cf.DEPTO_AYB):
+            raise HTTPException(status_code=403, detail="Alimentos y Bebidas no está asignado a tu usuario.")
+        try:
+            cf.guardar_costo_ayb(conn, fecha, payload.get("costo_food"), payload.get("costo_bev"),
+                                 payload.get("nota") or "", user.get("username") or "")
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e) or "Valor inválido.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@app.get("/api/controles-fin/comps")
+def controles_fin_comps(user: dict = Depends(current_user)):
+    """Para el aviso de comps/in-house del Dashboard: lo ve cualquiera con sesión,
+    porque el aviso es para toda la operación. No lleva plata."""
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        return {"dias": cf.comps_recientes(conn)}
+    except Exception:
+        return {"dias": []}
+    finally:
+        conn.close()
+
+
+@app.get("/api/controles-fin/areas")
+def controles_fin_areas(user: dict = Depends(exige("usuarios", escribir=True))):
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        return {"usuarios": cf.listar_areas(conn)}
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/areas/{usuario_id}")
+def controles_fin_areas_guardar(usuario_id: int, payload: dict,
+                                user: dict = Depends(exige("usuarios", escribir=True))):
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        cf.guardar_areas(conn, usuario_id, list(payload.get("deptos") or []))
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 class _FrontendSinCache(StaticFiles):
     """Sirve el frontend pidiendo al navegador que revise si hay versión nueva.
 

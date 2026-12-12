@@ -1513,3 +1513,38 @@ CREATE TABLE IF NOT EXISTS pv_nivel (
 );
 
 CREATE INDEX IF NOT EXISTS idx_nota_hoja_fecha ON nota_hoja (fecha);
+
+-- CONTROLES DIARIOS FINANCIEROS (lo pidió el lodge, 2026-12-11). La plata viene de
+-- FinPlan y del Daily-Ops; acá se guarda solo lo que no existe en ningún otro lado.
+--
+-- El costo diario de alimentos y de bebidas, que anota cocina/restaurante. El ingreso
+-- del mismo día NO se guarda: se lee del Daily Report, que es la fuente. En céntimos de
+-- dólar, como el resto de la plata de la app.
+CREATE TABLE IF NOT EXISTS controles_fin_costo_ayb (
+    fecha TEXT PRIMARY KEY,
+    costo_food INTEGER,               -- céntimos USD; NULL = todavía no se anotó
+    costo_bev INTEGER,                -- céntimos USD
+    nota TEXT,
+    actualizado_por TEXT,
+    actualizado_en TEXT
+);
+
+-- Qué departamentos de FinPlan ve cada usuario en la pantalla. Quien administra
+-- usuarios los ve todos sin estar acá.
+CREATE TABLE IF NOT EXISTS controles_fin_area (
+    usuario_id INTEGER NOT NULL REFERENCES usuario(id) ON DELETE CASCADE,
+    dept TEXT NOT NULL,
+    PRIMARY KEY (usuario_id, dept)
+);
+
+-- Lo que el Daily Report dice de cada día (ingreso de alimentos y bebidas, habitaciones
+-- comp), guardado para no volver a pedirlo: el Daily-Ops arma el reporte entero por
+-- cada día que se le pide (~0,6 s cada uno) y en paralelo se traba. Un día ya cargado
+-- y con más de tres días de viejo no se vuelve a pedir. En céntimos USD.
+CREATE TABLE IF NOT EXISTS controles_fin_ingreso_dia (
+    fecha TEXT PRIMARY KEY,
+    ingreso_food INTEGER, ingreso_bev INTEGER, ingreso_misc INTEGER,
+    comps_hab REAL, comps_pax REAL,
+    cargado INTEGER NOT NULL DEFAULT 0,  -- el Daily Report de ese día ya estaba cargado
+    leido_en TEXT                        -- cuándo se le pidió al Daily-Ops (UTC)
+);

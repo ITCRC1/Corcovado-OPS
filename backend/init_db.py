@@ -580,6 +580,7 @@ def _migrar(conn):
     # Después de las pantallas nuevas: esta reparte UNA que aquella deja fuera a
     # propósito, y solo a quien administra. Ver la función.
     _sin_tumbar_el_arranque(conn, _proveeduria_para_quien_administra)
+    _sin_tumbar_el_arranque(conn, _controles_fin_para_quien_administra)
     # Y después de ésa: reparte los dos filtros de la compra externa a quien acaba de
     # quedarse con Proveeduría, para que el día del cambio nadie se quede sin poder
     # recibir. Ver la función.
@@ -1315,6 +1316,42 @@ def _pantallas_nuevas_a_las_rejillas(conn):
               f"{', '.join(nuevas)}")
     _meta(conn, "pantallas_conocidas", _json.dumps(actuales))
     return tocados
+
+
+def _controles_fin_para_quien_administra(conn):
+    """Enciende «Controles diarios financieros» a quien administra, una sola vez.
+
+    Lo mismo que Proveeduría (ver la función de abajo): la pantalla tiene números del
+    negocio y no puede salirle de golpe a todos, pero quien administra tiene que poder
+    abrirla para asignarle a cada gerente su departamento. Corre una vez, con su marca
+    en sistema_meta, para que quitársela a alguien no se deshaga en el siguiente arranque.
+    """
+    import json as _json
+    if not {r[1] for r in conn.execute("PRAGMA table_info(sistema_meta)")}:
+        return 0
+    if _meta(conn, "controles_fin_repartida"):
+        return 0
+    tocados = []
+    for u in conn.execute(
+            "SELECT id, username, permisos_json FROM usuario "
+            "WHERE permisos_json IS NOT NULL AND permisos_json != ''").fetchall():
+        try:
+            rejilla = _json.loads(dict(u)["permisos_json"])
+        except ValueError:
+            continue
+        if not isinstance(rejilla, dict):
+            continue
+        if rejilla.get("usuarios") != "escribir" or "controles_fin" in rejilla:
+            continue
+        rejilla["controles_fin"] = "escribir"
+        conn.execute("UPDATE usuario SET permisos_json = ? WHERE id = ?",
+                     (_json.dumps(rejilla, ensure_ascii=False), u["id"]))
+        tocados.append(dict(u)["username"])
+    _meta(conn, "controles_fin_repartida", "1")
+    if tocados:
+        conn.commit()
+        print("Controles diarios financieros encendidos para quien administra: " + ", ".join(tocados))
+    return len(tocados)
 
 
 def _proveeduria_para_quien_administra(conn):

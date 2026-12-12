@@ -422,7 +422,9 @@ def vive_en_transporte_sin_estorbar(c):
     with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()
     # VA DENTRO DE TRANSPORTE y no en el menu: no hay boton nuevo en la barra.
-    c.cierto("irAPantalla(17)" not in pantalla, "no agrega un boton al menu")
+    # (Antes se miraba que no existiera «irAPantalla(17)»; desde 2026-12 ese botón es el
+    # de Controles diarios financieros, así que se mira el nombre.)
+    c.cierto('<span class="largo">Combustible' not in pantalla, "no agrega un boton al menu")
     c.cierto('<div id="comb-panel">' in pantalla, "vive dentro de la pantalla de Transporte")
     # Y PLEGADA: el panel arranca vacio y el boton lo alterna.
     ver = pantalla[pantalla.find("async function verCombustible("):]

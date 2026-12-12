@@ -1,0 +1,170 @@
+"""Controles diarios financieros: el Budget por departamento y el food/beverage cost.
+
+POR QUE ESTA SUITE. La pantalla muestra plata del negocio y la trae de otros dos
+sistemas. Lo que tiene que quedar fijo:
+
+  · CADA GERENTE VE SU DEPARTAMENTO. El permiso abre el boton; el departamento lo decide
+    la asignacion. Si un gerente sin asignar ve el Budget de todos, la pantalla deja de
+    poder darse a nadie.
+  · EL % ACUMULADO SE DIVIDE SOLO POR LOS DIAS CON COSTO ANOTADO. Si se divide por el
+    ingreso del mes entero, tres dias sin anotar dan un food cost mas bajo del real, y
+    el numero que se mira para decidir miente a favor.
+  · EL INGRESO NO SE INVENTA: sale del Daily Report y se guarda en centimos. Un dia
+    viejo ya cargado no se vuelve a pedir (el Daily-Ops es lento por dia).
+
+Sin red: la llamada al Daily-Ops se reemplaza por una de mentira.
+"""
+import datetime
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import comun  # noqa: E402
+
+LLAMADAS = []
+
+
+def _daily_ops_de_mentira(url, headers=None, timeout=120):
+    LLAMADAS.append(url)
+    dia = int(url.rsplit("-", 1)[1])
+    return {"today_loaded": True,
+            "fb_detail": {"today": {"food": 1000.0 + dia, "beverage": 200.0, "misc": 0}},
+            "room_categories_comps": {"stay_rooms": 1 if dia == 2 else 0, "stay_persons": 2 if dia == 2 else 0}}
+
+
+def _preparar():
+    import controles_fin as cf
+    cf._pedir = _daily_ops_de_mentira
+    cf.DAILYOPS_URL = "http://daily-ops.prueba"
+    LLAMADAS.clear()
+    return cf
+
+
+def _cierra(prueba):
+    """Windows no deja borrar la base si quedo una conexion abierta: la siguiente prueba
+    falla por eso y no por lo que mide."""
+    def envuelta(c):
+        import init_db
+        abiertas = []
+        original = init_db.get_connection
+
+        def registra():
+            conn = original()
+            abiertas.append(conn)
+            return conn
+        init_db.get_connection = registra
+        try:
+            prueba(c)
+        finally:
+            init_db.get_connection = original
+            for conn in abiertas:
+                conn.close()
+    envuelta.__name__ = prueba.__name__
+    return envuelta
+
+
+def _usuario(conn, username, rejilla):
+    import json
+    conn.execute("INSERT INTO usuario (username, password_hash, salt, nombre_completo, rol, permisos_json) "
+                 "VALUES (?, 'x', 'x', ?, 'staff', ?)", (username, username, json.dumps(rejilla)))
+    conn.commit()
+    return dict(conn.execute("SELECT * FROM usuario WHERE username = ?", (username,)).fetchone())
+
+
+def cada_gerente_ve_solo_su_departamento(c):
+    conn = comun.base_limpia()
+    cf = _preparar()
+    admin = _usuario(conn, "jefa", {"usuarios": "escribir", "controles_fin": "escribir"})
+    cocina = _usuario(conn, "chef", {"controles_fin": "escribir"})
+    nadie = _usuario(conn, "nuevo", {"controles_fin": "ver"})
+    cf.guardar_areas(conn, cocina["id"], ["0120"])
+    c.igual(cf.areas_de(conn, admin), None, "quien administra ve todos")
+    c.igual(cf.areas_de(conn, cocina), ["0120"], "el chef ve A&B")
+    c.cierto(cf.puede_ver_depto(conn, cocina, "0120"), "el chef puede abrir A&B")
+    c.cierto(not cf.puede_ver_depto(conn, cocina, "0200"), "el chef NO puede abrir Mantenimiento")
+    c.igual(cf.areas_de(conn, nadie), [], "sin asignar no ve ninguno")
+    cf.guardar_areas(conn, cocina["id"], ["0120", "0120", "bad;drop", ""])
+    c.igual(cf.areas_de(conn, cocina), ["0120"], "la asignacion se limpia: sin repetidos ni basura")
+
+
+def el_resumen_se_filtra_por_departamento(c):
+    conn = comun.base_limpia()
+    cf = _preparar()
+    cocina = _usuario(conn, "chef", {"controles_fin": "ver"})
+    cf.guardar_areas(conn, cocina["id"], ["0120"])
+    cf.finplan = lambda ruta: {"anio": 2027, "departamentos": [{"dept": "0120"}, {"dept": "0200"}],
+                               "sdg": {"sin_departamento": [{"nombre": "X"}]}}
+    r = cf.resumen(conn, cocina, 2027)
+    c.igual([d["dept"] for d in r["departamentos"]], ["0120"], "el resumen trae solo su departamento")
+    c.igual(r["sdg"]["sin_departamento"], [], "la gente sin ubicar es asunto de quien administra")
+    c.igual(r["es_admin"], False, "y se sabe que no administra")
+
+
+def el_porcentaje_acumulado_usa_solo_los_dias_con_costo(c):
+    conn = comun.base_limpia()
+    cf = _preparar()
+    hoy = cf.reloj.hoy()
+    anio, mes = (hoy.year, hoy.month - 1) if hoy.month > 1 else (hoy.year - 1, 12)  # un mes ya pasado entero
+    d1, d2 = datetime.date(anio, mes, 1).isoformat(), datetime.date(anio, mes, 2).isoformat()
+    cf.guardar_costo_ayb(conn, d1, "301.50", "50", "", "chef")
+    r = cf.costos_ayb(conn, anio, mes)
+    dia1, ult = r["dias"][0], r["dias"][-1]
+    c.igual(dia1["ingreso_food"], 1001.0, "el ingreso del dia sale del Daily Report")
+    c.igual(dia1["costo_food"], 301.5, "el costo se guarda con centavos")
+    c.igual(dia1["pct_food"], round(301.5 / 1001, 4), "el % del dia")
+    c.igual(ult["acum_pct_food"], round(301.5 / 1001, 4),
+            "el % del mes divide solo por el ingreso de los dias con costo anotado")
+    c.cierto(ult["acum_ingreso_food"] > 1001.0, "el ingreso del mes si es el de todos los dias")
+    c.igual(ult["acum_pct_bev"], 0.25, "bebidas igual: 50 / 200")
+    c.igual(r["dias"][1]["comps_hab"], 1.0, "las habitaciones comp del dia llegan")
+    cf.guardar_costo_ayb(conn, d2, "", "", "nota", "chef")
+    r = cf.costos_ayb(conn, anio, mes)
+    c.igual(r["dias"][1]["costo_food"], None, "una casilla vacia es «sin anotar», no cero")
+
+
+def un_dia_viejo_no_se_vuelve_a_pedir(c):
+    conn = comun.base_limpia()
+    cf = _preparar()
+    hoy = cf.reloj.hoy()
+    anio, mes = (hoy.year, hoy.month - 1) if hoy.month > 1 else (hoy.year - 1, 12)
+    cf.costos_ayb(conn, anio, mes)
+    primeras = len(LLAMADAS)
+    cf.costos_ayb(conn, anio, mes)
+    c.cierto(primeras >= 28, "la primera vez se pide cada dia del mes")
+    c.igual(len(LLAMADAS), primeras, "la segunda vez no se pide ninguno: ya estaban guardados")
+
+
+def un_costo_negativo_no_se_guarda(c):
+    conn = comun.base_limpia()
+    cf = _preparar()
+    try:
+        cf.guardar_costo_ayb(conn, "2026-12-01", "-5", None, "", "chef")
+        c.cierto(False, "un costo negativo se rechaza")
+    except ValueError:
+        c.cierto(True, "un costo negativo se rechaza")
+
+
+def la_pantalla_no_lleva_salarios(c):
+    """La pantalla la ven gerentes: el Budget de planilla va por FTE, nunca por salario."""
+    aqui = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(aqui, "..", "backend", "controles_fin.py"), encoding="utf-8") as f:
+        fuente = f.read()
+    with open(os.path.join(aqui, "..", "frontend", "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    bloque = html[html.find("CONTROLES DIARIOS FINANCIEROS"):html.find("async function loadMantenimiento(")]
+    for palabra in ("salary", "salario"):
+        c.cierto(palabra not in fuente.lower().replace("sin salarios", ""), f"el backend no menciona «{palabra}»")
+        c.cierto(palabra not in bloque.lower().replace("sin salarios", ""), f"la pantalla no muestra «{palabra}»")
+
+
+PRUEBAS = [
+    _cierra(cada_gerente_ve_solo_su_departamento),
+    _cierra(el_resumen_se_filtra_por_departamento),
+    _cierra(el_porcentaje_acumulado_usa_solo_los_dias_con_costo),
+    _cierra(un_dia_viejo_no_se_vuelve_a_pedir),
+    _cierra(un_costo_negativo_no_se_guarda),
+    la_pantalla_no_lleva_salarios,
+]
+
+if __name__ == "__main__":
+    sys.exit(comun.correr("Controles diarios financieros", PRUEBAS))

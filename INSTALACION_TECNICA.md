@@ -734,6 +734,16 @@ las hace si se configura una de estas tres, y cada una queda apagada mientras fa
 variables: la sincronización entre estaciones, el buzón de correo y Opera Cloud. Ninguna
 es necesaria para operar: sin ellas el sistema funciona igual importando el PDF a mano.
 
+La pantalla **Controles diarios financieros** agrega dos más, también apagadas mientras
+falten sus variables, y solo de lectura:
+
+* **FinPlan** (`FINPLAN_API_URL` + `FINPLAN_API_KEY`): el Budget por departamento, lo
+  gastado al Pre-Cierre y el headcount. La llave es la de solo lectura de FinPlan; no
+  trae salarios.
+* **Daily-Ops** (`DAILYOPS_API_URL`): el ingreso de alimentos y bebidas de cada día, las
+  habitaciones comp y las semanas del Weekly Report. Lo de cada día se guarda en
+  `controles_fin_ingreso_dia` para no volver a pedirlo.
+
 **10. Nada de la carpeta de datos se sube al repositorio** (`.gitignore`): contiene
 la base con los datos de huéspedes. Los reportes del PMS en PDF y las hojas de cálculo
 también quedan excluidos, igual que las muestras crudas de Opera

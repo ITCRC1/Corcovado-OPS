@@ -236,6 +236,11 @@ PANTALLAS = [
     # público, como la lavandería. Este permiso es para SEGUIR y CERRAR, que es trabajo
     # de quien arregla.
     ("mantenimiento", "Mantenimiento"),
+    # El Budget de cada departamento, el headcount y el food/beverage cost del día. Va
+    # después de Mantenimiento por lo mismo que las de arriba: la posición resuelve el
+    # botón (irAPantalla(17)). Y no se reparte solo (ver NO_AUTOMATICAS): son números
+    # del negocio, se le da a cada gerente.
+    ("controles_fin", "Controles diarios financieros"),
     # PASAPORTES NO ES UNA PANTALLA: es solo un permiso, y por eso va al final de todo.
     #
     # Las fotos se toman desde la columna de Reservas y se enseñan desde un botón de la
@@ -279,7 +284,7 @@ PANTALLAS = [
 # QUIEN NO LE TOCA —el staff de campo y el perfil de solo lectura— pero recepción y
 # gerencia sí lo tienen, porque son quienes toman la foto. Meter 'pasaportes' aquí se la
 # quitaba a recepción, y lo cazó probar_pasaportes.
-NO_AUTOMATICAS = ("proveeduria", "pv_hacienda", "pv_bodega")
+NO_AUTOMATICAS = ("proveeduria", "pv_hacienda", "pv_bodega", "controles_fin")
 
 # Permisos que se aplican cuando el usuario no tiene una configuración propia.
 # Así los usuarios creados antes de esta función siguen funcionando igual.

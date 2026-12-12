@@ -89,7 +89,10 @@ function noGuardar(url) {
       || url.pathname.startsWith("/api/export/")    // descargas, van siempre a la red
       // Los respaldos TAMPOCO: son un ZIP de cientos de megas, y guardarlo llenaría el
       // almacenamiento del teléfono con una copia vieja que nadie va a volver a abrir.
-      || url.pathname.startsWith("/api/respaldo/");
+      || url.pathname.startsWith("/api/respaldo/")
+      // Los números del Budget y del food cost: son del negocio y cambian cada viernes
+      // con el Pre-Cierre. No se dejan guardados en el teléfono.
+      || url.pathname.startsWith("/api/controles-fin/");
 }
 
 self.addEventListener("fetch", (evento) => {

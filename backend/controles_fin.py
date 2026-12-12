@@ -1,0 +1,327 @@
+"""Controles diarios financieros — el Budget de cada departamento, a la vista del gerente.
+
+LO PIDIÓ EL LODGE (2026-12-11): «de las cosas más importantes en este año 2027 es
+poder llevarle el ritmo al budget… un super dashboard por departamento donde los
+gerentes puedan ir controlando los gastos y el headcount», con aviso por anticipado de
+cuánto pueden gastar según la ocupación, «por semana según el weekly report», y una
+plantilla diaria de food cost y beverage cost con el ingreso del día y el acumulado.
+
+DE DÓNDE SALE CADA COSA. Esta app no tiene plata: la trae de los otros dos sistemas.
+
+  * FinPlan (el presupuesto y el gasto real del Pre-Cierre de cada viernes): por
+    departamento, Budget, lo que puede gastar según la ocupación, lo gastado, las
+    posiciones del Budget con su FTE —sin salarios— y la gente activa de SDG.
+    Se lee con la llave de solo lectura de FinPlan (FINPLAN_API_KEY).
+  * Daily-Ops (el Daily Report): el ingreso de alimentos y de bebidas de cada día, las
+    habitaciones comp/in-house, las semanas del Weekly Report y las noches en libros.
+
+LO QUE SE GUARDA ACÁ es solo lo que no existe en ningún otro lado: el costo diario de
+alimentos y de bebidas que anota cocina/restaurante, y qué departamentos ve cada
+usuario.
+
+QUIÉN VE QUÉ. El permiso de la pantalla (`controles_fin`) abre el botón; el
+departamento lo decide la tabla `controles_fin_area`. Quien administra usuarios ve
+todos. Un gerente sin departamento asignado no ve números de nadie: se le dice que
+pida que se lo asignen.
+"""
+from __future__ import annotations
+
+import calendar
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, timedelta
+
+import reloj  # el día del lodge, no el del servidor (ver probar_reloj)
+
+FINPLAN_URL = os.environ.get("FINPLAN_API_URL", "").rstrip("/")
+FINPLAN_KEY = os.environ.get("FINPLAN_API_KEY", "")
+# El Daily-Ops es público (no tiene login), pero igual va por variable: por omisión
+# este sistema no hace ninguna conexión saliente (INSTALACION_TECNICA.md, punto 9).
+DAILYOPS_URL = os.environ.get("DAILYOPS_API_URL", "").rstrip("/")
+
+# El departamento de A&B en FinPlan: el que tiene la plantilla de food/beverage cost.
+DEPTO_AYB = "0120"
+
+
+class FuenteError(Exception):
+    """Un sistema de afuera no contestó. El mensaje es para mostrarlo tal cual."""
+
+
+# ───────────────────────────── llamadas afuera ─────────────────────────────
+_CACHE: dict[str, tuple[float, object]] = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def _pedir(url: str, headers: dict | None = None, timeout: int = 120):
+    req = urllib.request.Request(url, headers={"Accept": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            detalle = json.loads(e.read().decode("utf-8")).get("detail")
+        except Exception:
+            detalle = None
+        raise FuenteError(detalle if isinstance(detalle, str) else f"HTTP {e.code}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise FuenteError(f"No se pudo conectar: {getattr(e, 'reason', e)}") from None
+
+
+def _con_cache(clave: str, segundos: int, fn):
+    ahora = time.time()
+    with _CACHE_LOCK:
+        hit = _CACHE.get(clave)
+        if hit and ahora - hit[0] < segundos:
+            return hit[1]
+    valor = fn()
+    with _CACHE_LOCK:
+        _CACHE[clave] = (ahora, valor)
+    return valor
+
+
+def finplan(ruta: str):
+    if not FINPLAN_URL or not FINPLAN_KEY:
+        raise FuenteError("Falta conectar FinPlan: configurar FINPLAN_API_URL y FINPLAN_API_KEY en Railway.")
+    return _con_cache("fp:" + ruta, 120,
+                      lambda: _pedir(FINPLAN_URL + ruta, {"X-API-Key": FINPLAN_KEY}, timeout=180))
+
+
+def dailyops(ruta: str, segundos: int = 600):
+    if not DAILYOPS_URL:
+        raise FuenteError("Falta conectar el Daily Report: configurar DAILYOPS_API_URL en Railway.")
+    return _con_cache("do:" + ruta, segundos, lambda: _pedir(DAILYOPS_URL + ruta, timeout=60))
+
+
+# ───────────────────────────── quién ve qué ─────────────────────────────
+def es_admin(user: dict) -> bool:
+    import auth
+    return auth.puede(user, "usuarios", escribir=True)
+
+
+def areas_de(conn, user: dict) -> list[str] | None:
+    """Los departamentos de FinPlan que ve el usuario. None = todos."""
+    if es_admin(user):
+        return None
+    return [r["dept"] for r in conn.execute(
+        "SELECT dept FROM controles_fin_area WHERE usuario_id = ? ORDER BY dept", (user["id"],))]
+
+
+def puede_ver_depto(conn, user: dict, dept: str) -> bool:
+    a = areas_de(conn, user)
+    return a is None or dept in a
+
+
+def listar_areas(conn) -> list[dict]:
+    filas = conn.execute(
+        "SELECT u.id, u.username, u.nombre_completo, "
+        "GROUP_CONCAT(a.dept) AS deptos FROM usuario u "
+        "LEFT JOIN controles_fin_area a ON a.usuario_id = u.id "
+        "WHERE COALESCE(u.activo, 1) = 1 GROUP BY u.id ORDER BY u.nombre_completo").fetchall()
+    return [{"usuario_id": f["id"], "username": f["username"], "nombre": f["nombre_completo"],
+             "deptos": sorted((f["deptos"] or "").split(",")) if f["deptos"] else []} for f in filas]
+
+
+def guardar_areas(conn, usuario_id: int, deptos: list[str]) -> None:
+    limpios = sorted({d.strip() for d in deptos if d and d.strip().isalnum()})
+    conn.execute("DELETE FROM controles_fin_area WHERE usuario_id = ?", (usuario_id,))
+    conn.executemany("INSERT INTO controles_fin_area (usuario_id, dept) VALUES (?, ?)",
+                     [(usuario_id, d) for d in limpios])
+    conn.commit()
+
+
+# ───────────────────────────── el Budget (FinPlan) ─────────────────────────────
+def resumen(conn, user: dict, anio: int) -> dict:
+    r = dict(finplan(f"/control-budget-servicio/{anio}/"))
+    areas = areas_de(conn, user)
+    if areas is not None:
+        r["departamentos"] = [d for d in r.get("departamentos", []) if d["dept"] in areas]
+        # La gente que SDG no pudo ubicar en un departamento es asunto de quien administra.
+        r["sdg"] = {**(r.get("sdg") or {}), "sin_departamento": []}
+    r["es_admin"] = areas is None
+    r["mis_areas"] = areas
+    return r
+
+
+def detalle(anio: int, dept: str) -> dict:
+    return finplan(f"/control-budget-servicio/{anio}/dept/{dept}/")
+
+
+# ───────────────────────────── por semana (Weekly Report) ─────────────────────────────
+def semanas(anio: int) -> dict:
+    """Las semanas del Weekly Report, con las noches del Budget contra las en libros.
+
+    Las semanas son las del calendario del Daily-Ops (Tab 6.10). Por día: el Budget
+    mensual de noches repartido parejo entre los días del mes, y las noches vendidas del
+    corte de OTB vigente (el mismo del heatmap 8.3). El «ritmo» de la semana es en
+    libros ÷ Budget; la pantalla lo aplica a la parte variable del gasto.
+    """
+    cal = dailyops("/master-data/week-calendar", 3600)
+    heat = dailyops(f"/ontb/heatmap?year={anio}")
+    por_dia: dict[date, dict] = {}
+    for m in heat.get("months", []):
+        mo = m["month"]
+        nd = calendar.monthrange(anio, mo)[1]
+        for d in m.get("days", []):
+            por_dia[date(anio, mo, d["day"])] = {
+                "budget": (m.get("budget_noches") or 0) / nd,
+                "otb": d.get("sold") or 0, "avail": d.get("avail") or 0}
+    hoy = reloj.hoy()
+    out = []
+    for w in sorted(cal, key=lambda x: x["week_start"]):
+        ini, fin = date.fromisoformat(w["week_start"]), date.fromisoformat(w["week_end"])
+        dias = [d for d in por_dia if ini <= d <= fin]
+        if not dias:
+            continue
+        bud = sum(por_dia[d]["budget"] for d in dias)
+        otb = sum(por_dia[d]["otb"] for d in dias)
+        avail = sum(por_dia[d]["avail"] for d in dias)
+        por_mes: dict[int, int] = {}
+        for d in dias:
+            por_mes[d.month] = por_mes.get(d.month, 0) + 1
+        out.append({
+            "semana": int(w["week_num"]), "etiqueta": (w.get("week_label") or "").split(" | ")[0],
+            "desde": ini.isoformat(), "hasta": fin.isoformat(), "dias_por_mes": por_mes,
+            "noches_budget": round(bud, 1), "noches_otb": round(otb, 1),
+            "ocupacion_budget": round(bud / avail, 4) if avail else None,
+            "ocupacion_otb": round(otb / avail, 4) if avail else None,
+            "ritmo": round(otb / bud, 3) if bud > 0 else None,
+            "factor": round(max(0.0, min(1.5, otb / bud)), 3) if bud > 0 else 1.0,
+            "estado": "pasada" if fin < hoy else "en_curso" if ini <= hoy else "futura",
+        })
+    return {"anio": anio, "corte_otb": heat.get("snapshot_date"), "semanas": out}
+
+
+# ───────────────────────────── food cost y beverage cost ─────────────────────────────
+def _dia_dailyops(conn, d: date) -> dict:
+    """Lo que el Daily Report dice de un día: ingreso de A&B y habitaciones comp.
+
+    Se guarda en `controles_fin_ingreso_dia`. Un día cargado y con más de tres días de
+    viejo ya no cambia: se usa lo guardado. Los recientes se vuelven a pedir si lo
+    guardado tiene más de diez minutos.
+    """
+    k = d.isoformat()
+    g = conn.execute("SELECT *, (julianday('now') - julianday(leido_en)) * 1440 AS minutos "
+                     "FROM controles_fin_ingreso_dia WHERE fecha = ?", (k,)).fetchone()
+    viejo = d < reloj.hoy() - timedelta(days=3)
+    if g and ((g["cargado"] and viejo) or (g["minutos"] is not None and g["minutos"] < 10)):
+        return _fila_ingreso(g)
+    if not DAILYOPS_URL:
+        return {"cargado": False, "error": True}
+    try:
+        r = _pedir(f"{DAILYOPS_URL}/revenue/{k}", timeout=60)
+    except FuenteError:
+        return {**_fila_ingreso(g), "error": True} if g else {"cargado": False, "error": True}
+    fb = (r.get("fb_detail") or {}).get("today") or {}
+    comps = r.get("room_categories_comps") or {}
+    cent = lambda v: round(float(v or 0) * 100)
+    conn.execute(
+        "INSERT INTO controles_fin_ingreso_dia (fecha, ingreso_food, ingreso_bev, ingreso_misc, comps_hab, comps_pax, cargado, leido_en) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now')) ON CONFLICT(fecha) DO UPDATE SET "
+        "ingreso_food = excluded.ingreso_food, ingreso_bev = excluded.ingreso_bev, ingreso_misc = excluded.ingreso_misc, "
+        "comps_hab = excluded.comps_hab, comps_pax = excluded.comps_pax, cargado = excluded.cargado, leido_en = excluded.leido_en",
+        (k, cent(fb.get("food")), cent(fb.get("beverage")), cent(fb.get("misc")),
+         float(comps.get("stay_rooms") or 0), float(comps.get("stay_persons") or 0), 1 if r.get("today_loaded") else 0))
+    conn.commit()
+    return _fila_ingreso(conn.execute("SELECT * FROM controles_fin_ingreso_dia WHERE fecha = ?", (k,)).fetchone())
+
+
+def _fila_ingreso(g) -> dict:
+    return {"cargado": bool(g["cargado"]),
+            "ingreso_food": (g["ingreso_food"] or 0) / 100, "ingreso_bev": (g["ingreso_bev"] or 0) / 100,
+            "ingreso_misc": (g["ingreso_misc"] or 0) / 100,
+            "comps_hab": g["comps_hab"] or 0, "comps_pax": g["comps_pax"] or 0}
+
+
+def costos_ayb(conn, anio: int, mes: int) -> dict:
+    """La plantilla del mes: por día, ingreso (del Daily Report) y costo (anotado acá)."""
+    nd = calendar.monthrange(anio, mes)[1]
+    dias = [date(anio, mes, i) for i in range(1, nd + 1)]
+    hasta = min(dias[-1], reloj.hoy())
+    con_dato = [d for d in dias if d <= hasta]
+    # Uno por uno: el Daily-Ops arma el reporte entero por cada día y, pedido en
+    # paralelo, se traba (medido 2026-12-11: 11 días en paralelo, 61 s; uno por uno,
+    # 0,6 s cada uno). Los días viejos salen de lo guardado.
+    dop = {d: _dia_dailyops(conn, d) for d in con_dato}
+    guardados = {r["fecha"]: dict(r) for r in conn.execute(
+        "SELECT fecha, costo_food, costo_bev, nota, actualizado_por, actualizado_en "
+        "FROM controles_fin_costo_ayb WHERE fecha BETWEEN ? AND ?",
+        (dias[0].isoformat(), dias[-1].isoformat()))}
+
+    # El % acumulado se divide SOLO por el ingreso de los días que ya tienen el costo
+    # anotado: si no, un mes con tres días sin anotar da un food cost más bajo del real.
+    filas, acum = [], {"if": 0.0, "ib": 0.0, "cf": 0.0, "cb": 0.0, "if_c": 0.0, "ib_c": 0.0}
+    for d in dias:
+        k = d.isoformat()
+        o = dop.get(d, {})
+        g = guardados.get(k, {})
+        cf = g.get("costo_food") / 100 if g.get("costo_food") is not None else None
+        cb = g.get("costo_bev") / 100 if g.get("costo_bev") is not None else None
+        i_f, i_b = o.get("ingreso_food", 0.0), o.get("ingreso_bev", 0.0)
+        acum["if"] += i_f
+        acum["ib"] += i_b
+        acum["cf"] += cf or 0
+        acum["cb"] += cb or 0
+        if cf is not None:
+            acum["if_c"] += i_f
+        if cb is not None:
+            acum["ib_c"] += i_b
+        filas.append({
+            "fecha": k, "futuro": d > hasta, "cargado": o.get("cargado", False),
+            "ingreso_food": round(i_f, 2), "ingreso_bev": round(i_b, 2),
+            "costo_food": cf, "costo_bev": cb,
+            "pct_food": round(cf / i_f, 4) if cf is not None and i_f else None,
+            "pct_bev": round(cb / i_b, 4) if cb is not None and i_b else None,
+            "acum_ingreso_food": round(acum["if"], 2), "acum_ingreso_bev": round(acum["ib"], 2),
+            "acum_costo_food": round(acum["cf"], 2), "acum_costo_bev": round(acum["cb"], 2),
+            "acum_ingreso_food_con_costo": round(acum["if_c"], 2),
+            "acum_ingreso_bev_con_costo": round(acum["ib_c"], 2),
+            "acum_pct_food": round(acum["cf"] / acum["if_c"], 4) if acum["if_c"] else None,
+            "acum_pct_bev": round(acum["cb"] / acum["ib_c"], 4) if acum["ib_c"] else None,
+            "comps_hab": o.get("comps_hab", 0), "comps_pax": o.get("comps_pax", 0),
+            "nota": g.get("nota") or "", "actualizado_por": g.get("actualizado_por"),
+        })
+    return {"anio": anio, "mes": mes, "dias": filas,
+            "daily_ops_caido": any(v.get("error") for v in dop.values())}
+
+
+def guardar_costo_ayb(conn, fecha: str, costo_food, costo_bev, nota: str, quien: str) -> None:
+    date.fromisoformat(fecha)  # valida
+
+    def centimos(v):
+        if v is None or v == "":
+            return None
+        n = round(float(v) * 100)
+        if n < 0:
+            raise ValueError("El costo no puede ser negativo.")
+        return n
+
+    conn.execute(
+        "INSERT INTO controles_fin_costo_ayb (fecha, costo_food, costo_bev, nota, actualizado_por, actualizado_en) "
+        "VALUES (?, ?, ?, ?, ?, datetime('now')) ON CONFLICT(fecha) DO UPDATE SET "
+        "costo_food = excluded.costo_food, costo_bev = excluded.costo_bev, nota = excluded.nota, "
+        "actualizado_por = excluded.actualizado_por, actualizado_en = excluded.actualizado_en",
+        (fecha, centimos(costo_food), centimos(costo_bev), (nota or "").strip()[:300], quien))
+    conn.commit()
+
+
+# ───────────────────────────── comps e in-house ─────────────────────────────
+def comps_recientes(conn, dias: int = 3) -> list[dict]:
+    """Los últimos días del Daily Report con habitaciones comp o in-house.
+
+    LO PIDIÓ EL LODGE: «cuando haya comps o in-house, indicar a operaciones que por
+    favor revisen bien los cargos para que posten bien, y recuerden que si toman
+    alcohol debe pagarse por cada empleado o comp».
+    """
+    hoy = reloj.hoy()
+    out = []
+    for i in range(dias):
+        d = hoy - timedelta(days=i)
+        o = _dia_dailyops(conn, d)
+        if o.get("cargado") and o.get("comps_hab", 0) > 0:
+            out.append({"fecha": d.isoformat(), "habitaciones": o["comps_hab"], "pax": o["comps_pax"]})
+    return out
