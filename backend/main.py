@@ -9882,6 +9882,27 @@ def controles_fin_cuenta(dept: str, cuenta: str, anio: int, desde: int = 1, hast
         _cf_error(e)
 
 
+@app.get("/api/controles-fin/depto/{dept}/horario")
+def controles_fin_horario(dept: str, anio: int, desde: str, hasta: str,
+                          user: dict = Depends(exige("controles_fin"))):
+    """El labour schedule del departamento: turnos de SDG por persona y día."""
+    import controles_fin as cf
+    if not dept.isalnum():
+        raise HTTPException(status_code=422, detail="Departamento inválido.")
+    conn = get_connection()
+    try:
+        if not cf.puede_ver_depto(conn, user, dept):
+            raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
+        try:
+            return cf.horario(conn, anio, dept, desde, hasta, ver_nombres=cf.es_admin(user))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except Exception as e:
+            _cf_error(e)
+    finally:
+        conn.close()
+
+
 @app.get("/api/controles-fin/semanas")
 def controles_fin_semanas(anio: int, user: dict = Depends(exige("controles_fin"))):
     import controles_fin as cf

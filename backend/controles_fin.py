@@ -237,6 +237,32 @@ def sin_nombres(d: dict) -> dict:
     return r
 
 
+# ───────────────────────────── labour schedule ─────────────────────────────
+def horario(conn, anio: int, dept: str, desde: str, hasta: str, ver_nombres: bool = False) -> dict:
+    """El horario del departamento (turnos de SDG, vía FinPlan) con la ocupación de cada día.
+
+    Owner, 2026-12-12: «un tab por departamento del labour schedule… a la par de
+    headcount; los horarios del personal están en el app de SDG». Las habitaciones
+    ocupadas salen de las reservas de este sistema, para las horas por habitación.
+    Sin nombres para quien no administra (queda el puesto), igual que el headcount.
+    """
+    import ocupacion
+    d0, d1 = date.fromisoformat(desde), date.fromisoformat(hasta)
+    if d1 < d0 or (d1 - d0).days > 62:
+        raise ValueError("Rango de fechas inválido (máximo 62 días).")
+    r = dict(finplan(f"/control-budget-servicio/{anio}/dept/{dept}/horario/?desde={desde}&hasta={hasta}"))
+    occ, _ = ocupacion.por_dia(conn, desde, hasta)
+    por_fecha = {f["fecha"]: f for f in occ}
+    for x in r.get("por_dia") or []:
+        o = por_fecha.get(x["fecha"]) or {}
+        x["ocupadas"] = o.get("habitaciones", 0)
+        x["huespedes"] = o.get("pax", 0)
+    if not ver_nombres:
+        r["personas"] = [{k: v for k, v in p.items() if k not in _NOMBRES} for p in r.get("personas") or []]
+    r["ver_nombres"] = ver_nombres
+    return r
+
+
 # ───────────────────────────── por semana (Weekly Report) ─────────────────────────────
 def semanas(anio: int) -> dict:
     """Las semanas del Weekly Report, con las noches del Budget contra las en libros.

@@ -230,6 +230,42 @@ def el_detalle_de_compras_es_solo_opex_y_del_mes(c):
     c.cierto("desde=${s.mes}&hasta=${s.mes}" in html, "la pantalla pide el mes elegido, sin acumulado")
 
 
+@_cierra
+def el_horario_trae_ocupacion_y_sin_nombres_al_gerente(c):
+    """Owner 2026-12-12: labour schedule por departamento, desde SDG. Al gerente le
+    llega el puesto, no el nombre; cada día lleva sus habitaciones ocupadas."""
+    conn = comun.base_limpia()
+    cf = _preparar()
+    hoy = cf.reloj.hoy()
+    d = lambda n: (hoy + datetime.timedelta(days=n))
+    conn.execute("INSERT INTO reserva (conf_no, room_no, arr_date, dep_date, res_status, adl) VALUES "
+                 "('H1', '05', ?, ?, 'EN CASA', 2)", (d(0).strftime("%d-%m-%y"), d(2).strftime("%d-%m-%y")))
+    conn.commit()
+    pedidas = []
+    original = cf.finplan
+    cf.finplan = lambda ruta: pedidas.append(ruta) or {
+        "conectado": True, "dias": [d(0).isoformat(), d(1).isoformat()],
+        "personas": [{"nombre": "Ana", "apellidos": "Pérez", "puesto": "Camarera", "subdepto": "0113",
+                      "turnos": {}, "horas": 16}],
+        "por_dia": [{"fecha": d(0).isoformat(), "personas": 1, "horas": 8},
+                    {"fecha": d(1).isoformat(), "personas": 1, "horas": 8}]}
+    try:
+        r = cf.horario(conn, hoy.year, "0110", d(0).isoformat(), d(1).isoformat())
+        a = cf.horario(conn, hoy.year, "0110", d(0).isoformat(), d(1).isoformat(), ver_nombres=True)
+        try:
+            cf.horario(conn, hoy.year, "0110", d(0).isoformat(), d(90).isoformat())
+            c.cierto(False, "más de 62 días se rechaza")
+        except ValueError:
+            c.cierto(True, "más de 62 días se rechaza")
+    finally:
+        cf.finplan = original
+    c.cierto("/horario/?desde=" in pedidas[0], "se pide el horario del rango a FinPlan")
+    c.cierto("nombre" not in r["personas"][0] and r["personas"][0]["puesto"] == "Camarera",
+             "al gerente le llega el puesto, sin el nombre")
+    c.igual(a["personas"][0]["nombre"], "Ana", "quien administra ve el nombre")
+    c.igual([x["ocupadas"] for x in r["por_dia"]], [1, 1], "cada día lleva sus habitaciones ocupadas")
+
+
 PRUEBAS = [
     _cierra(cada_gerente_ve_solo_su_departamento),
     _cierra(el_resumen_se_filtra_por_departamento),
@@ -240,6 +276,7 @@ PRUEBAS = [
     un_gerente_no_recibe_nombres,
     las_noches_reales_cuentan_solo_dias_pasados,
     el_detalle_de_compras_es_solo_opex_y_del_mes,
+    el_horario_trae_ocupacion_y_sin_nombres_al_gerente,
 ]
 
 if __name__ == "__main__":

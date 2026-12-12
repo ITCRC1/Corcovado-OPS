@@ -8424,6 +8424,7 @@ async function cfCargarDepto() {
     s.ayb = null; pintarControlesFin();
     try { s.ayb = await cfPedir(`${API}/api/controles-fin/costo-ayb?anio=${s.anio}&mes=${s.mes}`); } catch (e) { s.error = e.message; }
   }
+  if (s.sub === "horario" && (!s.hor || s.hor.clave !== cfClaveHorario())) await cfCargarHorario();
   if (s.sub === "ind" && CF_IND[s.dept] && (!s.ind || s.ind.clave !== cfClaveInd())) await cfCargarInd();
   if (s.sub === "asignar" && !s.areas) {
     try { s.areas = (await cfPedir(`${API}/api/controles-fin/areas`)).usuarios; } catch (e) { s.error = e.message; }
@@ -8436,7 +8437,7 @@ function cfCambiar(campo, valor) {
   s.error = "";
   if (campo === "anio") { s.anio = Number(valor); cfGuardarSeleccion(); loadControlesFin(); return; }
   if (campo === "dept") { s.dept = valor; s.abiertas = []; }
-  if (campo === "mes") { s.mes = Number(valor); s.mesElegido = true; }
+  if (campo === "mes") { s.mes = Number(valor); s.mesElegido = true; s.semana = null; }
   if (campo === "sub") { s.sub = valor; }
   cfGuardarSeleccion();
   // Sin datos, el aviso de qué falta conectar se queda a la vista (antes se borraba
@@ -8456,7 +8457,7 @@ function pintarControlesFin() {
   const s = window._cf, r = s.res, d = s.det;
   const hoy = new Date();
   const subs = [["resumen", "Resumen"], ["semanas", "Semanas (pace)"], ["opex", (r && (r.departamentos.find(z => z.dept === s.dept) || {}).costo) ? "Checkbook (costo + OPEX)" : "OPEX Checkbook"],
-    ["headcount", "Headcount"], ["plan", "Plan mensual"]];
+    ["headcount", "Headcount"], ["horario", "Labour schedule"], ["plan", "Plan mensual"]];
   if (cfPuedeAyb()) subs.push(["ayb", "Food & Beverage cost"]);
   if (CF_IND[s.dept]) subs.push(["ind", CF_IND[s.dept].titulo]);
   subs.push(["ocupacion", "Ocupación del mes"]);
@@ -8481,6 +8482,7 @@ function pintarControlesFin() {
     else if (s.sub === "semanas") cuerpo = cfSemanas(r, d);
     else if (s.sub === "opex") cuerpo = cfOpex(d, ytd);
     else if (s.sub === "headcount") cuerpo = cfHeadcount(d);
+    else if (s.sub === "horario") cuerpo = cfHorario();
     else if (s.sub === "plan") cuerpo = cfPlan(d);
   }
 
@@ -8893,6 +8895,85 @@ function cfAyb() {
         <td style="${CF_TDL}">${puede ? `<input type="text" maxlength="300" value="${escaparAtributo(x.nota || "")}" data-fecha="${x.fecha}" data-campo="nota" style="width:160px;" onchange="cfGuardarCosto('${x.fecha}')">` : escaparHTML(x.nota || "")}</td></tr>`).join("")}
     </table></div>
     <p class="subtitle" style="margin-top:8px;">El ingreso es el del Daily Report (alimentos y bebidas, sin misceláneos). El costo se anota en dólares, por día; se guarda al salir de la casilla. Verde/rojo contra el % del Budget del mes.</p>`;
+}
+
+// ─────────── Labour schedule (owner, 2026-12-12) ───────────
+// «Un tab por departamento del labour schedule… a la par de headcount; los horarios del
+// personal están en el app de SDG». Una semana a la vez (lunes a domingo): cada persona
+// con su turno y horas por día, agrupada por sub-departamento como el headcount, y abajo
+// lo que se compara: personas y horas del horario contra el FTE del Budget (48 h por
+// semana por FTE) y las horas por habitación ocupada.
+function cfLunes(d) { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+function cfIso(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+function cfSemana() {
+  const s = window._cf;
+  if (!s.semana) {
+    const hoy = new Date();
+    const enMes = hoy.getFullYear() === s.anio && hoy.getMonth() + 1 === s.mes;
+    s.semana = cfIso(cfLunes(enMes ? hoy : new Date(s.anio, s.mes - 1, 1)));
+  }
+  const l = new Date(s.semana + "T12:00:00"), dom = new Date(l); dom.setDate(l.getDate() + 6);
+  return [s.semana, cfIso(dom)];
+}
+function cfClaveHorario() { const s = window._cf; return `${s.dept}|${s.anio}|${cfSemana().join("|")}`; }
+async function cfCargarHorario() {
+  const s = window._cf, clave = cfClaveHorario(), [desde, hasta] = cfSemana();
+  s.hor = { clave, cargando: true }; pintarControlesFin();
+  try { s.hor = { clave, ...(await cfPedir(`${API}/api/controles-fin/depto/${encodeURIComponent(s.dept)}/horario?anio=${s.anio}&desde=${desde}&hasta=${hasta}`)) }; }
+  catch (e) { s.hor = { clave, error: e.message }; }
+}
+function cfMoverSemana(n) {
+  const s = window._cf, l = new Date(cfSemana()[0] + "T12:00:00");
+  l.setDate(l.getDate() + 7 * n); s.semana = cfIso(l);
+  cfCargarDepto();
+}
+const CF_DIAS_SEM = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+function cfHorario() {
+  const s = window._cf, h = s.hor;
+  const [desde, hasta] = cfSemana();
+  const nav = `<div class="filterbar" style="margin:0 0 8px;gap:8px;align-items:center;">
+      <button class="btn" style="padding:3px 10px;" onclick="cfMoverSemana(-1)">‹ Semana anterior</button>
+      <strong>Semana del ${cfDia(desde)} al ${cfDia(hasta)}</strong>
+      <button class="btn" style="padding:3px 10px;" onclick="cfMoverSemana(1)">Semana siguiente ›</button>
+      <button class="btn" style="padding:3px 10px;" onclick="window._cf.semana=null;cfCargarDepto()">Esta semana</button></div>`;
+  if (!h || h.cargando) return nav + `<p class="subtitle">Leyendo los horarios de SDG…</p>`;
+  if (h.error) return nav + cfCaja("rojo", escaparHTML(h.error));
+  if (!h.conectado) return nav + cfCaja("amarillo", escaparHTML(h.motivo || "SDG no está conectado."));
+  const dias = h.dias, pd = h.por_dia;
+  const horas = pd.reduce((a, x) => a + x.horas, 0);
+  const hBud = pd.reduce((a, x) => a + (x.horas_budget || 0), 0);
+  const ocup = pd.reduce((a, x) => a + (x.ocupadas || 0), 0);
+  const fte = h.fte_budget.find(x => x != null);
+  const dia = f => { const d = new Date(f + "T12:00:00"); return `${CF_DIAS_SEM[(d.getDay() + 6) % 7]} ${cfDia(f)}`; };
+  const quien = p => h.ver_nombres ? `${escaparHTML(p.puesto || "")} <span style="color:var(--muted);">· ${escaparHTML(`${p.nombre || ""} ${p.apellidos || ""}`.trim())}</span>` : escaparHTML(p.puesto || "(sin puesto)");
+  const celda = t => t ? `<td style="${CF_TD}text-align:center;white-space:nowrap;" title="${escaparAtributo((t.tramos || []).map(x => x.join("–")).join(" y ") + (t.lugar ? " · " + t.lugar : ""))}">${t.turno ? escaparHTML(t.turno) : '<span style="color:var(--warn-text);">sin turno</span>'}<br><span style="color:var(--muted);">${cfNum(t.horas, 1)} h</span></td>`
+    : `<td style="${CF_TD}text-align:center;color:var(--muted);">libre</td>`;
+  const nombreSub = k => (h.subdeptos.find(x => x.subdepto === k) || {}).nombre || k;
+  let filas = "";
+  for (const sub of h.subdeptos.map(x => x.subdepto)) {
+    const ps = h.personas.filter(p => p.subdepto === sub);
+    filas += `<tr style="border-top:2px solid var(--border);"><td colspan="${dias.length + 2}" style="${CF_TDL}font-weight:700;padding-top:10px;">${escaparHTML(sub)} · ${escaparHTML(nombreSub(sub))} — ${ps.length} persona(s)</td></tr>`
+      + ps.map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}padding-left:16px;">${quien(p)}${p.en_budget ? "" : ' <span style="color:var(--warn-text);" title="No se encontró su posición en el Budget">· fuera del Budget</span>'}</td>
+        ${dias.map(f => celda(p.turnos[f])).join("")}<td style="${CF_TD}font-weight:600;">${cfNum(p.horas, 1)}</td></tr>`).join("");
+  }
+  const pie = (t, f, est = "") => `<tr style="border-top:1px solid var(--border);${est}"><td style="${CF_TDL}">${t}</td>${pd.map(x => `<td style="${CF_TD}text-align:center;">${f(x)}</td>`).join("")}<td style="${CF_TD}">${f(null)}</td></tr>`;
+  return nav + `${h.sin_turno ? cfCaja("amarillo", `${h.sin_turno} asignación(es) con un turno que ya no está en el catálogo de SDG: cuentan 0 horas.`) : ""}
+    <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+      ${cfTarjeta("Personas en el horario", cfNum(h.personas.length), `FTE del Budget del mes: ${fte == null ? "–" : cfNum(fte, 1)}`, fte != null && h.personas.length > fte + 0.5 ? "amarillo" : "")}
+      ${cfTarjeta("Horas de la semana", cfNum(horas, 0), `Budget ${cfNum(hBud, 0)} h (FTE × ${h.horas_semana_fte} h)`, hBud ? (horas > hBud * 1.05 ? "rojo" : "ok") : "")}
+      ${cfTarjeta("Horas por habitación ocupada", ocup ? cfNum(horas / ocup, 2) : "–", `${cfNum(ocup)} noches ocupadas en la semana`)}
+    </div>
+    ${h.personas.length ? `<div style="overflow-x:auto;"><table style="${CF_TABLA}">
+      <tr><th style="${CF_THL}">Puesto${h.ver_nombres ? " · persona" : ""}</th>${dias.map(f => `<th style="${CF_TH}text-align:center;">${dia(f)}</th>`).join("")}<th style="${CF_TH}">Horas</th></tr>
+      ${filas}
+      <tr style="border-top:2px solid var(--border);"><td colspan="${dias.length + 2}"></td></tr>
+      ${pie("Personas trabajando", x => x ? cfNum(x.personas) : cfNum(h.personas.length), "font-weight:600;")}
+      ${pie("Horas del horario", x => cfNum(x ? x.horas : horas, 1), "font-weight:600;")}
+      ${pie("Horas del Budget", x => x ? (x.horas_budget == null ? "–" : cfNum(x.horas_budget, 1)) : cfNum(hBud, 1))}
+      ${pie("Habitaciones ocupadas", x => cfNum(x ? x.ocupadas : ocup))}
+      ${pie("Horas por habitación ocupada", x => x ? (x.ocupadas ? cfNum(x.horas / x.ocupadas, 2) : "–") : (ocup ? cfNum(horas / ocup, 2) : "–"))}
+    </table></div>` : cfCaja("amarillo", "SDG no tiene turnos asignados para este departamento en esta semana.")}
+    <p class="subtitle" style="margin-top:8px;">Los turnos son los que jefatura asigna en SDG (módulo Horarios). Las horas salen del turno; las del Budget, del FTE del mes × ${h.horas_semana_fte} h por semana. Pasá el mouse sobre un turno para ver el horario y el lugar.</p>`;
 }
 
 // ─────────── Indicadores diarios por departamento (owner, 2026-12-12) ───────────
