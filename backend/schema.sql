@@ -1548,3 +1548,40 @@ CREATE TABLE IF NOT EXISTS controles_fin_ingreso_dia (
     cargado INTEGER NOT NULL DEFAULT 0,  -- el Daily Report de ese día ya estaba cargado
     leido_en TEXT                        -- cuándo se le pidió al Daily-Ops (UTC)
 );
+
+-- ============================================================
+-- INDICADORES DIARIOS POR DEPARTAMENTO (Controles diarios financieros)
+-- ============================================================
+-- Owner, 2026-12-12. Ver backend/indicadores.py.
+--
+-- Kilos lavados por día y por departamento (Rooms, Villas, A&B, Spa, uniformes,
+-- huéspedes, Tours, Transporte, Cafetería). Los anota Lavandería.
+CREATE TABLE IF NOT EXISTS controles_fin_kilos (
+    fecha TEXT NOT NULL,
+    area TEXT NOT NULL,
+    kilos REAL NOT NULL,
+    actualizado_por TEXT,
+    actualizado_en TEXT,
+    PRIMARY KEY (fecha, area)
+);
+
+-- Lectura diaria del tanque de diésel de la planta, en litros. Lo comprado sale de
+-- las boletas de combustible; el consumo es la diferencia entre lecturas.
+CREATE TABLE IF NOT EXISTS controles_fin_tanque (
+    fecha TEXT PRIMARY KEY,
+    litros REAL NOT NULL,
+    nota TEXT,
+    actualizado_por TEXT,
+    actualizado_en TEXT
+);
+
+-- Foto diaria del estado de housekeeping que da Opera: la primera lectura del día
+-- (la carga de trabajo de la mañana) y la última. JSON con la cuenta y los cuartos
+-- (número, estado, sección): sin datos de huéspedes.
+CREATE TABLE IF NOT EXISTS controles_fin_hk_dia (
+    fecha TEXT PRIMARY KEY,
+    primera TEXT NOT NULL,
+    ultima TEXT NOT NULL,
+    primera_en TEXT,
+    ultima_en TEXT
+);

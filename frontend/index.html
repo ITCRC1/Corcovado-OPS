@@ -8297,11 +8297,27 @@ window._mtFechas = { modo: "todas", fecha: "", desde: "", hasta: "" };
 const CF_MESES = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Set","Oct","Nov","Dic"];
 const CF_MESES_L = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","setiembre","octubre","noviembre","diciembre"];
 const CF_FUENTE = { real: "real", proyeccion: "proyección", en_libros: "en libros", budget: "sin dato (Budget)" };
-window._cf = window._cf || {
-  anio: new Date().getMonth() === 11 ? new Date().getFullYear() + 1 : new Date().getFullYear(),
-  mes: new Date().getMonth() + 1, dept: "", sub: "resumen", abiertas: [],
-  res: null, det: null, sem: null, ayb: null, areas: null, error: "", cargando: false,
-};
+// Lo que la persona eligió (año, mes, departamento, sub-pestaña) se recuerda en este
+// navegador: al recargar o al volver de otra pantalla queda donde estaba (lo pidió el
+// owner, 2026-12-12: «que conserve el año y mes en curso»).
+const CF_GUARDADO = "controles_fin_seleccion";
+function cfLeerSeleccion() {
+  try { return JSON.parse(localStorage.getItem(CF_GUARDADO) || "null") || {}; } catch { return {}; }
+}
+function cfGuardarSeleccion() {
+  const s = window._cf;
+  try { localStorage.setItem(CF_GUARDADO, JSON.stringify({ anio: s.anio, mes: s.mes, dept: s.dept, sub: s.sub })); } catch { /* sin almacenamiento: no pasa nada */ }
+}
+window._cf = window._cf || (() => {
+  const g = cfLeerSeleccion(), hoy = new Date();
+  return {
+    anio: Number(g.anio) || hoy.getFullYear(),
+    mes: Number(g.mes) || hoy.getMonth() + 1,
+    mesElegido: !!g.mes,
+    dept: g.dept || "", sub: g.sub || "resumen", abiertas: [],
+    res: null, det: null, sem: null, ayb: null, areas: null, error: "", cargando: false,
+  };
+})();
 
 function cfUsd(v) {
   const s = "$" + Math.round(Math.abs(v || 0)).toLocaleString("en-US");
@@ -8339,6 +8355,28 @@ function cfPersona(p) {
   const n = [p.apellidos, p.nombre].filter(Boolean).join(" ");
   return n ? ` — ${escaparHTML(n)}` : "";
 }
+// Costo por noche ocupada (owner, 2026-12-12: «rooms… costo por habitación ocupada»).
+// Real: OPEX gastado ÷ noches reales (ACTUAL de FinPlan, o Daily Report de los días
+// ya pasados: un mes a medias compara el gasto de esos días con sus noches).
+// Budget: OPEX del Budget ÷ noches del Budget del mismo mes.
+function cfPorNoche(x, d, meses) {
+  const nr = d.noches_reales || [], np = (d.ocupacion || {}).presupuesto || [];
+  const conNoches = meses.filter(m => nr[m - 1] > 0);
+  const g = cfSuma(x.gastado, conNoches), n = cfSuma(nr, conNoches);
+  const b = cfSuma(x.presupuesto, meses), nb = cfSuma(np, meses);
+  return { real: n > 0 ? g / n : null, budget: nb > 0 ? b / nb : null, noches: n, meses: conNoches };
+}
+// De dónde sale el «gastado» de cada mes (owner, 2026-12-12): los meses cerrados del
+// ACTUAL, el mes que se está pre-cerrando del Pre-Cierre, y los meses abiertos del
+// medio del Forecast vigente (★) — «siempre va a pasar que estamos cerrando y dos
+// meses están abiertos sin actuales».
+function cfOrigenMes(r, m) {
+  if (!r) return "";
+  if ((r.meses_forecast || []).includes(m)) return "forecast";
+  if (r.mes_en_precierre === m) return "precierre";
+  return (r.meses_reales || []).includes(m) ? "actual" : "";
+}
+const CF_ORIGEN = { actual: "", precierre: " (pre-cierre)", forecast: " (forecast)", "": " (sin real)" };
 function cfTarjeta(titulo, valor, sub, tono) {
   return `<div class="stat" style="${cfTono(tono)}"><p class="stat-label">${titulo}</p>
     <p class="stat-value" style="font-size:calc(var(--t-lg) * var(--escala));">${valor}</p>
@@ -8361,10 +8399,9 @@ async function loadControlesFin() {
     pintarControlesFin();
     try {
       s.res = await cfPedir(`${API}/api/controles-fin/resumen?anio=${s.anio}`);
+      // El mes elegido se respeta; solo la primera vez se propone el último con dato real.
       const reales = s.res.meses_reales || [];
-      const hoy = new Date();
-      if (s.anio === hoy.getFullYear() && reales.length) s.mes = reales[reales.length - 1];
-      else if (s.anio !== hoy.getFullYear()) s.mes = 1;
+      if (!s.mesElegido) s.mes = reales.length ? reales[reales.length - 1] : new Date().getMonth() + 1;
       if (!s.res.departamentos.some(d => d.dept === s.dept)) s.dept = (s.res.departamentos[0] || {}).dept || "";
     } catch (e) { s.error = e.message; }
     s.cargando = false;
@@ -8387,6 +8424,7 @@ async function cfCargarDepto() {
     s.ayb = null; pintarControlesFin();
     try { s.ayb = await cfPedir(`${API}/api/controles-fin/costo-ayb?anio=${s.anio}&mes=${s.mes}`); } catch (e) { s.error = e.message; }
   }
+  if (s.sub === "ind" && CF_IND[s.dept] && (!s.ind || s.ind.clave !== cfClaveInd())) await cfCargarInd();
   if (s.sub === "asignar" && !s.areas) {
     try { s.areas = (await cfPedir(`${API}/api/controles-fin/areas`)).usuarios; } catch (e) { s.error = e.message; }
   }
@@ -8396,29 +8434,36 @@ async function cfCargarDepto() {
 function cfCambiar(campo, valor) {
   const s = window._cf;
   s.error = "";
-  if (campo === "anio") { s.anio = Number(valor); loadControlesFin(); return; }
+  if (campo === "anio") { s.anio = Number(valor); cfGuardarSeleccion(); loadControlesFin(); return; }
   if (campo === "dept") { s.dept = valor; s.abiertas = []; }
-  if (campo === "mes") { s.mes = Number(valor); }
+  if (campo === "mes") { s.mes = Number(valor); s.mesElegido = true; }
   if (campo === "sub") { s.sub = valor; }
+  cfGuardarSeleccion();
   // Sin datos, el aviso de qué falta conectar se queda a la vista (antes se borraba
   // al tocar una sub-pestaña y la pantalla quedaba en blanco).
   if (!s.res) { loadControlesFin(); return; }
   cfCargarDepto();
 }
 
+// La pestaña de Food & Beverage cost es de A&B: solo con A&B elegido (owner,
+// 2026-12-12: «Food cost y Beverage cost es para F&B, no debe aparecer en Rooms»).
 function cfPuedeAyb() {
-  const r = window._cf.res;
-  return r && (r.es_admin || (r.mis_areas || []).includes("0120"));
+  const s = window._cf, r = s.res;
+  return r && s.dept === "0120" && (r.es_admin || (r.mis_areas || []).includes("0120"));
 }
 
 function pintarControlesFin() {
   const s = window._cf, r = s.res, d = s.det;
   const hoy = new Date();
-  const subs = [["resumen", "Resumen"], ["semanas", "Semanas (pace)"], ["opex", "OPEX Checkbook"],
+  const subs = [["resumen", "Resumen"], ["semanas", "Semanas (pace)"], ["opex", (r && (r.departamentos.find(z => z.dept === s.dept) || {}).costo) ? "Checkbook (costo + OPEX)" : "OPEX Checkbook"],
     ["headcount", "Headcount"], ["plan", "Plan mensual"]];
   if (cfPuedeAyb()) subs.push(["ayb", "Food & Beverage cost"]);
+  if (CF_IND[s.dept]) subs.push(["ind", CF_IND[s.dept].titulo]);
   subs.push(["ocupacion", "Ocupación del mes"]);
   if (r && r.es_admin) subs.push(["asignar", "Asignar departamentos"]);
+  // Una sub-pestaña recordada que este usuario no tiene (p. ej. otra persona en el mismo
+  // navegador) vuelve al Resumen.
+  if (r && !subs.some(([k]) => k === s.sub)) s.sub = "resumen";
 
   let cuerpo = "";
   if (s.cargando) cuerpo = `<p class="subtitle">Cargando de FinPlan… la primera vez del día puede tardar unos segundos.</p>`;
@@ -8430,6 +8475,7 @@ function pintarControlesFin() {
     if (s.sub === "ocupacion") cuerpo = cfOcupacion(r);
     else if (s.sub === "asignar") cuerpo = cfAsignar();
     else if (s.sub === "ayb") cuerpo = cfAyb();
+    else if (s.sub === "ind") cuerpo = cfIndicador();
     else if (!d) cuerpo = `<p class="subtitle">Cargando el departamento…</p>`;
     else if (s.sub === "resumen") cuerpo = cfResumen(r, d, ytd);
     else if (s.sub === "semanas") cuerpo = cfSemanas(r, d);
@@ -8445,13 +8491,19 @@ function pintarControlesFin() {
         <div>
           <p class="title">Controles diarios financieros</p>
           <p class="subtitle">${r && r.presupuesto ? `Contra el Budget ${r.presupuesto.anio} · ${escaparHTML(r.presupuesto.version || "")}. ` : ""}La plata que se controla acá es OPEX (7xxx): lo que puede gastar = la parte fija del Budget + la parte variable ajustada por la ocupación. La planilla se controla por headcount y el costo de ventas por su food/beverage cost.</p>
+          ${r && (r.meses_reales || []).length ? `<p class="subtitle" style="font-weight:600;">${(() => {
+            const act = r.meses_reales.filter(m => cfOrigenMes(r, m) === "actual"), fc = r.meses_forecast || [];
+            const rango = ms => ms.length ? (ms.length > 1 ? `${CF_MESES_L[ms[0] - 1]}–${CF_MESES_L[ms[ms.length - 1] - 1]}` : CF_MESES_L[ms[0] - 1]) : "";
+            return [act.length ? `Cerrado (ACTUAL): ${rango(act)}` : "", fc.length ? `Forecast${r.forecast ? " " + escaparHTML(r.forecast.version || "") : ""} (meses abiertos): ${rango(fc)}` : "",
+              r.mes_en_precierre ? `Pre-Cierre: ${CF_MESES_L[r.mes_en_precierre - 1]}` : ""].filter(Boolean).join(" · ");
+          })()}</p>` : ""}
           ${up ? `<p class="subtitle" style="font-weight:600;">Gasto real al Pre-Cierre de ${CF_MESES_L[up.mes - 1]}${up.subido ? ` subido el ${new Date(up.subido).toLocaleDateString("es-CR", { weekday: "long", day: "numeric", month: "long" })}` : ""}${up.estado !== "pasado_a_final" ? " · el mes está a medias hasta el cierre" : ""}.</p>` : ""}
         </div>
       </div>
       <div class="filterbar" style="margin:6px 0 10px;">
         <select onchange="cfCambiar('anio', this.value)">${[hoy.getFullYear() - 1, hoy.getFullYear(), hoy.getFullYear() + 1].map(a => `<option ${a === s.anio ? "selected" : ""}>${a}</option>`).join("")}</select>
         <select onchange="cfCambiar('dept', this.value)" style="min-width:220px;">${(r ? r.departamentos : []).map(x => `<option value="${escaparAtributo(x.dept)}" ${x.dept === s.dept ? "selected" : ""}>${escaparHTML(x.dept)} · ${escaparHTML(x.nombre)}</option>`).join("")}</select>
-        <select onchange="cfCambiar('mes', this.value)">${CF_MESES_L.map((m, i) => `<option value="${i + 1}" ${i + 1 === s.mes ? "selected" : ""}>${m}${r && (r.meses_reales || []).includes(i + 1) ? "" : " (sin real)"}</option>`).join("")}</select>
+        <select onchange="cfCambiar('mes', this.value)">${CF_MESES_L.map((m, i) => `<option value="${i + 1}" ${i + 1 === s.mes ? "selected" : ""}>${m}${CF_ORIGEN[cfOrigenMes(r, i + 1)]}</option>`).join("")}</select>
       </div>
       <div class="filterbar" style="margin:0 0 14px;">
         ${subs.map(([k, t]) => `<button class="btn${s.sub === k ? " btn-primary" : ""}" onclick="cfCambiar('sub','${k}')">${t}</button>`).join("")}
@@ -8474,8 +8526,29 @@ function cfResumen(r, d, ytd) {
   let h = `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">
     ${cfTarjeta(`Budget OPEX ${CF_MESES_L[i]}`, cfUsd(x.presupuesto[i]))}
     ${cfTarjeta("OPEX que puede gastar", cfUsd(x.permitido[i]), `ocupación ${CF_FUENTE[r.ocupacion.fuente[i]] || ""} · factor ${r.ocupacion.factor[i].toFixed(2)}`)}
-    ${cfTarjeta("OPEX gastado", real ? cfUsd(x.gastado[i]) : "–", real ? `${cfPct(x.gastado[i], x.permitido[i])} de lo permitido` : "sin Pre-Cierre del mes", real ? cfNivel(x.gastado[i], x.permitido[i], umbral) : "")}
+    ${cfOrigenMes(r, s.mes) === "forecast"
+      ? cfTarjeta("OPEX forecast", cfUsd(x.gastado[i]), `mes abierto: sale del Forecast · ${cfPct(x.gastado[i], x.permitido[i])} de lo permitido`)
+      : cfTarjeta("OPEX gastado", real ? cfUsd(x.gastado[i]) : "–", real ? `${cfPct(x.gastado[i], x.permitido[i])} de lo permitido${cfOrigenMes(r, s.mes) === "precierre" ? " · Pre-Cierre a la fecha" : ""}` : "sin Pre-Cierre del mes", real ? cfNivel(x.gastado[i], x.permitido[i], umbral) : "")}
     ${cfTarjeta("OPEX acumulado del año", cfUsd(cfSuma(x.gastado, ytd)), `permitido ${cfUsd(cfSuma(x.permitido, ytd))} · ${cfPct(cfSuma(x.gastado, ytd), cfSuma(x.permitido, ytd))}`, ytd.length ? cfNivel(cfSuma(x.gastado, ytd), cfSuma(x.permitido, ytd), umbral) : "")}
+    ${x.costo ? (() => { const k = x.costo, ok = real && cfOrigenMes(r, s.mes) !== "forecast";
+      return cfTarjeta(`Costo de ventas ${CF_MESES_L[i]}`, real ? cfUsd(k.gastado[i]) : "–",
+          `puede gastar ${cfUsd(k.permitido[i])}${real ? " · " + cfPct(k.gastado[i], k.permitido[i]) : ""}${cfOrigenMes(r, s.mes) === "forecast" ? " · forecast" : ""} · Budget ${cfUsd(k.presupuesto[i])}`, ok ? cfNivel(k.gastado[i], k.permitido[i], umbral) : "")
+        + cfTarjeta("Costo de ventas acumulado", cfUsd(cfSuma(k.gastado, ytd)), `permitido ${cfUsd(cfSuma(k.permitido, ytd))} · ${cfPct(cfSuma(k.gastado, ytd), cfSuma(k.permitido, ytd))}`, ytd.length ? cfNivel(cfSuma(k.gastado, ytd), cfSuma(k.permitido, ytd), umbral) : ""); })() : ""}
+    ${(() => {
+      const pn = cfPorNoche(x, d, real ? [s.mes] : []), pb = cfPorNoche(x, d, [s.mes]);
+      const f = (d.noches_fuente || [])[i], dias = (d.noches_dias || [])[i];
+      const nota = pn.real == null ? (real ? "sin noches reales del mes" : "sin gasto real del mes")
+        : `${Math.round(pn.noches).toLocaleString("en-US")} noches${f === "daily" ? ` · Daily Report, ${dias} días` : f === "forecast" ? " · Forecast" : ""}`;
+      return cfTarjeta(`OPEX por noche ocupada ${CF_MESES_L[i]}`, pn.real == null ? "–" : cfUsd2(pn.real),
+        `Budget ${pb.budget == null ? "–" : cfUsd2(pb.budget)} · ${nota}`,
+        pn.real != null && pb.budget ? cfNivel(pn.real, pb.budget, umbral) : "");
+    })()}
+    ${(() => {
+      const pa = cfPorNoche(x, d, ytd);
+      return cfTarjeta("OPEX por noche ocupada · año", pa.real == null ? "–" : cfUsd2(pa.real),
+        `Budget ${cfPorNoche(x, d, pa.meses).budget == null ? "–" : cfUsd2(cfPorNoche(x, d, pa.meses).budget)} · ${pa.meses.length} meses con noches`,
+        pa.real != null && cfPorNoche(x, d, pa.meses).budget ? cfNivel(pa.real, cfPorNoche(x, d, pa.meses).budget, umbral) : "");
+    })()}
     ${cfTarjeta(`Headcount ${CF_MESES_L[i]}`, `${cfFte(x.headcount_presupuesto[i])} FTE`, x.personas_sdg != null ? `${x.personas_sdg} personas hoy en SDG` : "según el Budget")}
   </div>`;
   if (sig && (sig.salen.length || sig.entran.length)) {
@@ -8487,8 +8560,13 @@ function cfResumen(r, d, ytd) {
   h += `<div style="overflow-x:auto;margin-bottom:14px;"><table style="${CF_TABLA}">
     <tr><th style="${CF_THL}">${escaparHTML(x.nombre)} · OPEX</th>${CF_MESES.map(m => `<th style="${CF_TH}">${m}</th>`).join("")}<th style="${CF_TH}">Año</th></tr>
     ${[["Budget", x.presupuesto], ["Puede gastar", x.permitido], ["Gastado", x.gastado]].map(([t, xs]) => `<tr style="border-top:1px solid var(--border);">
-      <td style="${CF_TDL}">${t}</td>${xs.map((v, k) => `<td style="${CF_TD}${t === "Gastado" && r.meses_reales.includes(k + 1) ? cfTono(x.nivel[k]) : ""}">${t === "Gastado" && !r.meses_reales.includes(k + 1) ? "–" : cfUsd(v)}</td>`).join("")}
+      <td style="${CF_TDL}">${t === "Gastado" ? "Gastado <span style=\"font-weight:400;color:var(--muted);\">(F = forecast, P = pre-cierre)</span>" : t}</td>${xs.map((v, k) => { const o = cfOrigenMes(r, k + 1);
+        return `<td style="${CF_TD}${t === "Gastado" && o && o !== "forecast" ? cfTono(x.nivel[k]) : ""}${t === "Gastado" && o === "forecast" ? "font-style:italic;color:var(--muted);" : ""}">${t === "Gastado" && !o ? "–" : cfUsd(v)}${t === "Gastado" && o === "forecast" ? " F" : t === "Gastado" && o === "precierre" ? " P" : ""}</td>`; }).join("")}
       <td style="${CF_TD}font-weight:600;">${cfUsd(xs.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
+    ${[["Por noche ocupada · Budget", k => cfPorNoche(x, d, [k + 1]).budget], ["Por noche ocupada · real", k => r.meses_reales.includes(k + 1) ? cfPorNoche(x, d, [k + 1]).real : null]].map(([t, fn]) => `<tr style="border-top:1px solid var(--border);">
+      <td style="${CF_TDL}">${t}</td>${CF_MESES.map((_, k) => { const v = fn(k); const b = cfPorNoche(x, d, [k + 1]).budget;
+        return `<td style="${CF_TD}${t.endsWith("real") && v != null && b ? cfTono(cfNivel(v, b, umbral)) : ""}">${v == null ? "–" : cfUsd2(v)}</td>`; }).join("")}
+      <td style="${CF_TD}font-weight:600;">${(() => { const m = cfPorNoche(x, d, ytd).meses; const v = t.endsWith("real") ? cfPorNoche(x, d, m).real : cfPorNoche(x, d, m).budget; return v == null ? "–" : cfUsd2(v); })()}</td></tr>`).join("")}
     <tr style="border-top:1px solid var(--border);color:var(--muted);"><td style="${CF_TDL}">Headcount (FTE Budget)</td>${x.headcount_presupuesto.map(v => `<td style="${CF_TD}">${cfFte(v)}</td>`).join("")}<td></td></tr>
   </table></div>`;
   if (r.departamentos.length > 1) {
@@ -8603,38 +8681,99 @@ function cfSemanas(r, d) {
 }
 
 // ─────────── OPEX Checkbook ───────────
-function cfToggleCuenta(c) { const s = window._cf; s.abiertas = s.abiertas.includes(c) ? s.abiertas.filter(x => x !== c) : [...s.abiertas, c]; pintarControlesFin(); }
+function cfToggleCuenta(c) {
+  const s = window._cf;
+  s.abiertas = s.abiertas.includes(c) ? s.abiertas.filter(x => x !== c) : [...s.abiertas, c];
+  pintarControlesFin();
+  if (s.abiertas.includes(c)) cfPedirGasto(c);
+}
+
+// ─────────── Lo que se compró en una cuenta (del mayor de Integrity) ───────────
+// Owner, 2026-12-12: «que yo pueda darle click a la cuenta y me baje hasta el detalle
+// de lo que se ha comprado, hasta por vendor, factura y costo. Un summary de la cuenta»
+// y «detalle solo del mes en estudio, no quiero abrumar a nadie con tanta data».
+function cfClaveGasto(c) { const s = window._cf; return `${s.anio}|${s.dept}|${c}|${s.mes}`; }
+async function cfPedirGasto(c) {
+  const s = window._cf, k = cfClaveGasto(c);
+  s.gasto = s.gasto || {};
+  if (s.gasto[k]) return;
+  s.gasto[k] = { cargando: true };
+  try {
+    s.gasto[k] = await cfPedir(`${API}/api/controles-fin/depto/${encodeURIComponent(s.dept)}/cuenta/${encodeURIComponent(c)}?anio=${s.anio}&desde=${s.mes}&hasta=${s.mes}`);
+  } catch (e) { s.gasto[k] = { error: e.message }; }
+  pintarControlesFin();
+}
+function cfDetalleGasto(c) {
+  const s = window._cf, g = (s.gasto || {})[cfClaveGasto(c.cuenta)];
+  // Al cambiar de mes con la cuenta abierta, se pide el detalle del mes nuevo.
+  if (!g) setTimeout(() => cfPedirGasto(c.cuenta), 0);
+  let h = `<p style="margin:0 0 8px;"><strong>Lo comprado en ${escaparHTML(c.cuenta)} ${escaparHTML(c.nombre)} · ${CF_MESES_L[s.mes - 1]}</strong></p>`;
+  if (!g || g.cargando) return h + `<p class="subtitle">Buscando en el mayor…</p>`;
+  if (g.error) return h + cfCaja("rojo", escaparHTML(g.error));
+  if (!(g.meses_con_mayor || []).includes(s.mes))
+    return h + cfCaja("amarillo", `Todavía no está subido el mayor de ${CF_MESES_L[s.mes - 1]}: se sube en FinPlan → Pre-Cierre → Auditoría del mayor.`);
+  if (!g.lineas) return h + `<p class="subtitle">Sin movimientos en el mayor para esta cuenta en ${CF_MESES_L[s.mes - 1]}.</p>`;
+  const gastadoPc = c.gastado[s.mes - 1];
+  // El mayor viene en colones al TC de cada asiento y el Pre-Cierre al TC del mes:
+  // unos pocos por ciento de diferencia es eso, no un faltante.
+  const dif = Math.abs((g.total || 0) - gastadoPc) > Math.max(5, Math.abs(g.total || 0) * 0.05);
+  h += `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:8px;">
+      ${cfTarjeta("Total en el mayor", cfUsd2(g.total), `${g.lineas} líneas · ${g.proveedores.length} proveedores`)}
+      ${cfTarjeta("Gastado (Pre-Cierre)", cfUsd2(gastadoPc), dif ? "no coincide con el mayor: mes a medias o ajustes" : "coincide con el mayor", dif ? "amarillo" : "ok")}
+      ${g.proveedores[0] ? cfTarjeta("Proveedor principal", escaparHTML(g.proveedores[0].proveedor), `${cfUsd2(g.proveedores[0].total)} · ${g.total ? Math.round(g.proveedores[0].total / g.total * 100) : 0}% de la cuenta`) : ""}
+    </div>
+    <p style="font-weight:600;margin:6px 0;">Por proveedor</p>
+    <table style="${CF_TABLA}margin-bottom:10px;"><tr><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Qué compró</th><th style="${CF_TH}">Líneas</th><th style="${CF_TH}">Total</th><th style="${CF_TH}">%</th></tr>
+      ${g.proveedores.map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(p.proveedor)}</td><td style="${CF_TDL}color:var(--muted);">${escaparHTML(p.articulos.join(" · "))}</td><td style="${CF_TD}">${p.lineas}</td><td style="${CF_TD}">${cfUsd2(p.total)}</td><td style="${CF_TD}">${g.total ? Math.round(p.total / g.total * 100) + "%" : "–"}</td></tr>`).join("")}
+    </table>
+    <p style="font-weight:600;margin:6px 0;">Línea por línea${g.recortado ? ` (las primeras ${g.filas.length} de ${g.lineas})` : ""}</p>
+    <div style="max-height:360px;overflow:auto;"><table style="${CF_TABLA}"><tr><th style="${CF_THL}">Fecha</th><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Artículo</th><th style="${CF_THL}">Factura / doc.</th><th style="${CF_THL}">Sub-depto</th><th style="${CF_TH}">Monto</th></tr>
+      ${g.filas.map(f => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(f.fecha || "")}</td><td style="${CF_TDL}">${escaparHTML(f.proveedor || "")}</td><td style="${CF_TDL}">${escaparHTML(f.articulo || "")}</td><td style="${CF_TDL}">${escaparHTML(f.documento || (f.asiento ? "asiento " + f.asiento : ""))}</td><td style="${CF_TDL}">${escaparHTML(f.subdepto || "")}</td><td style="${CF_TD}">${cfUsd2(f.monto)}</td></tr>`).join("")}
+    </table></div>`;
+  return h;
+}
 function cfOpex(d, ytd) {
   const s = window._cf, i = s.mes - 1;
   const real = d.meses_reales.includes(s.mes);
-  const cuentas = d.cuentas;   // solo OPEX: el servidor no manda planilla ni costo de ventas
-  const tot = f => cuentas.reduce((a, c) => a + f(c), 0);
+  // Dos secciones: el costo de ventas (5xxx) — tickets, tours tercerizados, comida —
+  // y el OPEX (7xxx). La planilla no viene: se mira por headcount.
+  const costo = d.cuentas.filter(c => String(c.cuenta)[0] === "5");
+  const opex = d.cuentas.filter(c => String(c.cuenta)[0] === "7");
+  const fila = c => {
+    const ap = cfSuma(c.permitido, ytd), ag = cfSuma(c.gastado, ytd);
+    const ab = s.abiertas.includes(c.cuenta);
+    return `<tr style="border-top:1px solid var(--border);cursor:pointer;" onclick="cfToggleCuenta('${escaparAtributo(c.cuenta)}')">
+      <td style="${CF_TDL}">${ab ? "▾ " : "▸ "}${escaparHTML(c.cuenta)} ${escaparHTML(c.nombre)}</td>
+      <td style="${CF_TD}">${Math.round(c.pct_variable * 100) + "%"}</td>
+      <td style="${CF_TD}">${cfUsd(c.presupuesto[i])}</td><td style="${CF_TD}">${cfUsd(c.permitido[i])}</td>
+      <td style="${CF_TD}">${real ? cfUsd(c.gastado[i]) : "–"}</td>
+      <td style="${CF_TD}${real ? cfTono(c.nivel[i]) : ""}">${real ? cfPct(c.gastado[i], c.permitido[i]) : "–"}</td>
+      <td style="${CF_TD}">${cfUsd(ap)}</td><td style="${CF_TD}">${cfUsd(ag)}</td>
+      <td style="${CF_TD}${ytd.length ? cfTono(cfNivel(ag, ap, d.umbral)) : ""}">${cfPct(ag, ap)}</td>
+      <td style="${CF_TD}">${cfUsd(c.presupuesto.reduce((a, b) => a + b, 0))}</td></tr>
+      ${ab ? c.lineas_checkbook.map(l => `<tr style="color:var(--muted);"><td style="${CF_TDL}padding-left:28px;">${escaparHTML(l.detalle)} ${escaparHTML(l.descripcion || "(sin descripción)")}</td><td></td>
+        <td style="${CF_TD}">${cfUsd(l.meses[i])}</td><td colspan="6"></td><td style="${CF_TD}">${cfUsd(l.meses.reduce((a, b) => a + b, 0))}</td></tr>`).join("") : ""}
+      ${ab ? `<tr><td colspan="10" style="padding:10px 12px 16px 28px;background:var(--surface-2, rgba(0,0,0,0.03));">${cfDetalleGasto(c)}</td></tr>` : ""}`;
+  };
+  const total = (cs, titulo) => {
+    const tot = f => cs.reduce((a, c) => a + f(c), 0);
+    return `<tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}">${titulo}</td><td></td>
+      <td style="${CF_TD}">${cfUsd(tot(c => c.presupuesto[i]))}</td><td style="${CF_TD}">${cfUsd(tot(c => c.permitido[i]))}</td>
+      <td style="${CF_TD}">${real ? cfUsd(tot(c => c.gastado[i])) : "–"}</td><td style="${CF_TD}">${real ? cfPct(tot(c => c.gastado[i]), tot(c => c.permitido[i])) : "–"}</td>
+      <td style="${CF_TD}">${cfUsd(tot(c => cfSuma(c.permitido, ytd)))}</td><td style="${CF_TD}">${cfUsd(tot(c => cfSuma(c.gastado, ytd)))}</td>
+      <td style="${CF_TD}">${cfPct(tot(c => cfSuma(c.gastado, ytd)), tot(c => cfSuma(c.permitido, ytd)))}</td>
+      <td style="${CF_TD}">${cfUsd(tot(c => c.presupuesto.reduce((a, b) => a + b, 0)))}</td></tr>`;
+  };
+  const titulo = t => `<tr><td colspan="10" style="${CF_TDL}padding-top:14px;font-weight:700;">${t}</td></tr>`;
   return `<div class="filterbar" style="margin:0 0 8px;">
-      <span class="subtitle">Cuentas OPEX (7xxx) del departamento. Tocá una cuenta para ver las líneas del checkbook del Budget. El gasto real llega por cuenta.</span></div>
+      <span class="subtitle">${costo.length ? "Costo de ventas (5xxx) y cuentas OPEX (7xxx)" : "Cuentas OPEX (7xxx)"} del departamento. Tocá una cuenta para ver lo que planeó el Budget y lo que se compró: por proveedor y factura, del mayor.</span></div>
     <div style="overflow-x:auto;"><table style="${CF_TABLA}">
       <tr><th style="${CF_THL}">Cuenta</th><th style="${CF_TH}">% var.</th><th style="${CF_TH}">Budget ${CF_MESES[i]}</th><th style="${CF_TH}">Puede gastar</th><th style="${CF_TH}">Gastado</th><th style="${CF_TH}">%</th>
         <th style="${CF_TH}">Acum. permitido</th><th style="${CF_TH}">Acum. gastado</th><th style="${CF_TH}">%</th><th style="${CF_TH}">Budget año</th></tr>
-      ${cuentas.map(c => {
-        const ap = cfSuma(c.permitido, ytd), ag = cfSuma(c.gastado, ytd);
-        const ab = s.abiertas.includes(c.cuenta);
-        return `<tr style="border-top:1px solid var(--border);cursor:pointer;" onclick="cfToggleCuenta('${escaparAtributo(c.cuenta)}')">
-          <td style="${CF_TDL}">${c.lineas_checkbook.length ? (ab ? "▾ " : "▸ ") : ""}${escaparHTML(c.cuenta)} ${escaparHTML(c.nombre)}</td>
-          <td style="${CF_TD}">${Math.round(c.pct_variable * 100) + "%"}</td>
-          <td style="${CF_TD}">${cfUsd(c.presupuesto[i])}</td><td style="${CF_TD}">${cfUsd(c.permitido[i])}</td>
-          <td style="${CF_TD}">${real ? cfUsd(c.gastado[i]) : "–"}</td>
-          <td style="${CF_TD}${real ? cfTono(c.nivel[i]) : ""}">${real ? cfPct(c.gastado[i], c.permitido[i]) : "–"}</td>
-          <td style="${CF_TD}">${cfUsd(ap)}</td><td style="${CF_TD}">${cfUsd(ag)}</td>
-          <td style="${CF_TD}${ytd.length ? cfTono(cfNivel(ag, ap, d.umbral)) : ""}">${cfPct(ag, ap)}</td>
-          <td style="${CF_TD}">${cfUsd(c.presupuesto.reduce((a, b) => a + b, 0))}</td></tr>
-          ${ab ? c.lineas_checkbook.map(l => `<tr style="color:var(--muted);"><td style="${CF_TDL}padding-left:28px;">${escaparHTML(l.detalle)} ${escaparHTML(l.descripcion || "(sin descripción)")}</td><td></td>
-            <td style="${CF_TD}">${cfUsd(l.meses[i])}</td><td colspan="6"></td><td style="${CF_TD}">${cfUsd(l.meses.reduce((a, b) => a + b, 0))}</td></tr>`).join("") : ""}`;
-      }).join("")}
-      <tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}">Total</td><td></td>
-        <td style="${CF_TD}">${cfUsd(tot(c => c.presupuesto[i]))}</td><td style="${CF_TD}">${cfUsd(tot(c => c.permitido[i]))}</td>
-        <td style="${CF_TD}">${real ? cfUsd(tot(c => c.gastado[i])) : "–"}</td><td style="${CF_TD}">${real ? cfPct(tot(c => c.gastado[i]), tot(c => c.permitido[i])) : "–"}</td>
-        <td style="${CF_TD}">${cfUsd(tot(c => cfSuma(c.permitido, ytd)))}</td><td style="${CF_TD}">${cfUsd(tot(c => cfSuma(c.gastado, ytd)))}</td>
-        <td style="${CF_TD}">${cfPct(tot(c => cfSuma(c.gastado, ytd)), tot(c => cfSuma(c.permitido, ytd)))}</td>
-        <td style="${CF_TD}">${cfUsd(tot(c => c.presupuesto.reduce((a, b) => a + b, 0)))}</td></tr>
+      ${costo.length ? titulo("Costo de ventas") + costo.map(fila).join("") + total(costo, "Total costo de ventas") + titulo("OPEX") : ""}
+      ${opex.map(fila).join("")}
+      ${total(opex, costo.length ? "Total OPEX" : "Total")}
+      ${costo.length ? total([...costo, ...opex], "Total costo + OPEX") : ""}
     </table></div>`;
 }
 
@@ -8754,6 +8893,148 @@ function cfAyb() {
         <td style="${CF_TDL}">${puede ? `<input type="text" maxlength="300" value="${escaparAtributo(x.nota || "")}" data-fecha="${x.fecha}" data-campo="nota" style="width:160px;" onchange="cfGuardarCosto('${x.fecha}')">` : escaparHTML(x.nota || "")}</td></tr>`).join("")}
     </table></div>
     <p class="subtitle" style="margin-top:8px;">El ingreso es el del Daily Report (alimentos y bebidas, sin misceláneos). El costo se anota en dólares, por día; se guarda al salir de la casilla. Verde/rojo contra el % del Budget del mes.</p>`;
+}
+
+// ─────────── Indicadores diarios por departamento (owner, 2026-12-12) ───────────
+// «Agregar bastantes indicadores»: Rooms ve el housekeeping del día (estado de Opera y
+// créditos), Lavandería anota los kilos lavados por día y por departamento, y
+// Utilities lleva el tanque de diésel de la planta (lectura diaria; lo comprado sale
+// de las boletas de combustible).
+const CF_IND = {
+  "0110": { titulo: "Housekeeping del día", ruta: "housekeeping" },
+  "0161": { titulo: "Kilos lavados", ruta: "kilos" },
+  "0210": { titulo: "Diésel de planta", ruta: "diesel" },
+};
+function cfClaveInd() { const s = window._cf; return `${s.dept}|${s.anio}|${s.mes}`; }
+async function cfCargarInd() {
+  const s = window._cf, cfg = CF_IND[s.dept], clave = cfClaveInd();
+  s.ind = { clave, cargando: true }; pintarControlesFin();
+  try { s.ind = { clave, ...(await cfPedir(`${API}/api/controles-fin/${cfg.ruta}?anio=${s.anio}&mes=${s.mes}`)) }; }
+  catch (e) { s.ind = { clave, error: e.message }; }
+}
+function cfIndicador() {
+  const s = window._cf, x = s.ind;
+  if (!x || x.cargando) return `<p class="subtitle">Cargando…</p>`;
+  if (x.error) return cfCaja("rojo", escaparHTML(x.error));
+  return s.dept === "0110" ? cfHk(x) : s.dept === "0161" ? cfKilosVista(x) : cfDiesel(x);
+}
+const cfNum = (v, dec = 0) => v == null ? "–" : Number(v).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+const cfDia = f => `${f.slice(8)}/${f.slice(5, 7)}`;
+
+function cfKilosVista(x) {
+  const s = window._cf, d = s.det || {};
+  const puede = puedeEscribir("controles_fin");
+  const pasados = x.dias.filter(f => !f.futuro);
+  const personas = (d.personas_sdg || []).length;
+  // Costo por kilo: lo gastado por Lavandería en el mes (Pre-Cierre o ACTUAL) entre los kilos.
+  const gastado = s.res && (s.res.departamentos.find(z => z.dept === "0161") || {}).gastado;
+  const gMes = gastado && (s.res.meses_reales || []).includes(s.mes) ? gastado[s.mes - 1] : null;
+  const prom = x.dias_anotados ? x.total / x.dias_anotados : null;
+  const inp = (f, a, v) => puede
+    ? `<input type="number" step="0.1" min="0" inputmode="decimal" value="${v == null ? "" : v}" style="width:70px;text-align:right;" data-kfecha="${f}" data-karea="${a}" onchange="cfGuardarKilos('${f}')">`
+    : cfNum(v, 1);
+  return `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+      ${cfTarjeta(`Kilos ${CF_MESES_L[s.mes - 1]}`, cfNum(x.total, 0), `${x.dias_anotados} día(s) anotados`)}
+      ${cfTarjeta("Promedio por día", prom == null ? "–" : cfNum(prom, 0) + " kg", "solo días anotados")}
+      ${cfTarjeta("Kg por noche ocupada", x.kg_hab_por_noche == null ? "–" : cfNum(x.kg_hab_por_noche, 1), "Rooms + Villas ÷ habitaciones ocupadas")}
+      ${cfTarjeta("Kg por persona por día", prom != null && personas ? cfNum(prom / personas, 0) : "–", personas ? `${personas} persona(s) de Lavandería en planilla` : "sin personas de Lavandería en SDG")}
+      ${cfTarjeta("Costo por kilo", gMes != null && x.total ? cfUsd2(gMes / x.total) : "–", gMes != null ? `OPEX + costo del mes ${cfUsd(gMes)} ÷ kilos` : "sin gasto real del mes")}
+    </div>
+    <div style="overflow-x:auto;"><table style="${CF_TABLA}">
+      <tr><th style="${CF_THL}">Día</th>${x.areas.map(a => `<th style="${CF_TH}">${escaparHTML(a.nombre)}</th>`).join("")}<th style="${CF_TH}">Total día</th><th style="${CF_TH}">Acumulado</th><th style="${CF_TH}">Kg/noche</th></tr>
+      ${pasados.map(f => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${cfDia(f.fecha)}</td>
+        ${x.areas.map(a => `<td style="${CF_TD}">${inp(f.fecha, a.clave, f.kilos[a.clave])}</td>`).join("")}
+        <td style="${CF_TD}font-weight:600;">${f.anotado ? cfNum(f.total, 1) : "–"}</td><td style="${CF_TD}">${cfNum(f.acum_total, 0)}</td>
+        <td style="${CF_TD}">${f.kg_por_noche == null ? "–" : cfNum(f.kg_por_noche, 1)}</td></tr>`).join("")}
+      <tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}">Total</td>${x.areas.map(a => `<td style="${CF_TD}">${cfNum(x.acum[a.clave], 0)}</td>`).join("")}<td style="${CF_TD}">${cfNum(x.total, 0)}</td><td></td><td></td></tr>
+    </table></div>
+    <p class="subtitle" style="margin-top:8px;">Kilos por día y por departamento; se guarda al salir de la casilla. En blanco borra lo anotado. «Kg/noche» = Rooms + Villas ÷ habitaciones ocupadas de esa noche (reservas).</p>`;
+}
+async function cfGuardarKilos(fecha) {
+  const kilos = {};
+  document.querySelectorAll(`[data-kfecha="${fecha}"]`).forEach(el => { kilos[el.dataset.karea] = el.value; });
+  const r = await fetchAuth(`${API}/api/controles-fin/kilos/${fecha}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kilos }) });
+  if (!r.ok) { let m = "No se pudo guardar"; try { m = (await r.json()).detail || m; } catch (e) {} avisar(m, true); return; }
+  avisar("Guardado");
+  await cfCargarInd(); pintarControlesFin();
+}
+
+function cfHk(x) {
+  const s = window._cf, a = x.actual, admin = s.res && s.res.es_admin;
+  const pasados = x.dias.filter(f => !f.futuro);
+  const conCred = pasados.filter(f => f.creditos != null);
+  const prom = conCred.length ? x.creditos_mes / conCred.length : null;
+  let h = x.error_opera ? cfCaja("amarillo", `Opera no contestó ahora (${escaparHTML(x.error_opera)}): se muestra la última foto guardada.`) : "";
+  if (a) {
+    const est = a.estados || {};
+    h += `<p class="subtitle" style="font-weight:600;">Estado de las habitaciones según Opera · ${cfDia(a.fecha)} ${a.leido_en ? "· leído " + escaparHTML(a.leido_en.slice(11, 16)) + " UTC" : ""}</p>
+      <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">
+        ${cfTarjeta("Sucias", cfNum((est.Dirty || 0) + (est.Pickup || 0)), a.sucias.length ? a.sucias.join(", ") : "ninguna", (est.Dirty || 0) + (est.Pickup || 0) ? "amarillo" : "ok")}
+        ${cfTarjeta("Bloqueadas", cfNum(a.bloqueadas.length), a.bloqueadas.map(b => `${b.habitacion} (${b.estado.toLowerCase()})`).join(", ") || "ninguna", a.bloqueadas.length ? "rojo" : "ok")}
+        ${cfTarjeta("Limpias / inspeccionadas", `${cfNum(est.Clean || 0)} / ${cfNum(est.Inspected || 0)}`)}
+        ${cfTarjeta("Ocupadas / vacías", `${cfNum(a.ocupadas)} / ${cfNum(a.vacias)}`, `${a.habitaciones} habitaciones en Opera`)}
+        ${cfTarjeta("Créditos de hoy", a.creditos == null ? "–" : cfNum(a.creditos, 1), `salida ${x.peso_salida} · estadía ${x.peso_estadia}`)}
+      </div>
+      <p style="font-weight:600;margin:10px 0 4px;">Por sección de camarera (Opera)</p>
+      <table style="${CF_TABLA}max-width:640px;"><tr><th style="${CF_THL}">Sección</th><th style="${CF_TH}">Habitaciones</th><th style="${CF_TH}">Créditos</th><th style="${CF_TH}">Sucias</th><th style="${CF_TH}">Bloqueadas</th></tr>
+        ${a.secciones.map(c => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(c.seccion)}</td><td style="${CF_TD}">${c.habitaciones}</td><td style="${CF_TD}">${cfNum(c.creditos, 1)}</td><td style="${CF_TD}">${c.sucias}</td><td style="${CF_TD}">${c.bloqueadas}</td></tr>`).join("")}
+      </table>`;
+  } else h += cfCaja("amarillo", "Todavía no hay una foto de Opera para este mes.");
+  h += `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-top:12px;">
+      ${cfTarjeta(`Créditos ${CF_MESES_L[s.mes - 1]}`, cfNum(x.creditos_mes, 1), `${conCred.length} día(s)`)}
+      ${cfTarjeta("Promedio por día", prom == null ? "–" : cfNum(prom, 1), "salidas × peso + estadías × peso")}
+    </div>
+    ${admin ? `<p class="subtitle">Peso de los créditos: salida <input type="number" step="0.1" min="0" max="5" id="cf-peso-salida" value="${x.peso_salida}" style="width:60px;"> · estadía <input type="number" step="0.1" min="0" max="5" id="cf-peso-estadia" value="${x.peso_estadia}" style="width:60px;"> <button class="btn" style="padding:3px 10px;" onclick="cfGuardarPesos()">Guardar</button></p>` : ""}
+    <div style="overflow-x:auto;"><table style="${CF_TABLA}">
+      <tr><th style="${CF_THL}">Día</th><th style="${CF_TH}">Ocupadas</th><th style="${CF_TH}">Llegadas</th><th style="${CF_TH}">Salidas</th><th style="${CF_TH}">Estadías</th><th style="${CF_TH}">Créditos</th><th style="${CF_TH}">Sucias (mañana)</th><th style="${CF_TH}">Bloqueadas (mañana)</th></tr>
+      ${x.dias.map(f => `<tr style="border-top:1px solid var(--border);${f.futuro ? "color:var(--muted);font-style:italic;" : ""}"><td style="${CF_TDL}">${cfDia(f.fecha)}${f.futuro ? " (reservas)" : ""}</td>
+        <td style="${CF_TD}">${cfNum(f.ocupadas)}</td><td style="${CF_TD}">${cfNum(f.llegadas)}</td><td style="${CF_TD}">${cfNum(f.salidas)}</td><td style="${CF_TD}">${cfNum(f.estadias)}</td>
+        <td style="${CF_TD}font-weight:600;">${cfNum(f.creditos, 1)}</td>
+        <td style="${CF_TD}">${f.foto ? cfNum((f.foto.estados.Dirty || 0) + (f.foto.estados.Pickup || 0)) : "–"}</td><td style="${CF_TD}">${f.foto ? cfNum(f.foto.bloqueadas) : "–"}</td></tr>`).join("")}
+    </table></div>
+    <p class="subtitle" style="margin-top:8px;">Créditos = salidas × ${x.peso_salida} + estadías × ${x.peso_estadia}, de las reservas (los días que vienen salen de lo reservado). Sucias y bloqueadas: la primera foto del día de Opera, que se guarda cada media hora.</p>`;
+  return h;
+}
+async function cfGuardarPesos() {
+  const cuerpo = { salida: document.getElementById("cf-peso-salida").value, estadia: document.getElementById("cf-peso-estadia").value };
+  const r = await fetchAuth(`${API}/api/controles-fin/housekeeping/pesos`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) });
+  if (!r.ok) { let m = "No se pudo guardar"; try { m = (await r.json()).detail || m; } catch (e) {} avisar(m, true); return; }
+  avisar("Guardado");
+  await cfCargarInd(); pintarControlesFin();
+}
+
+function cfDiesel(x) {
+  const s = window._cf, puede = puedeEscribir("controles_fin");
+  const pasados = x.dias.filter(f => !f.futuro);
+  const u = x.ultima_lectura;
+  return `${x.sin_medida.length ? cfCaja("amarillo", `Boletas de diésel sin la medida en el nombre (no se pueden sumar): ${escaparHTML(x.sin_medida.join(" · "))}`) : ""}
+    <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+      ${cfTarjeta("En el tanque (estimado)", x.saldo_estimado == null ? "–" : cfNum(x.saldo_estimado) + " L", u ? `última lectura ${cfDia(u.fecha)}: ${cfNum(u.litros)} L + lo comprado después` : "sin lecturas todavía")}
+      ${cfTarjeta(`Comprado ${CF_MESES_L[s.mes - 1]}`, cfNum(x.comprado_mes) + " L", "boletas de combustible, renglones de diésel")}
+      ${cfTarjeta("Consumo del mes", cfNum(x.consumo_mes) + " L", `${x.dias_cubiertos} día(s) entre lecturas`)}
+      ${cfTarjeta("Promedio por día", x.promedio_diario == null ? "–" : cfNum(x.promedio_diario) + " L")}
+      ${cfTarjeta("Litros por noche ocupada", x.litros_por_noche == null ? "–" : cfNum(x.litros_por_noche, 1))}
+      ${cfTarjeta("Autonomía", x.autonomia_dias == null ? "–" : cfNum(x.autonomia_dias, 1) + " días", "al consumo promedio", x.autonomia_dias != null && x.autonomia_dias < 7 ? "rojo" : "")}
+    </div>
+    <div style="overflow-x:auto;"><table style="${CF_TABLA}max-width:820px;">
+      <tr><th style="${CF_THL}">Día</th><th style="${CF_TH}">Comprado (L)</th><th style="${CF_TH}">Lectura del tanque (L)</th><th style="${CF_TH}">Consumo (L)</th><th style="${CF_THL}">Nota</th></tr>
+      ${pasados.map(f => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${cfDia(f.fecha)}</td>
+        <td style="${CF_TD}">${f.comprado ? cfNum(f.comprado) : ""}</td>
+        <td style="${CF_TD}">${puede ? `<input type="number" step="1" min="0" inputmode="decimal" value="${f.lectura == null ? "" : f.lectura}" style="width:90px;text-align:right;" data-dfecha="${f.fecha}" data-dcampo="litros" onchange="cfGuardarDiesel('${f.fecha}')">` : cfNum(f.lectura)}</td>
+        <td style="${CF_TD}${f.consumo != null && f.consumo < 0 ? cfTono("rojo") : ""}">${f.consumo == null ? "" : cfNum(f.consumo) + (f.dias > 1 ? ` <span style="color:var(--muted);">(${f.dias} días)</span>` : "")}</td>
+        <td style="${CF_TDL}">${puede ? `<input type="text" maxlength="300" value="${escaparAtributo(f.nota || "")}" data-dfecha="${f.fecha}" data-dcampo="nota" style="width:200px;" onchange="cfGuardarDiesel('${f.fecha}')">` : escaparHTML(f.nota || "")}</td></tr>`).join("")}
+    </table></div>
+    <p class="subtitle" style="margin-top:8px;">Se anota cada día la lectura del tanque de la planta en litros. Consumo = lectura anterior + lo comprado desde entonces − lectura de hoy. Lo comprado sale de las boletas de combustible (renglones de diésel, galones × 3,785). Un consumo negativo (en rojo) quiere decir que entró diésel que no tiene boleta, o una lectura mal tomada.</p>`;
+}
+async function cfGuardarDiesel(fecha) {
+  const val = c => { const el = document.querySelector(`[data-dfecha="${fecha}"][data-dcampo="${c}"]`); return el ? el.value : null; };
+  const r = await fetchAuth(`${API}/api/controles-fin/diesel/${fecha}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ litros: val("litros"), nota: val("nota") || "" }) });
+  if (!r.ok) { let m = "No se pudo guardar"; try { m = (await r.json()).detail || m; } catch (e) {} avisar(m, true); return; }
+  avisar("Guardado");
+  await cfCargarInd(); pintarControlesFin();
 }
 
 async function cfGuardarCosto(fecha) {

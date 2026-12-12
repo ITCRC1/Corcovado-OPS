@@ -9861,6 +9861,27 @@ def controles_fin_depto(dept: str, anio: int, user: dict = Depends(exige("contro
         _cf_error(e)
 
 
+@app.get("/api/controles-fin/depto/{dept}/cuenta/{cuenta}")
+def controles_fin_cuenta(dept: str, cuenta: str, anio: int, desde: int = 1, hasta: int = 12,
+                         user: dict = Depends(exige("controles_fin"))):
+    """El detalle de una cuenta OPEX del departamento: proveedores y líneas del mayor."""
+    import controles_fin as cf
+    if not dept.isalnum() or not 1 <= desde <= hasta <= 12:
+        raise HTTPException(status_code=422, detail="Departamento o meses inválidos.")
+    conn = get_connection()
+    try:
+        if not cf.puede_ver_depto(conn, user, dept):
+            raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
+    finally:
+        conn.close()
+    try:
+        return cf.gasto_de_cuenta(anio, dept, cuenta, desde, hasta)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        _cf_error(e)
+
+
 @app.get("/api/controles-fin/semanas")
 def controles_fin_semanas(anio: int, user: dict = Depends(exige("controles_fin"))):
     import controles_fin as cf
@@ -9914,6 +9935,136 @@ def controles_fin_comps(user: dict = Depends(current_user)):
         return {"dias": []}
     finally:
         conn.close()
+
+
+# ─────────── Indicadores diarios por departamento (owner, 2026-12-12) ───────────
+# Kilos lavados (Lavandería), housekeeping del día (Rooms) y diésel de planta
+# (Utilities). Cada uno lo ve quien tiene ese departamento asignado; ver indicadores.py.
+def _ind_depto(conn, user, dept, nombre):
+    import controles_fin as cf
+    if not cf.puede_ver_depto(conn, user, dept):
+        raise HTTPException(status_code=403, detail=f"{nombre} no está asignado a tu usuario.")
+
+
+def _ind_mes(mes):
+    if not 1 <= mes <= 12:
+        raise HTTPException(status_code=422, detail="Mes inválido.")
+
+
+@app.get("/api/controles-fin/kilos")
+def controles_fin_kilos(anio: int, mes: int, user: dict = Depends(exige("controles_fin"))):
+    import indicadores as ind
+    _ind_mes(mes)
+    conn = get_connection()
+    try:
+        _ind_depto(conn, user, ind.DEPTO_LAVANDERIA, "Lavandería")
+        return ind.kilos_del_mes(conn, anio, mes)
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/kilos/{fecha}")
+def controles_fin_kilos_guardar(fecha: str, payload: dict,
+                                user: dict = Depends(exige("controles_fin", escribir=True))):
+    import indicadores as ind
+    conn = get_connection()
+    try:
+        _ind_depto(conn, user, ind.DEPTO_LAVANDERIA, "Lavandería")
+        try:
+            ind.guardar_kilos(conn, fecha, payload.get("kilos") or {}, user.get("username") or "")
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e) or "Valor inválido.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@app.get("/api/controles-fin/housekeeping")
+def controles_fin_housekeeping(anio: int, mes: int, user: dict = Depends(exige("controles_fin"))):
+    import indicadores as ind
+    _ind_mes(mes)
+    conn = get_connection()
+    try:
+        _ind_depto(conn, user, ind.DEPTO_ROOMS, "Rooms")
+        return ind.housekeeping_del_mes(conn, anio, mes)
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/housekeeping/pesos")
+def controles_fin_housekeeping_pesos(payload: dict, user: dict = Depends(exige("controles_fin", escribir=True))):
+    import controles_fin as cf
+    import indicadores as ind
+    if not cf.es_admin(user):
+        raise HTTPException(status_code=403, detail="Solo gerencia cambia el peso de los créditos.")
+    conn = get_connection()
+    try:
+        try:
+            ind.guardar_pesos(conn, payload.get("salida"), payload.get("estadia"))
+        except (TypeError, ValueError) as e:
+            raise HTTPException(status_code=422, detail=str(e) or "Valor inválido.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@app.get("/api/controles-fin/diesel")
+def controles_fin_diesel(anio: int, mes: int, user: dict = Depends(exige("controles_fin"))):
+    import indicadores as ind
+    _ind_mes(mes)
+    conn = get_connection()
+    try:
+        _ind_depto(conn, user, ind.DEPTO_UTILITIES, "Utilities")
+        return ind.diesel_del_mes(conn, anio, mes)
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/diesel/{fecha}")
+def controles_fin_diesel_guardar(fecha: str, payload: dict,
+                                 user: dict = Depends(exige("controles_fin", escribir=True))):
+    import indicadores as ind
+    conn = get_connection()
+    try:
+        _ind_depto(conn, user, ind.DEPTO_UTILITIES, "Utilities")
+        try:
+            ind.guardar_lectura(conn, fecha, payload.get("litros"), payload.get("nota") or "",
+                                user.get("username") or "")
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e) or "Valor inválido.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+def _foto_housekeeping_periodica():
+    """Cada media hora guarda el estado de housekeeping de Opera: así la primera foto
+    del día (la carga de la mañana) existe aunque nadie abra la pantalla."""
+    import time as _time
+    import indicadores as ind
+    _time.sleep(90)
+    while True:
+        try:
+            ind.foto_periodica(get_connection)
+        except Exception as e:
+            print(f"[housekeeping] no se pudo leer Opera: {type(e).__name__}: {str(e)[:160]}")
+        _time.sleep(30 * 60)
+
+
+def _arrancar_foto_housekeeping():
+    import threading
+    try:
+        import opera_cloud as oc
+        if oc._faltantes():
+            return
+    except Exception:
+        return
+    if os.environ.get("PRUEBAS") or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    threading.Thread(target=_foto_housekeeping_periodica, daemon=True).start()
+
+
+_arrancar_foto_housekeeping()
 
 
 @app.get("/api/controles-fin/areas")

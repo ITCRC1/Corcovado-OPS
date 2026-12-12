@@ -155,15 +155,67 @@ def detalle(anio: int, dept: str, ver_nombres: bool = False) -> dict:
     viajarían al navegador del gerente.
     """
     d = dict(finplan(f"/control-budget-servicio/{anio}/dept/{dept}/"))
-    # La plata que el gerente controla es solo OPEX (7xxx). La planilla se mira por
-    # headcount y el costo de ventas por su indicador (food/beverage cost): esas
-    # cuentas no viajan a esta pantalla. Owner, 2026-12-11: «ellos deben preocuparse
-    # solo por OPEX, y en la nómina solo deben ver el headcount».
-    d["cuentas"] = [c for c in d.get("cuentas") or [] if str(c.get("cuenta", ""))[:1] == CLASE_OPEX]
+    # La plata que el gerente controla: OPEX (7xxx) y su costo de ventas (5xxx), cada
+    # uno en su sección. La planilla se mira por headcount y no viaja a esta pantalla.
+    # Owner, 2026-12-11: «ellos deben preocuparse solo por OPEX, y en la nómina solo
+    # deben ver el headcount»; 2026-12-12: «en Cafetería hay que meter el costo de
+    # alimentos, en Transporte y Tours hay que meter el costo».
+    d["cuentas"] = [c for c in d.get("cuentas") or [] if str(c.get("cuenta", ""))[:1] in CLASES_CONTROLABLES]
+    d["noches_reales"], d["noches_fuente"], d["noches_dias"] = noches_reales(anio, (d.get("ocupacion") or {}).get("real"))
+    for m in d.get("meses_forecast") or []:   # un mes abierto: gasto y noches del Forecast
+        if d["noches_fuente"][m - 1] == "actual":
+            d["noches_fuente"][m - 1] = "forecast"
     return d if ver_nombres else sin_nombres(d)
 
 
+def gasto_de_cuenta(anio: int, dept: str, cuenta: str, desde: int, hasta: int) -> dict:
+    """Lo que se compró en una cuenta OPEX o de costo: por proveedor y línea por línea, del mayor.
+
+    Owner, 2026-12-12: «que yo pueda darle click a la cuenta y me baje hasta el
+    detalle… por vendor, factura y costo». Solo OPEX (7xxx) y costo de ventas (5xxx),
+    las únicas que esta pantalla muestra. El mes o el acumulado del año: el mayor se sube por mes y
+    la respuesta dice qué meses lo tienen.
+    """
+    if not (cuenta.isdigit() and cuenta[:1] in CLASES_CONTROLABLES):
+        raise ValueError("Solo cuentas OPEX (7xxx) o de costo de ventas (5xxx).")
+    return finplan(f"/control-budget-servicio/{anio}/dept/{dept}/cuenta/{cuenta}/?desde={desde}&hasta={hasta}")
+
+
+def noches_reales(anio: int, de_finplan: list | None) -> tuple[list, list, list]:
+    """Noches ocupadas reales por mes, para el costo por noche ocupada.
+
+    Owner, 2026-12-12: «rooms… costo por habitación ocupada». Manda la del ACTUAL de
+    FinPlan; donde no hay (el Pre-Cierre no trae noches), las del Daily Report, solo
+    de los días que YA PASARON: así un mes a medias compara el gasto de esos días
+    contra las noches de esos mismos días. (noches, fuente, días contados) por mes.
+    """
+    noches = [None] * 12
+    fuente = [""] * 12
+    dias = [0] * 12
+    for i, v in enumerate(de_finplan or []):
+        if v:
+            noches[i], fuente[i], dias[i] = float(v), "actual", calendar.monthrange(anio, i + 1)[1]
+    if not DAILYOPS_URL:
+        return noches, fuente, dias
+    try:
+        heat = dailyops(f"/ontb/heatmap?year={anio}")
+    except Exception:   # noqa: BLE001 — sin Daily Report queda lo de FinPlan
+        return noches, fuente, dias
+    hoy = reloj.hoy()
+    for m in heat.get("months", []):
+        i = int(m["month"]) - 1
+        if not 0 <= i < 12 or noches[i] is not None:
+            continue
+        pasados = [d for d in m.get("days", []) if date(anio, i + 1, int(d["day"])) < hoy]
+        if pasados:
+            noches[i] = float(sum(d.get("sold") or 0 for d in pasados))
+            fuente[i], dias[i] = "daily", len(pasados)
+    return noches, fuente, dias
+
+
 CLASE_OPEX = "7"
+CLASE_COSTO = "5"
+CLASES_CONTROLABLES = (CLASE_COSTO, CLASE_OPEX)
 
 
 _NOMBRES = ("nombre", "apellidos")

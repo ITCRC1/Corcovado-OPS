@@ -177,11 +177,57 @@ def un_gerente_no_recibe_nombres(c):
     c.cierto("PEREZ" not in gerente and "JUAN" not in gerente, "el gerente no recibe ningún nombre")
     c.cierto("COCINERO" in gerente, "el gerente sí recibe el puesto")
     c.cierto("PEREZ" in admin, "quien administra ve el nombre")
-    # Owner 2026-12-11: «ellos deben preocuparse solo por OPEX, y en la nómina solo
-    # deben ver el headcount». Ni la planilla en plata ni el costo de ventas viajan.
+    # Owner 2026-12-11: «en la nómina solo deben ver el headcount»: la planilla en
+    # plata no viaja. 2026-12-12: el costo de ventas sí, en su propia sección.
     for quien, texto in (("gerente", gerente), ("administrador", admin)):
-        c.cierto("7065" in texto and "6000" not in texto and "5101" not in texto,
-                 f"al {quien} le llegan solo cuentas OPEX (7xxx)")
+        c.cierto("7065" in texto and "5101" in texto and "6000" not in texto,
+                 f"al {quien} le llegan OPEX y costo de ventas, sin planilla")
+
+
+def las_noches_reales_cuentan_solo_dias_pasados(c):
+    """Owner 2026-12-12: «rooms… costo por habitación ocupada». Manda el ACTUAL de
+    FinPlan; si falta, el Daily Report, solo con los días que ya pasaron (un mes a
+    medias se compara contra las noches de esos mismos días, no del mes entero)."""
+    cf = _preparar()
+    import reloj
+    hoy = reloj.hoy()
+    original = cf.dailyops
+    cf.dailyops = lambda ruta, segundos=600: {"months": [
+        {"month": hoy.month, "days": [{"day": d, "sold": 10} for d in range(1, 29)]},
+        {"month": 1 if hoy.month != 1 else 2, "days": [{"day": 1, "sold": 999}]}]}
+    try:
+        noches, fuente, dias = cf.noches_reales(hoy.year, [500.0] + [None] * 11)
+    finally:
+        cf.dailyops = original
+    i = hoy.month - 1
+    pasados = min(28, hoy.day - 1)
+    c.cierto(noches[i] == (10.0 * pasados if pasados else None), "el mes en curso suma solo los días ya pasados")
+    c.cierto(fuente[i] == ("daily" if pasados else ""), "y dice que salió del Daily Report")
+    if hoy.month != 1:
+        c.cierto(noches[0] == 500.0 and fuente[0] == "actual", "donde FinPlan tiene el real, manda FinPlan")
+
+
+def el_detalle_de_compras_es_solo_opex_y_del_mes(c):
+    """Owner 2026-12-12: detalle por proveedor y factura, «solo del mes en estudio».
+    Se pide un solo mes y solo de cuentas OPEX (7xxx)."""
+    cf = _preparar()
+    pedidas = []
+    original = cf.finplan
+    cf.finplan = lambda ruta: pedidas.append(ruta) or {"lineas": 0}
+    try:
+        cf.gasto_de_cuenta(2026, "0110", "7065", 12, 12)
+        try:
+            cf.gasto_de_cuenta(2026, "0110", "6000", 12, 12)
+            c.cierto(False, "una cuenta de planilla se rechaza")
+        except ValueError:
+            c.cierto(True, "una cuenta de planilla se rechaza")
+    finally:
+        cf.finplan = original
+    c.cierto(len(pedidas) == 1 and "desde=12&hasta=12" in pedidas[0], "se pide solo el mes en estudio")
+    aqui = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(aqui, "..", "frontend", "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    c.cierto("desde=${s.mes}&hasta=${s.mes}" in html, "la pantalla pide el mes elegido, sin acumulado")
 
 
 PRUEBAS = [
@@ -192,6 +238,8 @@ PRUEBAS = [
     _cierra(un_costo_negativo_no_se_guarda),
     la_pantalla_no_lleva_salarios,
     un_gerente_no_recibe_nombres,
+    las_noches_reales_cuentan_solo_dias_pasados,
+    el_detalle_de_compras_es_solo_opex_y_del_mes,
 ]
 
 if __name__ == "__main__":
