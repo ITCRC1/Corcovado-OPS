@@ -266,6 +266,52 @@ def el_horario_trae_ocupacion_y_sin_nombres_al_gerente(c):
     c.igual([x["ocupadas"] for x in r["por_dia"]], [1, 1], "cada día lleva sus habitaciones ocupadas")
 
 
+def una_cuenta_desmarcada_no_la_ve_el_gerente_ni_suma(c):
+    """Owner 2026-12-15: «necesito yo como administrador poder escoger para cada
+    departamento cuáles son sus cuentas, para que le sean visibles», con check o
+    uncheck. La desmarcada no viaja al gerente y sale de los totales del Resumen."""
+    conn = comun.base_limpia()
+    cf = _preparar()
+    admin = _usuario(conn, "jefa", {"usuarios": "escribir", "controles_fin": "escribir"})
+    m = lambda v, mes=11: [v if i == mes - 1 else 0.0 for i in range(12)]
+    det = {"cuentas": [
+        {"cuenta": "5420", "presupuesto": m(0), "permitido": m(0), "gastado": m(17177)},
+        {"cuenta": "7060", "presupuesto": m(50), "permitido": m(50), "gastado": m(0)},
+        {"cuenta": "7310", "presupuesto": m(0), "permitido": m(0), "gastado": m(1242)},
+        {"cuenta": "7380", "presupuesto": m(0), "permitido": m(0), "gastado": m(2273)}]}
+    res = {"anio": 2026, "umbral": 0.9, "meses_reales": list(range(1, 13)), "departamentos": [
+        {"dept": "0220", "presupuesto": m(50), "permitido": m(50), "gastado": m(3515), "nivel": [""] * 12,
+         "costo": {"presupuesto": m(0), "permitido": m(0), "gastado": m(17177), "nivel": [""] * 12}},
+        {"dept": "0200", "presupuesto": m(10), "permitido": m(10), "gastado": m(99), "nivel": [""] * 12, "costo": None}]}
+    original = cf.finplan
+    cf.finplan = lambda ruta: det if "/dept/" in ruta else res
+    try:
+        cf.marcar_cuenta(conn, "0220", "7310", False, "jefa")
+        cf.marcar_cuenta(conn, "0220", "7380", False, "jefa")
+        cf.marcar_cuenta(conn, "0220", "7380", True, "jefa")
+        c.igual(cf.cuentas_ocultas(conn), {"0220": {"7310"}}, "se guarda solo la que quedó desmarcada")
+        gerente = cf.detalle(2026, "0220", ocultas={"7310"})
+        jefa = cf.detalle(2026, "0220", ver_nombres=True, ocultas={"7310"}, ver_ocultas=True)
+        r = cf.resumen(conn, admin, 2026)
+    finally:
+        cf.finplan = original
+    c.cierto("7310" not in repr(gerente), "el gerente no recibe la cuenta desmarcada")
+    c.igual([x["cuenta"] for x in jefa["cuentas_ocultas"]], ["7310"], "quien administra la recibe aparte")
+    c.cierto("7310" not in [x["cuenta"] for x in jefa["cuentas"]], "y no suma con las del departamento")
+    d0220 = r["departamentos"][0]
+    c.igual(d0220["gastado"][10], 2273, "el OPEX del Resumen ya no suma los $1,242 de la 7310")
+    c.igual(d0220["nivel"][10], "rojo", "y el semáforo se recalcula ($2,273 sin presupuesto)")
+    c.igual(d0220["costo"]["gastado"][10], 17177, "el costo de ventas no se toca")
+    c.igual(r["departamentos"][1]["gastado"][10], 99, "otro departamento queda igual")
+    c.igual(res["departamentos"][0]["gastado"][10], 3515, "no se modifica la respuesta guardada de FinPlan")
+    for malo in (("0220", "6000"), ("02;20", "7310"), ("0220", "abc")):
+        try:
+            cf.marcar_cuenta(conn, *malo, False, "jefa")
+            c.cierto(False, f"{malo} no se debía aceptar")
+        except ValueError:
+            c.cierto(True, f"{malo} se rechaza: solo cuentas 5xxx o 7xxx de un departamento válido")
+
+
 PRUEBAS = [
     _cierra(cada_gerente_ve_solo_su_departamento),
     _cierra(el_resumen_se_filtra_por_departamento),
@@ -277,6 +323,7 @@ PRUEBAS = [
     las_noches_reales_cuentan_solo_dias_pasados,
     el_detalle_de_compras_es_solo_opex_y_del_mes,
     el_horario_trae_ocupacion_y_sin_nombres_al_gerente,
+    _cierra(una_cuenta_desmarcada_no_la_ve_el_gerente_ni_suma),
 ]
 
 if __name__ == "__main__":

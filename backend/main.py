@@ -9853,10 +9853,12 @@ def controles_fin_depto(dept: str, anio: int, user: dict = Depends(exige("contro
     try:
         if not cf.puede_ver_depto(conn, user, dept):
             raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
+        ocultas = cf.cuentas_ocultas(conn, dept).get(dept, set())
     finally:
         conn.close()
     try:
-        return cf.detalle(anio, dept, ver_nombres=cf.es_admin(user))
+        admin = cf.es_admin(user)
+        return cf.detalle(anio, dept, ver_nombres=admin, ocultas=ocultas, ver_ocultas=admin)
     except Exception as e:
         _cf_error(e)
 
@@ -9872,6 +9874,8 @@ def controles_fin_cuenta(dept: str, cuenta: str, anio: int, desde: int = 1, hast
     try:
         if not cf.puede_ver_depto(conn, user, dept):
             raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
+        if not cf.es_admin(user) and cuenta in cf.cuentas_ocultas(conn, dept).get(dept, set()):
+            raise HTTPException(status_code=403, detail="Esa cuenta no es de este departamento.")
     finally:
         conn.close()
     try:
@@ -10106,6 +10110,22 @@ def controles_fin_areas_guardar(usuario_id: int, payload: dict,
     try:
         cf.guardar_areas(conn, usuario_id, list(payload.get("deptos") or []))
         return {"ok": True}
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/depto/{dept}/cuenta/{cuenta}/visible")
+def controles_fin_cuenta_visible(dept: str, cuenta: str, payload: dict,
+                                 user: dict = Depends(exige("usuarios", escribir=True))):
+    """Marcar o desmarcar una cuenta del departamento (solo quien administra usuarios)."""
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        cf.marcar_cuenta(conn, dept, cuenta, bool(payload.get("visible")),
+                         user.get("username") or str(user.get("id")))
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     finally:
         conn.close()
 

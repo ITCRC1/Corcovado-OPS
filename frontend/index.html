@@ -8745,13 +8745,23 @@ function cfOpex(d, ytd) {
   const real = d.meses_reales.includes(s.mes);
   // Dos secciones: el costo de ventas (5xxx) — tickets, tours tercerizados, comida —
   // y el OPEX (7xxx). La planilla no viene: se mira por headcount.
+  // Owner, 2026-12-15: quien administra marca o desmarca las cuentas de cada
+  // departamento. Las desmarcadas (d.cuentas_ocultas, solo le llegan a él) se ven
+  // grises y no suman en los totales; el gerente no las ve.
+  const admin = !!(s.res && s.res.es_admin);
+  const ocultas = admin ? (d.cuentas_ocultas || []) : [];
+  const todas = [...d.cuentas, ...ocultas].sort((a, b) => String(a.cuenta).localeCompare(String(b.cuenta)));
+  const esOculta = c => ocultas.includes(c);
   const costo = d.cuentas.filter(c => String(c.cuenta)[0] === "5");
   const opex = d.cuentas.filter(c => String(c.cuenta)[0] === "7");
+  const costoFilas = todas.filter(c => String(c.cuenta)[0] === "5");
+  const opexFilas = todas.filter(c => String(c.cuenta)[0] === "7");
   const fila = c => {
     const ap = cfSuma(c.permitido, ytd), ag = cfSuma(c.gastado, ytd);
-    const ab = s.abiertas.includes(c.cuenta);
-    return `<tr style="border-top:1px solid var(--border);cursor:pointer;" onclick="cfToggleCuenta('${escaparAtributo(c.cuenta)}')">
-      <td style="${CF_TDL}">${ab ? "▾ " : "▸ "}${escaparHTML(c.cuenta)} ${escaparHTML(c.nombre)}</td>
+    const ab = s.abiertas.includes(c.cuenta), oc = esOculta(c);
+    const caja = admin ? `<input type="checkbox" ${oc ? "" : "checked"} title="${oc ? "No cuenta para este departamento: marcala para incluirla" : "Cuenta del departamento: desmarcala para quitarla"}" style="margin:0 6px 0 0;vertical-align:middle;" onclick="event.stopPropagation()" onchange="cfMarcarCuenta('${escaparAtributo(c.cuenta)}', this.checked)">` : "";
+    return `<tr style="border-top:1px solid var(--border);cursor:pointer;${oc ? "opacity:.45;" : ""}" onclick="cfToggleCuenta('${escaparAtributo(c.cuenta)}')">
+      <td style="${CF_TDL}">${caja}${ab ? "▾ " : "▸ "}<span style="${oc ? "text-decoration:line-through;" : ""}">${escaparHTML(c.cuenta)} ${escaparHTML(c.nombre)}</span></td>
       <td style="${CF_TD}">${Math.round(c.pct_variable * 100) + "%"}</td>
       <td style="${CF_TD}">${cfUsd(c.presupuesto[i])}</td><td style="${CF_TD}">${cfUsd(c.permitido[i])}</td>
       <td style="${CF_TD}">${real ? cfUsd(c.gastado[i]) : "–"}</td>
@@ -8774,15 +8784,30 @@ function cfOpex(d, ytd) {
   };
   const titulo = t => `<tr><td colspan="10" style="${CF_TDL}padding-top:14px;font-weight:700;">${t}</td></tr>`;
   return `<div class="filterbar" style="margin:0 0 8px;">
-      <span class="subtitle">${costo.length ? "Costo de ventas (5xxx) y cuentas OPEX (7xxx)" : "Cuentas OPEX (7xxx)"} del departamento. Tocá una cuenta para ver lo que planeó el Budget y lo que se compró: por proveedor y factura, del mayor.</span></div>
+      <span class="subtitle">${costoFilas.length ? "Costo de ventas (5xxx) y cuentas OPEX (7xxx)" : "Cuentas OPEX (7xxx)"} del departamento. Tocá una cuenta para ver lo que planeó el Budget y lo que se compró: por proveedor y factura, del mayor.${admin ? " <b>Administrador:</b> desmarcá las cuentas que no son de este departamento (por ejemplo, las que entran en automático). Una cuenta desmarcada no la ve el gerente y no suma en los totales, el Resumen ni Semanas." : ""}</span></div>
     <div style="overflow-x:auto;"><table style="${CF_TABLA}">
       <tr><th style="${CF_THL}">Cuenta</th><th style="${CF_TH}">% var.</th><th style="${CF_TH}">Budget ${CF_MESES[i]}</th><th style="${CF_TH}">Puede gastar</th><th style="${CF_TH}">Gastado</th><th style="${CF_TH}">%</th>
         <th style="${CF_TH}">Acum. permitido</th><th style="${CF_TH}">Acum. gastado</th><th style="${CF_TH}">%</th><th style="${CF_TH}">Budget año</th></tr>
-      ${costo.length ? titulo("Costo de ventas") + costo.map(fila).join("") + total(costo, "Total costo de ventas") + titulo("OPEX") : ""}
-      ${opex.map(fila).join("")}
+      ${costoFilas.length ? titulo("Costo de ventas") + costoFilas.map(fila).join("") + total(costo, "Total costo de ventas") + titulo("OPEX") : ""}
+      ${opexFilas.map(fila).join("")}
       ${total(opex, costo.length ? "Total OPEX" : "Total")}
-      ${costo.length ? total([...costo, ...opex], "Total costo + OPEX") : ""}
+      ${costoFilas.length ? total([...costo, ...opex], "Total costo + OPEX") : ""}
     </table></div>`;
+}
+
+async function cfMarcarCuenta(cuenta, visible) {
+  const s = window._cf, d = s.det;
+  const r = await fetchAuth(`${API}/api/controles-fin/depto/${encodeURIComponent(s.dept)}/cuenta/${encodeURIComponent(cuenta)}/visible`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ visible }) });
+  if (!r.ok) { avisar("No se pudo guardar", true); pintarControlesFin(); return; }
+  const de = visible ? (d.cuentas_ocultas || []) : d.cuentas, a = visible ? d.cuentas : (d.cuentas_ocultas = d.cuentas_ocultas || []);
+  const k = de.findIndex(c => String(c.cuenta) === String(cuenta));
+  if (k >= 0) a.push(...de.splice(k, 1));
+  d.cuentas.sort((x, y) => String(x.cuenta).localeCompare(String(y.cuenta)));
+  avisar(visible ? `Cuenta ${cuenta} incluida` : `Cuenta ${cuenta} quitada de ${s.dept}`);
+  pintarControlesFin();
+  // El Resumen trae los totales de cada departamento: se vuelve a pedir sin las desmarcadas.
+  try { s.res = await cfPedir(`${API}/api/controles-fin/resumen?anio=${s.anio}`); pintarControlesFin(); } catch (e) {}
 }
 
 // ─────────── Headcount ───────────

@@ -134,6 +134,72 @@ def guardar_areas(conn, usuario_id: int, deptos: list[str]) -> None:
     conn.commit()
 
 
+# ───────────────────────────── cuentas de cada departamento ─────────────────────────────
+# Owner, 2026-12-15: «necesito yo como administrador poder escoger para cada
+# departamento cuáles son sus cuentas, para que le sean visibles», con check o uncheck.
+# Ver la tabla controles_fin_cuenta_oculta en schema.sql.
+def cuentas_ocultas(conn, dept: str | None = None) -> dict[str, set[str]]:
+    """{dept: {cuentas desmarcadas}}."""
+    q, p = "SELECT dept, cuenta FROM controles_fin_cuenta_oculta", ()
+    if dept is not None:
+        q, p = q + " WHERE dept = ?", (dept,)
+    out: dict[str, set[str]] = {}
+    for f in conn.execute(q, p):
+        out.setdefault(f["dept"], set()).add(f["cuenta"])
+    return out
+
+
+def marcar_cuenta(conn, dept: str, cuenta: str, visible: bool, quien: str) -> None:
+    if not (dept.isalnum() and cuenta.isdigit() and cuenta[:1] in CLASES_CONTROLABLES):
+        raise ValueError("Departamento o cuenta inválidos.")
+    if visible:
+        conn.execute("DELETE FROM controles_fin_cuenta_oculta WHERE dept = ? AND cuenta = ?", (dept, cuenta))
+    else:
+        conn.execute(
+            "INSERT OR REPLACE INTO controles_fin_cuenta_oculta (dept, cuenta, actualizado_por, actualizado_en) "
+            "VALUES (?, ?, ?, ?)", (dept, cuenta, quien, reloj.ahora().isoformat(timespec="seconds")))
+    conn.commit()
+
+
+def _nivel(gastado: float, tope: float, umbral: float) -> str:
+    """El mismo semáforo de FinPlan (engine/control_budget.nivel)."""
+    if gastado <= 0.005:
+        return "ok"
+    if tope <= 0.005:
+        return "rojo" if gastado >= 100.0 else "ok"
+    r = gastado / tope
+    return "rojo" if r > 1.0 + 1e-9 else "amarillo" if r >= umbral else "ok"
+
+
+def _sin_ocultas(dep: dict, ocultas: set[str], anio: int, reales: set[int], umbral: float) -> dict:
+    """Los totales de un departamento del Resumen sin sus cuentas desmarcadas.
+
+    FinPlan suma todas las cuentas; acá se le restan las desmarcadas, cuenta por
+    cuenta, con el detalle del departamento (el mismo que pide el Checkbook).
+    """
+    det = finplan(f"/control-budget-servicio/{anio}/dept/{dep['dept']}/")
+    dep = {**dep, "presupuesto": list(dep["presupuesto"]), "permitido": list(dep["permitido"]),
+           "gastado": list(dep["gastado"]),
+           "costo": ({**dep["costo"], **{k: list(dep["costo"][k]) for k in ("presupuesto", "permitido", "gastado")}}
+                     if dep.get("costo") else None)}
+    for c in det.get("cuentas") or []:
+        cta = str(c.get("cuenta", ""))
+        if cta not in ocultas:
+            continue
+        caja = dep if cta[:1] == CLASE_OPEX else dep["costo"] if cta[:1] == CLASE_COSTO else None
+        if caja is None:
+            continue
+        for k in ("presupuesto", "permitido", "gastado"):
+            caja[k] = [a - (b or 0) for a, b in zip(caja[k], c.get(k) or [0] * 12)]
+    for caja in (dep, dep["costo"]):
+        if caja:
+            caja["nivel"] = [_nivel(caja["gastado"][i], caja["permitido"][i], umbral) if (i + 1) in reales
+                             else "" for i in range(12)]
+    if dep["costo"] and not any(abs(v) > 0.005 for k in ("presupuesto", "gastado") for v in dep["costo"][k]):
+        dep["costo"] = None
+    return dep
+
+
 # ───────────────────────────── el Budget (FinPlan) ─────────────────────────────
 def resumen(conn, user: dict, anio: int) -> dict:
     r = dict(finplan(f"/control-budget-servicio/{anio}/"))
@@ -142,12 +208,18 @@ def resumen(conn, user: dict, anio: int) -> dict:
         r["departamentos"] = [d for d in r.get("departamentos", []) if d["dept"] in areas]
         # La gente que SDG no pudo ubicar en un departamento es asunto de quien administra.
         r["sdg"] = {**(r.get("sdg") or {}), "sin_departamento": []}
+    ocultas = cuentas_ocultas(conn)
+    if ocultas:
+        reales, umbral = set(r.get("meses_reales") or []), float(r.get("umbral") or 0.9)
+        r["departamentos"] = [_sin_ocultas(d, ocultas[d["dept"]], anio, reales, umbral) if ocultas.get(d["dept"]) else d
+                              for d in r.get("departamentos", [])]
     r["es_admin"] = areas is None
     r["mis_areas"] = areas
     return r
 
 
-def detalle(anio: int, dept: str, ver_nombres: bool = False) -> dict:
+def detalle(anio: int, dept: str, ver_nombres: bool = False, ocultas: set[str] | None = None,
+            ver_ocultas: bool = False) -> dict:
     """Un departamento. Quien administra ve los nombres; un gerente, solo el puesto.
 
     LO PIDIÓ EL OWNER (2026-12-11): «para los gerentes, solo poner posición». Los
@@ -161,6 +233,11 @@ def detalle(anio: int, dept: str, ver_nombres: bool = False) -> dict:
     # deben ver el headcount»; 2026-12-12: «en Cafetería hay que meter el costo de
     # alimentos, en Transporte y Tours hay que meter el costo».
     d["cuentas"] = [c for c in d.get("cuentas") or [] if str(c.get("cuenta", ""))[:1] in CLASES_CONTROLABLES]
+    # Las desmarcadas no viajan al gerente; a quien administra le llegan aparte, para
+    # que pueda volver a marcarlas. Lo demás de la pantalla suma solo `cuentas`.
+    ocultas = ocultas or set()
+    d["cuentas_ocultas"] = [c for c in d["cuentas"] if str(c.get("cuenta")) in ocultas] if ver_ocultas else []
+    d["cuentas"] = [c for c in d["cuentas"] if str(c.get("cuenta")) not in ocultas]
     d["noches_reales"], d["noches_fuente"], d["noches_dias"] = noches_reales(anio, (d.get("ocupacion") or {}).get("real"))
     for m in d.get("meses_forecast") or []:   # un mes abierto: gasto y noches del Forecast
         if d["noches_fuente"][m - 1] == "actual":

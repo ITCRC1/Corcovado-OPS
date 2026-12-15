@@ -1537,6 +1537,20 @@ CREATE TABLE IF NOT EXISTS controles_fin_area (
     PRIMARY KEY (usuario_id, dept)
 );
 
+-- Las cuentas que NO cuentan para un departamento (owner, 2026-12-15: «no todos los GL
+-- cuentan para cada departamento… hay unos que vienen en automático; necesito poder
+-- escoger para cada departamento cuáles son sus cuentas», con check o uncheck).
+-- Se guardan las DESMARCADAS: una cuenta nueva que aparezca en el mayor se ve sola,
+-- para que un gasto nuevo nunca quede escondido sin que alguien lo decida.
+-- Una cuenta acá no la ve el gerente y no suma en los totales ni en el Resumen.
+CREATE TABLE IF NOT EXISTS controles_fin_cuenta_oculta (
+    dept TEXT NOT NULL,
+    cuenta TEXT NOT NULL,
+    actualizado_por TEXT,
+    actualizado_en TEXT,
+    PRIMARY KEY (dept, cuenta)
+);
+
 -- Lo que el Daily Report dice de cada día (ingreso de alimentos y bebidas, habitaciones
 -- comp), guardado para no volver a pedirlo: el Daily-Ops arma el reporte entero por
 -- cada día que se le pide (~0,6 s cada uno) y en paralelo se traba. Un día ya cargado
