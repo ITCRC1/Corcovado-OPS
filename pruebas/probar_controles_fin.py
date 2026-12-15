@@ -227,7 +227,8 @@ def el_detalle_de_compras_es_solo_opex_y_del_mes(c):
     aqui = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(aqui, "..", "frontend", "index.html"), encoding="utf-8") as f:
         html = f.read()
-    c.cierto("desde=${s.mes}&hasta=${s.mes}" in html, "la pantalla pide el mes elegido, sin acumulado")
+    # Owner 2026-12-15: con el check YTD el detalle acumula de enero al mes; sin él, solo el mes.
+    c.cierto("desde=${s.ytd ? 1 : s.mes}&hasta=${s.mes}" in html, "la pantalla pide el mes elegido, o enero al mes con YTD")
 
 
 @_cierra
