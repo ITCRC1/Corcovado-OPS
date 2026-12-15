@@ -1543,6 +1543,20 @@ CREATE TABLE IF NOT EXISTS controles_fin_area (
 -- Se guardan las DESMARCADAS: una cuenta nueva que aparezca en el mayor se ve sola,
 -- para que un gasto nuevo nunca quede escondido sin que alguien lo decida.
 -- Una cuenta acá no la ve el gerente y no suma en los totales ni en el Resumen.
+-- Comentarios de fin de mes de cada departamento (owner, 2026-12-15): dos apartados,
+-- OPEX y Overtime. Las preguntas guía viven en la pantalla como texto de ayuda: acá se
+-- guarda solo la respuesta, para que las preguntas no queden impresas.
+CREATE TABLE IF NOT EXISTS controles_fin_comentario (
+    dept TEXT NOT NULL,
+    anio INTEGER NOT NULL,
+    mes INTEGER NOT NULL,
+    seccion TEXT NOT NULL,            -- 'opex' | 'overtime'
+    texto TEXT NOT NULL,
+    actualizado_por TEXT,
+    actualizado_en TEXT,
+    PRIMARY KEY (dept, anio, mes, seccion)
+);
+
 CREATE TABLE IF NOT EXISTS controles_fin_cuenta_oculta (
     dept TEXT NOT NULL,
     cuenta TEXT NOT NULL,

@@ -161,6 +161,40 @@ def marcar_cuenta(conn, dept: str, cuenta: str, visible: bool, quien: str) -> No
     conn.commit()
 
 
+# ───────────────────────────── comentarios de fin de mes ─────────────────────────────
+# Owner, 2026-12-15: «un box que tenga como título Comentarios de Fin de Mes, y que
+# sugiera preguntas para responder sin que queden impresas: cómo terminó el mes, qué
+# causó la desviación, cómo se corrige, plan de acción para que no suceda. OPEX,
+# Overtime. Son dos apartados», y «cost en caso de food cost y employee food cost»: un
+# tercero en los departamentos con costo de ventas. Se guarda solo la respuesta.
+SECCIONES_COMENTARIO = ("opex", "costo", "overtime")
+MAX_COMENTARIO = 4000
+
+
+def comentarios(conn, dept: str, anio: int, mes: int) -> dict:
+    out = {s: None for s in SECCIONES_COMENTARIO}
+    for f in conn.execute(
+            "SELECT seccion, texto, actualizado_por, actualizado_en FROM controles_fin_comentario "
+            "WHERE dept = ? AND anio = ? AND mes = ?", (dept, anio, mes)):
+        out[f["seccion"]] = {"texto": f["texto"], "por": f["actualizado_por"], "en": f["actualizado_en"]}
+    return out
+
+
+def guardar_comentario(conn, dept: str, anio: int, mes: int, seccion: str, texto: str, quien: str) -> None:
+    if not dept.isalnum() or seccion not in SECCIONES_COMENTARIO or not 1 <= int(mes) <= 12 or not 2000 <= int(anio) <= 2100:
+        raise ValueError("Departamento, mes o apartado inválido.")
+    texto = (texto or "").strip()[:MAX_COMENTARIO]
+    if not texto:
+        conn.execute("DELETE FROM controles_fin_comentario WHERE dept = ? AND anio = ? AND mes = ? AND seccion = ?",
+                     (dept, anio, mes, seccion))
+    else:
+        conn.execute(
+            "INSERT OR REPLACE INTO controles_fin_comentario (dept, anio, mes, seccion, texto, actualizado_por, actualizado_en) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (dept, anio, mes, seccion, texto, quien, reloj.ahora().isoformat(timespec="seconds")))
+    conn.commit()
+
+
 def _nivel(gastado: float, tope: float, umbral: float) -> str:
     """El mismo semáforo de FinPlan (engine/control_budget.nivel)."""
     if gastado <= 0.005:

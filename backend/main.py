@@ -10114,6 +10114,39 @@ def controles_fin_areas_guardar(usuario_id: int, payload: dict,
         conn.close()
 
 
+@app.get("/api/controles-fin/depto/{dept}/comentarios")
+def controles_fin_comentarios(dept: str, anio: int, mes: int, user: dict = Depends(exige("controles_fin"))):
+    """Los comentarios de fin de mes del departamento (OPEX y Overtime)."""
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        if not cf.puede_ver_depto(conn, user, dept):
+            raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
+        return cf.comentarios(conn, dept, anio, mes)
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/depto/{dept}/comentarios")
+def controles_fin_comentarios_guardar(dept: str, payload: dict,
+                                      user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Guarda la respuesta de un apartado. Vacío = se borra."""
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        if not cf.puede_ver_depto(conn, user, dept):
+            raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
+        try:
+            cf.guardar_comentario(conn, dept, int(payload.get("anio") or 0), int(payload.get("mes") or 0),
+                                  str(payload.get("seccion") or ""), str(payload.get("texto") or ""),
+                                  user.get("username") or str(user.get("id")))
+        except (ValueError, TypeError) as e:
+            raise HTTPException(status_code=422, detail=str(e) or "Valor inválido.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @app.put("/api/controles-fin/depto/{dept}/cuenta/{cuenta}/visible")
 def controles_fin_cuenta_visible(dept: str, cuenta: str, payload: dict,
                                  user: dict = Depends(exige("usuarios", escribir=True))):

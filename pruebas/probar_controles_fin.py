@@ -359,6 +359,36 @@ def la_comida_por_empleado_usa_la_gente_del_hotel(c):
     c.cierto("X" not in repr(p), "sin nombres")
 
 
+def los_comentarios_de_fin_de_mes(c):
+    """Owner 2026-12-15: Comentarios de Fin de Mes por departamento y mes, en tres
+    apartados (opex, costo, overtime). Se guarda solo la respuesta; vacío = se borra."""
+    conn = comun.base_limpia()
+    cf = _preparar()
+    c.igual(cf.comentarios(conn, "0220", 2026, 11), {"opex": None, "costo": None, "overtime": None},
+            "sin nada escrito, los tres apartados vienen vacíos")
+    cf.guardar_comentario(conn, "0220", 2026, 11, "opex", "  Se pasó el gas.  ", "gerente")
+    cf.guardar_comentario(conn, "0220", 2026, 11, "costo", "Filet para huéspedes.", "gerente")
+    r = cf.comentarios(conn, "0220", 2026, 11)
+    c.igual(r["opex"]["texto"], "Se pasó el gas.", "guarda la respuesta sin espacios de más")
+    c.igual(r["opex"]["por"], "gerente", "guarda quién lo escribió")
+    c.cierto(bool(r["opex"]["en"]), "y cuándo")
+    c.igual(cf.comentarios(conn, "0220", 2026, 12)["opex"], None, "cada mes tiene sus propios comentarios")
+    c.igual(cf.comentarios(conn, "0110", 2026, 11)["opex"], None, "y cada departamento")
+    cf.guardar_comentario(conn, "0220", 2026, 11, "opex", "Corregido.", "jefa")
+    c.igual(cf.comentarios(conn, "0220", 2026, 11)["opex"]["texto"], "Corregido.", "se puede corregir")
+    cf.guardar_comentario(conn, "0220", 2026, 11, "costo", "   ", "jefa")
+    c.igual(cf.comentarios(conn, "0220", 2026, 11)["costo"], None, "vacío lo borra")
+    for malo in (("0220", 2026, 11, "otro"), ("0220", 2026, 13, "opex"), ("02-20", 2026, 11, "opex")):
+        try:
+            cf.guardar_comentario(conn, *malo, "x", "jefa")
+            c.cierto(False, f"rechaza {malo}")
+        except ValueError:
+            c.cierto(True, f"rechaza {malo}")
+    cf.guardar_comentario(conn, "0220", 2026, 11, "overtime", "x" * 9000, "jefa")
+    c.igual(len(cf.comentarios(conn, "0220", 2026, 11)["overtime"]["texto"]), cf.MAX_COMENTARIO, "corta el texto muy largo")
+    conn.close()
+
+
 PRUEBAS = [
     _cierra(cada_gerente_ve_solo_su_departamento),
     _cierra(el_resumen_se_filtra_por_departamento),
@@ -373,6 +403,7 @@ PRUEBAS = [
     _cierra(una_cuenta_desmarcada_no_la_ve_el_gerente_ni_suma),
     las_sugerencias_de_la_cafeteria,
     la_comida_por_empleado_usa_la_gente_del_hotel,
+    los_comentarios_de_fin_de_mes,
 ]
 
 if __name__ == "__main__":

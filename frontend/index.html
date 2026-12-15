@@ -8836,14 +8836,127 @@ function cfOpex(d, ytd) {
       <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
         <input type="checkbox" ${s.ytd ? "checked" : ""} onchange="window._cf.ytd = this.checked; cfGuardarSeleccion(); pintarControlesFin();"> YTD (enero a ${CF_MESES_L[i]}, con Pre-Cierre)</label>
       <span class="subtitle">${periodo} · Variación = Gastado − Forecast (${fcTxt}); en rojo si se gastó más. Tocá una cuenta para ver lo que se compró: por proveedor y factura.${admin ? " <b>Administrador:</b> desmarcá las cuentas que no son de este departamento (por ejemplo, las que entran en automático): el gerente no las ve y no suman en los totales, el Resumen ni Semanas." : ""}</span></div>
-    <div style="overflow-x:auto;"><table style="${CF_TABLA}">
+    <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;">
+    <div style="overflow-x:auto;flex:1 1 640px;min-width:0;"><table style="${CF_TABLA}">
       <tr><th style="${CF_THL}">Cuenta</th><th style="${CF_TH}">Budget</th><th style="${CF_TH}">Forecast</th><th style="${CF_TH}">Gastado</th>
         <th style="${CF_TH}">Var. vs Forecast</th><th style="${CF_TH}">%</th></tr>
       ${costoFilas.length ? titulo("Costo de ventas") + costoFilas.map(fila).join("") + total(costo, "Total costo de ventas") + titulo("OPEX") : ""}
       ${opexFilas.map(fila).join("")}
       ${total(opex, costo.length ? "Total OPEX" : "Total")}
       ${costoFilas.length ? total([...costo, ...opex], "Total costo + OPEX") : ""}
-    </table></div>`;
+    </table></div>
+    ${cfComentariosFinMes(d, costo, opex)}
+    </div>`;
+}
+
+// ─────────── Comentarios de Fin de Mes ───────────
+// Owner, 2026-12-15: «un box que tenga como título Comentarios de Fin de Mes, y que
+// sugiera preguntas para responder sin que queden impresas: cómo terminó el mes, qué
+// causó la desviación, cómo se corrige, plan de acción para que no suceda. OPEX,
+// Overtime. Son dos apartados», y «cost en caso de food cost y employee food cost»:
+// el apartado Costo sale solo en los departamentos con costo de ventas (5xxx).
+// Las preguntas van como texto de ayuda (placeholder): se ven en gris mientras el
+// espacio está vacío, desaparecen al escribir, no se guardan y no se imprimen.
+// Siempre es del MES elegido, aunque la tabla esté en YTD.
+function cfClaveComent() { const s = window._cf; return `${s.dept}|${s.anio}|${s.mes}`; }
+
+function cfComentariosFinMes(d, costo, opex) {
+  const s = window._cf, i = s.mes - 1, k = cfClaveComent();
+  s.comentarios = s.comentarios || {};
+  const datos = s.comentarios[k];
+  if (datos === undefined) cfPedirComentarios(k);
+  const real = (d.meses_reales || []).includes(s.mes);
+  // Las cuentas que más se pasaron del Forecast en el mes: la pregunta las nombra.
+  const pasadas = cs => !real ? "" : cs
+    .map(c => ({ c, v: (c.gastado || [])[i] - (c.forecast || [])[i] }))
+    .filter(x => x.v > 0.5).sort((a, b) => b.v - a.v).slice(0, 3)
+    .map(x => {
+      const n = String(x.c.nombre || "").trim();
+      return `${x.c.cuenta}${n && n !== String(x.c.cuenta) ? " " + n : ""} (+${cfUsd(x.v)})`.replace(/\s+/g, " ");
+    }).join(", ");
+  const comidaPersonal = s.dept === "0220";
+  const secciones = [];
+  if (costo.length) {
+    const p = pasadas(costo);
+    secciones.push(["costo", comidaPersonal ? "Cost · Employee food cost" : "Cost · Food cost", [
+      comidaPersonal ? "¿Cómo terminó el costo de comida del personal en el mes y por empleado?"
+                     : "¿Cómo terminó el food cost del mes (monto y % de las ventas)?",
+      p ? `¿Qué causó la desviación? Más sobre el Forecast: ${p}.` : "¿Qué causó la desviación (precios, mermas, compras, cantidad de gente)?",
+      comidaPersonal ? "¿Hay compras para huéspedes o artículos que no son comida cargados acá?" : "¿Hubo mermas, cortesías o inventario mal contado?",
+      "¿Cómo se corrige?",
+      "Plan de acción para que no vuelva a pasar (qué, quién y para cuándo).",
+    ]]);
+  }
+  const p = pasadas(opex);
+  secciones.push(["opex", "OPEX", [
+    "¿Cómo terminó el mes contra el Budget y el Forecast?",
+    p ? `¿Qué causó la desviación? Más sobre el Forecast: ${p}.` : "¿Qué causó la desviación?",
+    "¿Fue algo de una sola vez o se va a repetir?",
+    "¿Cómo se corrige?",
+    "Plan de acción para que no vuelva a pasar (qué, quién y para cuándo).",
+  ]]);
+  secciones.push(["overtime", "Overtime", [
+    "¿Cómo terminó el overtime del mes (horas y monto)?",
+    "¿Qué lo causó (ocupación, vacaciones, incapacidades, plazas vacantes, eventos)?",
+    "¿Qué puestos o personas concentraron las horas extra?",
+    "¿Cómo se corrige (horarios, turnos partidos, contratación)?",
+    "Plan de acción para que no vuelva a pasar (qué, quién y para cuándo).",
+  ]]);
+  const editable = puedeEscribir("controles_fin");
+  const caja = ([sec, titulo, preguntas]) => {
+    const v = datos && datos[sec];
+    const firma = v && v.por ? `<span class="subtitle" id="cf-com-firma-${sec}" style="font-size:calc(var(--t-xs) * var(--escala));">${escaparHTML(v.por)} · ${escaparHTML(String(v.en || "").slice(0, 16).replace("T", " "))}</span>`
+                             : `<span class="subtitle" id="cf-com-firma-${sec}"></span>`;
+    return `<div style="margin:0 0 10px;">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;"><b>${titulo}</b>${firma}</div>
+      <textarea id="cf-com-${sec}" rows="6" ${editable ? "" : "readonly"} ${datos === undefined ? "disabled" : ""}
+        placeholder="${escaparHTML(preguntas.map(q => "• " + q).join("\n")).replace(/"/g, "&quot;")}"
+        oninput="cfComentarioLocal('${sec}', this.value)" onchange="cfGuardarComentario('${sec}', this.value)"
+        style="width:100%;box-sizing:border-box;resize:vertical;font:inherit;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface, #fff);">${escaparHTML((v && v.texto) || "")}</textarea>
+    </div>`;
+  };
+  return `<div class="card cf-coment" style="flex:0 1 360px;padding:12px 14px;">
+    <style>@media print { .cf-coment textarea::placeholder { color: transparent; } }</style>
+    <p style="margin:0 0 2px;font-weight:700;">Comentarios de Fin de Mes</p>
+    <p class="subtitle" style="margin:0 0 10px;">${CF_MESES_L[i]} ${s.anio} · las preguntas en gris son una guía: no se guardan ni se imprimen.${editable ? " Se guarda solo al salir del cuadro." : ""}</p>
+    ${secciones.map(caja).join("")}
+  </div>`;
+}
+
+async function cfPedirComentarios(k) {
+  const s = window._cf, [dept, anio, mes] = k.split("|");
+  s.comentarios[k] = undefined;
+  if ((s._pidiendoCom || {})[k]) return;
+  (s._pidiendoCom = s._pidiendoCom || {})[k] = true;
+  try {
+    const r = await fetchAuth(`${API}/api/controles-fin/depto/${encodeURIComponent(dept)}/comentarios?anio=${anio}&mes=${mes}`);
+    s.comentarios[k] = r.ok ? await r.json() : {};
+  } catch (e) { s.comentarios[k] = {}; }
+  delete s._pidiendoCom[k];
+  if (cfClaveComent() !== k) return;
+  // Se llenan los cuadros en su lugar, sin repintar toda la pantalla.
+  for (const [sec, v] of Object.entries(s.comentarios[k] || {})) {
+    const t = document.getElementById(`cf-com-${sec}`);
+    if (t && !t.value && v && v.texto) t.value = v.texto;
+    const f = document.getElementById(`cf-com-firma-${sec}`);
+    if (f && v && v.por) f.textContent = `${v.por} · ${String(v.en || "").slice(0, 16).replace("T", " ")}`;
+  }
+  document.querySelectorAll(".cf-coment textarea").forEach(t => t.disabled = false);
+}
+
+function cfComentarioLocal(sec, texto) {
+  const s = window._cf, k = cfClaveComent();
+  s.comentarios[k] = s.comentarios[k] || {};
+  s.comentarios[k][sec] = Object.assign({}, s.comentarios[k][sec], { texto });
+}
+
+async function cfGuardarComentario(sec, texto) {
+  const s = window._cf;
+  const r = await fetchAuth(`${API}/api/controles-fin/depto/${encodeURIComponent(s.dept)}/comentarios`, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ anio: s.anio, mes: s.mes, seccion: sec, texto }) });
+  if (!r.ok) { avisar("No se pudo guardar el comentario", true); return; }
+  avisar("Comentario guardado");
 }
 
 // ─────────── Costo de comida por empleado (Cafetería) ───────────
