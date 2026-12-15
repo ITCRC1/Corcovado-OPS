@@ -339,6 +339,26 @@ def las_sugerencias_de_la_cafeteria(c):
     c.igual([(x["tipo"], x["total"]) for x in grupos], [("huespedes", 50.0), ("reclasificar", 5.0)], "sugerencias agrupadas de mayor a menor")
 
 
+def la_comida_por_empleado_usa_la_gente_del_hotel(c):
+    """Owner 2026-12-15: costo de comida por empleado. La cafetería da de comer a todo
+    el hotel: se suma la gente de TODOS los departamentos, sin nombres."""
+    cf = _preparar()
+    original = cf.finplan
+    cf.finplan = lambda ruta: {"departamentos": [
+        {"dept": "0120", "headcount_presupuesto": [10.0] * 12, "headcount_real": [None] * 11 + [9.0], "personas_sdg": 3},
+        {"dept": "0220", "headcount_presupuesto": [2.0] * 12, "headcount_real": [None] * 11 + [2.0], "personas_sdg": 1}],
+        "sdg": {"conectado": True, "sin_departamento": [{"nombre": "X"}, {"nombre": "Y"}]}}
+    try:
+        p = cf.plantilla_hotel(2026)
+    finally:
+        cf.finplan = original
+    c.igual(p["fte_budget"][0], 12.0, "el FTE del Budget suma todos los departamentos")
+    c.igual(p["fte_real"][0], None, "un mes sin FTE real queda vacío, no en cero")
+    c.igual(p["fte_real"][11], 11.0, "el FTE real cargado se suma")
+    c.igual(p["sdg_activos"], 6, "los activos de SDG incluyen a los que no tienen departamento")
+    c.cierto("X" not in repr(p), "sin nombres")
+
+
 PRUEBAS = [
     _cierra(cada_gerente_ve_solo_su_departamento),
     _cierra(el_resumen_se_filtra_por_departamento),
@@ -352,6 +372,7 @@ PRUEBAS = [
     el_horario_trae_ocupacion_y_sin_nombres_al_gerente,
     _cierra(una_cuenta_desmarcada_no_la_ve_el_gerente_ni_suma),
     las_sugerencias_de_la_cafeteria,
+    la_comida_por_empleado_usa_la_gente_del_hotel,
 ]
 
 if __name__ == "__main__":

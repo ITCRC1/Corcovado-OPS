@@ -238,11 +238,44 @@ def detalle(anio: int, dept: str, ver_nombres: bool = False, ocultas: set[str] |
     ocultas = ocultas or set()
     d["cuentas_ocultas"] = [c for c in d["cuentas"] if str(c.get("cuenta")) in ocultas] if ver_ocultas else []
     d["cuentas"] = [c for c in d["cuentas"] if str(c.get("cuenta")) not in ocultas]
+    if dept in DEPTOS_COMIDA_PERSONAL:
+        d["plantilla_hotel"] = plantilla_hotel(anio)
     d["noches_reales"], d["noches_fuente"], d["noches_dias"] = noches_reales(anio, (d.get("ocupacion") or {}).get("real"))
     for m in d.get("meses_forecast") or []:   # un mes abierto: gasto y noches del Forecast
         if d["noches_fuente"][m - 1] == "actual":
             d["noches_fuente"][m - 1] = "forecast"
     return d if ver_nombres else sin_nombres(d)
+
+
+# ───────────────────────── costo de comida por empleado ─────────────────────────
+# Owner, 2026-12-15: «indicadores: costo de food por empleado Budget, Forecast y
+# Actual, ya sea FTE o headcount… YTD Budget, YTD Forecast y el mes». La cafetería
+# da de comer a todo el hotel: se divide entre la gente del HOTEL, no la del depto.
+DEPTOS_COMIDA_PERSONAL = {"0220"}
+
+
+def plantilla_hotel(anio: int) -> dict:
+    """La gente del hotel por mes, para el costo por empleado. Solo totales, sin nombres.
+
+    * fte_budget: FTE del Budget (posiciones de FinPlan), por mes.
+    * fte_real: FTE real que se carga en FinPlan (Payroll → FTE real por departamento);
+      None el mes que no se cargó. Medido el 15-dic-2026: vacío en todos los meses, y
+      el ACTUAL y los Forecast no traen FTE por posición.
+    * sdg_activos: la gente activa hoy en SDG (todo el hotel). Es de HOY: para un mes
+      sin FTE real sirve de aproximación, y la pantalla lo dice.
+    """
+    r = finplan(f"/control-budget-servicio/{anio}/")
+    deps = r.get("departamentos") or []
+    fte_b = [round(sum((d.get("headcount_presupuesto") or [0] * 12)[i] or 0 for d in deps), 2) for i in range(12)]
+    fte_r: list[float | None] = []
+    for i in range(12):
+        vs = [(d.get("headcount_real") or [None] * 12)[i] for d in deps]
+        vs = [v for v in vs if v is not None]
+        fte_r.append(round(sum(vs), 2) if vs and sum(vs) > 0 else None)
+    sdg = r.get("sdg") or {}
+    activos = (sum(d.get("personas_sdg") or 0 for d in deps) + len(sdg.get("sin_departamento") or [])
+               if sdg.get("conectado") else None)
+    return {"fte_budget": fte_b, "fte_real": fte_r, "sdg_activos": activos}
 
 
 def gasto_de_cuenta(anio: int, dept: str, cuenta: str, desde: int, hasta: int) -> dict:

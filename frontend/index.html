@@ -8517,6 +8517,7 @@ function pintarControlesFin() {
       <div class="filterbar" style="margin:0 0 14px;">
         ${subs.map(([k, t]) => `<button class="btn${s.sub === k ? " btn-primary" : ""}" onclick="cfCambiar('sub','${k}')">${t}</button>`).join("")}
       </div>
+      ${cfComidaPorEmpleado(r, d)}
       <div id="cf-comps"></div>
       ${s.error ? cfCaja("rojo", escaparHTML(s.error)) : ""}
       ${cuerpo}
@@ -8842,6 +8843,44 @@ function cfOpex(d, ytd) {
       ${opexFilas.map(fila).join("")}
       ${total(opex, costo.length ? "Total OPEX" : "Total")}
       ${costoFilas.length ? total([...costo, ...opex], "Total costo + OPEX") : ""}
+    </table></div>`;
+}
+
+// ─────────── Costo de comida por empleado (Cafetería) ───────────
+// Owner, 2026-12-15: «indicadores: costo de food por empleado Budget, Forecast y
+// Actual, ya sea FTE o headcount… YTD Budget, YTD Forecast y el mes». La cafetería da
+// de comer a todo el hotel, así que se divide entre la gente del HOTEL. Costo = las
+// cuentas de costo (5xxx) marcadas del departamento. YTD = costo ÷ suma de los FTE de
+// esos meses: un promedio mensual por empleado, comparable con el mes.
+function cfComidaPorEmpleado(r, d) {
+  const s = window._cf;
+  if (!d || !d.plantilla_hotel || !r) return "";
+  const pl = d.plantilla_hotel, i = s.mes - 1;
+  const costo = d.cuentas.filter(c => String(c.cuenta)[0] === "5");
+  if (!costo.length) return "";
+  const suma = (campo, ms) => costo.reduce((a, c) => a + cfSuma(c[campo] || [], ms), 0);
+  const reales = (d.meses_reales || []);
+  const ytd = reales.filter(m => m <= s.mes);
+  const fteB = ms => ms.reduce((a, m) => a + (pl.fte_budget[m - 1] || 0), 0);
+  // FTE real del mes; si no está cargado en FinPlan, la gente activa hoy en SDG (aproximado).
+  const fteR = m => pl.fte_real[m - 1] != null ? pl.fte_real[m - 1] : pl.sdg_activos;
+  const aprox = ms => ms.some(m => pl.fte_real[m - 1] == null);
+  const div = (a, b) => b > 0.005 ? a / b : null;
+  const usd = v => v == null ? "–" : cfUsd(v);
+  const mesReal = reales.includes(s.mes);
+  const fila = (t, mes, acum, nota) => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}font-weight:600;">${t}</td>
+    <td style="${CF_TD}font-size:calc(var(--t-sm) * var(--escala));font-weight:700;">${usd(mes)}</td><td style="${CF_TD}font-size:calc(var(--t-sm) * var(--escala));font-weight:700;">${usd(acum)}</td><td style="${CF_TDL}color:var(--muted);">${nota}</td></tr>`;
+  const actMes = mesReal ? div(suma("gastado", [s.mes]), fteR(s.mes)) : null;
+  const actYtd = ytd.length ? div(suma("gastado", ytd), ytd.reduce((a, m) => a + (fteR(m) || 0), 0)) : null;
+  const notaAct = aprox(mesReal ? [s.mes, ...ytd] : ytd)
+    ? (pl.sdg_activos ? `÷ ${pl.sdg_activos} activos hoy en SDG (aproximado: falta cargar el FTE real en FinPlan)` : "falta el FTE real en FinPlan")
+    : "÷ FTE real de FinPlan";
+  return `<div class="card" style="padding:10px 14px;margin:0 0 14px;max-width:760px;">
+    <p style="margin:0 0 6px;font-weight:700;">Costo de comida por empleado <span class="subtitle" style="font-weight:400;">· todo el hotel · costo de ventas de la Cafetería</span></p>
+    <table style="${CF_TABLA}"><tr><th style="${CF_THL}"></th><th style="${CF_TH}">${CF_MESES[i]}</th><th style="${CF_TH}">YTD ${ytd.length ? CF_MESES[0] + "–" + CF_MESES[ytd[ytd.length - 1] - 1] : ""} (prom. mensual)</th><th style="${CF_THL}">Empleados</th></tr>
+      ${fila("Budget", div(suma("presupuesto", [s.mes]), fteB([s.mes])), ytd.length ? div(suma("presupuesto", ytd), fteB(ytd)) : null, `÷ FTE del Budget (${(pl.fte_budget[i] || 0).toFixed(0)} en ${CF_MESES_L[i]})`)}
+      ${fila("Forecast", div(suma("forecast", [s.mes]), fteB([s.mes])), ytd.length ? div(suma("forecast", ytd), fteB(ytd)) : null, "÷ FTE del Budget (el Forecast no trae FTE)")}
+      ${fila("Actual", actMes, actYtd, notaAct + (cfOrigenMes(r, s.mes) === "precierre" ? " · el mes va a medias (Pre-Cierre)" : ""))}
     </table></div>`;
 }
 
