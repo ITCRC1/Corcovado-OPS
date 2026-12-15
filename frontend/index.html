@@ -8854,7 +8854,7 @@ function cfOpex(d, ytd) {
   return `<div class="filterbar" style="margin:0 0 8px;align-items:center;gap:14px;flex-wrap:wrap;">
       <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
         <input type="checkbox" ${s.ytd ? "checked" : ""} onchange="window._cf.ytd = this.checked; cfGuardarSeleccion(); pintarControlesFin();"> YTD (enero a ${CF_MESES_L[i]}, con Pre-Cierre)</label>
-      <span class="subtitle">${periodo} · Total = Contabilidad + Pedidos (órdenes de Proveeduría aprobadas que la contabilidad todavía no tiene; con dos Pre-Cierres abiertos se acumulan en el último, y un mes con Final ya no suma pedidos). Variación = Total − Forecast (${fcTxt}); en rojo si se pasa. Tocá una cuenta para ver lo que se compró: por proveedor y factura.${admin ? " <b>Administrador:</b> desmarcá las cuentas que no son de este departamento (por ejemplo, las que entran en automático): el gerente no las ve y no suman en los totales, el Resumen ni Semanas." : ""}</span></div>
+      <span class="subtitle">${periodo} · Total = Contabilidad + Pedidos (órdenes de Proveeduría aprobadas que la contabilidad todavía no tiene: van al mes de la orden y, ya recibidas, al mes en que se marcaron Recibido; con dos Pre-Cierres abiertos se acumulan en el último, y un mes con Final ya no suma pedidos). Variación = Total − Forecast (${fcTxt}); en rojo si se pasa. Tocá una cuenta para ver lo que se compró: por proveedor y factura.${admin ? " <b>Administrador:</b> desmarcá las cuentas que no son de este departamento (por ejemplo, las que entran en automático): el gerente no las ve y no suman en los totales, el Resumen ni Semanas." : ""}</span></div>
     <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;">
     <div style="overflow-x:auto;flex:1 1 640px;min-width:0;"><table style="${CF_TABLA}">
       <tr><th style="${CF_THL}">Cuenta</th><th style="${CF_TH}">Budget</th><th style="${CF_TH}">Forecast</th><th style="${CF_TH}">Contabilidad</th>
@@ -8880,10 +8880,10 @@ function cfPedidosDeCuenta(d, c, mp) {
   const tot = ls.reduce((a, x) => a + x.usd, 0);
   return `<p style="margin:0 0 4px;font-weight:600;">Pedidos que todavía no están en la contabilidad · ${cfUsd2(tot)}</p>
     <div style="overflow-x:auto;max-height:260px;overflow-y:auto;margin:0 0 14px;"><table style="${CF_TABLA}">
-      <tr><th style="${CF_THL}">Fecha</th><th style="${CF_THL}">Orden</th><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Artículo</th><th style="${CF_TH}">Cant.</th><th style="${CF_THL}">Estado</th><th style="${CF_TH}">USD</th></tr>
+      <tr><th style="${CF_THL}">Orden del</th><th style="${CF_THL}">Orden</th><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Artículo</th><th style="${CF_TH}">Cant.</th><th style="${CF_THL}">Estado</th><th style="${CF_TH}">USD</th></tr>
       ${ls.map(x => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(x.fecha)}${x.mes_orden && x.mes_orden !== x.mes ? ` <span class="subtitle" title="El Pre-Cierre de ${CF_MESES_L[x.mes_orden - 1]} sigue abierto: el pedido se acumula en el último Pre-Cierre abierto">reclas. de ${CF_MESES[x.mes_orden - 1]}</span>` : ""}</td><td style="${CF_TDL}">${escaparHTML(x.orden)}</td>
         <td style="${CF_TDL}">${escaparHTML(x.proveedor)}</td><td style="${CF_TDL}">${escaparHTML(x.articulo)}</td><td style="${CF_TD}">${escaparHTML(String(x.cantidad))}</td>
-        <td style="${CF_TDL}">${escaparHTML(x.estado)}</td><td style="${CF_TD}">${x.sin_precio ? "sin precio" : cfUsd2(x.usd)}</td></tr>`).join("")}
+        <td style="${CF_TDL}">${escaparHTML(x.estado)}${x.recibido ? ` el ${escaparHTML(x.recibido)}` : ""}</td><td style="${CF_TD}">${x.sin_precio ? "sin precio" : cfUsd2(x.usd)}</td></tr>`).join("")}
     </table></div>`;
 }
 

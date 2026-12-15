@@ -173,6 +173,10 @@ def marcar_cuenta(conn, dept: str, cuenta: str, visible: bool, quien: str) -> No
 # último mes, y cuando un periodo contable tiene final, ya deja de acumular pedidos».
 # Un pedido de un Pre-Cierre anterior se reclasifica al ÚLTIMO Pre-Cierre abierto, y el
 # corte es la carga de ese último Pre-Cierre: lo que llegó antes ya entró en él.
+# Owner, 2026-12-15: «ya con status recibido, queda en el mes que se posteó recibido».
+# El mes de un pedido es el de la orden mientras no llega, y el de la recepción (hora
+# del lodge) cuando se marca Recibido. Lo recibido que trajo la hoja no tiene hora: se
+# queda en el mes de la orden.
 # Solo órdenes aprobadas (las «Solicitado» todavía no se le pidieron al proveedor). Los
 # precios están en colones: se pasan a dólares con el tipo de cambio del Pre-Cierre.
 PEDIDOS_POR_DEFECTO = {"STAFF COMEDOR": ("0220", "5420")}
@@ -215,6 +219,15 @@ def _utc(texto) -> str:
     return t[:19]
 
 
+def _hora_lodge(utc_texto) -> str:
+    """'2026-12-01 03:00:00' (UTC, como lo guarda SQLite) → '2026-11-30' en Costa Rica (UTC-6)."""
+    from datetime import datetime
+    try:
+        return (datetime.fromisoformat(_utc(utc_texto)) - timedelta(hours=6)).date().isoformat()
+    except ValueError:
+        return str(utc_texto or "")[:10]
+
+
 def pedidos(conn, anio: int, info: dict) -> dict:
     """Los pedidos de Proveeduría que la contabilidad todavía no tiene, por depto, cuenta y mes.
 
@@ -241,13 +254,16 @@ def pedidos(conn, anio: int, info: dict) -> dict:
                   LEFT JOIN pv_producto p ON p.codigo = m.codigo
                   LEFT JOIN pv_cuenta c ON c.id = m.cuenta_id
                   LEFT JOIN pv_proveedor pr ON pr.id = d.proveedor_id
-                 WHERE d.tipo = ? AND substr(d.fecha, 1, 4) = ? AND m.estado IN ({marcas})""",
-            (pv.TIPO_COMPRA, str(anio), *ESTADOS_PEDIDO)):
+                 WHERE d.tipo = ? AND substr(d.fecha, 1, 4) IN (?, ?) AND m.estado IN ({marcas})""",
+            (pv.TIPO_COMPRA, str(anio - 1), str(anio), *ESTADOS_PEDIDO)):
+        recibido = f["estado"] == pv.ESTADO_EN_BODEGA
+        cuando = _hora_lodge(f["recibido_en"]) if recibido and f["recibido_en"] else str(f["fecha"])[:10]
         try:
-            mes = int(str(f["fecha"])[5:7])
+            if int(cuando[:4]) != anio:
+                continue
+            mes = int(cuando[5:7])
         except ValueError:
             continue
-        recibido = f["estado"] == pv.ESTADO_EN_BODEGA
         if mes in reales and mes not in pre:
             continue                                   # mes cerrado: ya está en la contabilidad
         mes_orden = mes
@@ -280,7 +296,8 @@ def pedidos(conn, anio: int, info: dict) -> dict:
         v = por_dept.setdefault(dept, {}).setdefault(cuenta, [0.0] * 12)
         v[mes - 1] = round(v[mes - 1] + usd, 2)
         lineas.setdefault(f"{dept}|{cuenta}", []).append({
-            "mes": mes, "mes_orden": mes_orden, "fecha": f["fecha"], "orden": f["numero"], "proveedor": f["proveedor"] or "",
+            "mes": mes, "mes_orden": mes_orden, "fecha": f["fecha"],
+            "recibido": cuando if recibido and f["recibido_en"] else None, "orden": f["numero"], "proveedor": f["proveedor"] or "",
             "articulo": f["descripcion"] or "", "cantidad": cant, "estado": f["estado"],
             "usd": round(usd, 2), "sin_precio": f["vu"] is None})
     return {"por_dept": por_dept, "lineas": lineas, "sin_precio": sin_precio,

@@ -410,6 +410,7 @@ def los_pedidos_suman_lo_que_la_contabilidad_no_tiene(c):
     orden("7", "2026-11-27", "BAR EL BOSQUE", "En Hacienda")
     orden("8", "2026-11-28", "STAFF COMEDOR", "En Hacienda", precio=None)
     orden("9", "2026-11-29", "STAFF COMEDOR", "Recibido", "2026-12-15 04:00:00")   # entre las dos cargas
+    orden("11", "2026-12-20", "STAFF COMEDOR", "Recibido", "2027-01-05 15:00:00")  # recibido el año siguiente
     conn.commit()
     info = {"meses_reales": list(range(1, 13)), "meses_precierre": [11, 12],
             "precierre_por_mes": {"11": {"subido": "2026-12-15T03:17:09.388+00:00", "tipo_cambio": 500.0},
@@ -420,12 +421,16 @@ def los_pedidos_suman_lo_que_la_contabilidad_no_tiene(c):
     c.igual(v[11], 40.0, "diciembre: lo recibido después de la última carga y lo pendiente (2 × ₡5.000 ÷ 500 = $20 c/u)")
     c.igual(v[10], 0.0, "con dos Pre-Cierres abiertos, noviembre no se queda con pedidos")
     c.igual(v[9], 0.0, "un mes cerrado no suma pedidos")
+    # Owner 2026-12-15: «ya con status recibido, queda en el mes que se posteó recibido».
     solo_nov = dict(info, meses_precierre=[11], meses_reales=list(range(1, 12)))
     v = cf.pedidos(conn, 2026, solo_nov)["por_dept"]["0220"]["5420"]
-    c.igual(v[10], 60.0, "con solo noviembre abierto se quedan en noviembre (corte: su carga)")
+    c.igual(v[10], 20.0, "con solo noviembre abierto, lo pendiente de noviembre se queda en noviembre")
+    c.igual(v[11], 80.0, "y lo recibido en diciembre (sin contabilidad todavía) va todo a diciembre, aunque la orden sea de noviembre")
     nov_final = dict(info, meses_precierre=[12])
-    v = cf.pedidos(conn, 2026, nov_final)["por_dept"].get("0220", {}).get("5420", [0.0] * 12)
-    c.igual(v[10] + v[11], 0.0, "noviembre con Final deja de acumular pedidos")
+    v = cf.pedidos(conn, 2026, nov_final)["por_dept"]["0220"]["5420"]
+    c.igual(v[10], 0.0, "noviembre con Final deja de acumular pedidos")
+    c.igual(v[11], 20.0, "lo recibido en diciembre después de su carga sigue sumando en diciembre")
+    c.igual(cf._hora_lodge("2026-12-01 03:00:00"), "2026-11-30", "el mes de recibido es el del lodge (UTC-6)")
     c.igual(p["sin_precio"], 1, "la línea sin precio se cuenta aparte")
     bar = [x for x in p["pares"] if x["bodega"] == "BAR EL BOSQUE"][0]
     c.igual(bar["dept"], None, "una bodega sin asignar no suma en ningún departamento")
@@ -440,7 +445,9 @@ def los_pedidos_suman_lo_que_la_contabilidad_no_tiene(c):
     c.cierto("0220" in cf.pedidos(conn, 2026, info)["por_dept"], "quitar la asignación vuelve a la regla por defecto")
     lineas = cf.pedidos(conn, 2026, info)["lineas"]["0220|5420"]
     c.igual(sorted(x["orden"] for x in lineas if x["mes"] == 12), ["2", "3", "8"], "las órdenes que suman, para abrir la cuenta")
-    c.cierto(all(x["mes_orden"] == 11 for x in lineas), "y dicen de qué mes vienen (reclasificadas)")
+    c.igual({x["orden"]: x["mes_orden"] for x in lineas}, {"2": 12, "3": 11, "8": 11},
+            "y dicen de qué mes vienen: la recibida, del mes en que se recibió")
+    c.igual([x["recibido"] for x in lineas if x["orden"] == "2"], ["2026-12-14"], "con su fecha de recibido")
     for malo in (("", "", "0220", "5420"), ("X", "", "0220", "abc"), ("X", "", "", "5420")):
         try:
             cf.asignar_pedido(conn, *malo, "jefa")
