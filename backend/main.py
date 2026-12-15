@@ -9854,13 +9854,15 @@ def controles_fin_depto(dept: str, anio: int, user: dict = Depends(exige("contro
         if not cf.puede_ver_depto(conn, user, dept):
             raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
         ocultas = cf.cuentas_ocultas(conn, dept).get(dept, set())
+        try:
+            admin = cf.es_admin(user)
+            d = cf.detalle(anio, dept, ver_nombres=admin, ocultas=ocultas, ver_ocultas=admin)
+        except Exception as e:
+            _cf_error(e)
+        # Owner, 2026-12-15: contabilidad + pedidos de Proveeduría = total de la cuenta.
+        return cf.agregar_pedidos(conn, d, anio, dept, admin)
     finally:
         conn.close()
-    try:
-        admin = cf.es_admin(user)
-        return cf.detalle(anio, dept, ver_nombres=admin, ocultas=ocultas, ver_ocultas=admin)
-    except Exception as e:
-        _cf_error(e)
 
 
 @app.get("/api/controles-fin/depto/{dept}/cuenta/{cuenta}")
@@ -10142,6 +10144,27 @@ def controles_fin_comentarios_guardar(dept: str, payload: dict,
                                   user.get("username") or str(user.get("id")))
         except (ValueError, TypeError) as e:
             raise HTTPException(status_code=422, detail=str(e) or "Valor inválido.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/pedidos-mapa")
+def controles_fin_pedidos_mapa(payload: dict, user: dict = Depends(exige("usuarios", escribir=True))):
+    """A qué departamento y cuenta de FinPlan va una bodega (y cuenta de la hoja) de
+    Proveeduría. dept vacío = no va al Checkbook; quitar = vuelve a la regla por defecto."""
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        try:
+            if payload.get("quitar"):
+                cf.quitar_asignacion_pedido(conn, payload.get("bodega"), payload.get("cuenta_pv"))
+            else:
+                cf.asignar_pedido(conn, payload.get("bodega"), payload.get("cuenta_pv"),
+                                  payload.get("dept"), payload.get("cuenta"),
+                                  user.get("username") or str(user.get("id")))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         return {"ok": True}
     finally:
         conn.close()

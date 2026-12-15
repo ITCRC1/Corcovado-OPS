@@ -1557,6 +1557,21 @@ CREATE TABLE IF NOT EXISTS controles_fin_comentario (
     PRIMARY KEY (dept, anio, mes, seccion)
 );
 
+-- A qué departamento y cuenta de FinPlan va cada pedido de Proveeduría (owner,
+-- 2026-12-15: «en checkbook una línea que diga pedidos: contabilidad más pedidos igual
+-- al total de la cuenta, y se compara contra el forecast»). La orden trae la bodega y
+-- una cuenta USALI de la hoja («50000 - Cost of Sale - F&B»), no la cuenta del mayor.
+-- cuenta_pv '*' = cualquier cuenta de esa bodega. dept '' = no va al Checkbook.
+CREATE TABLE IF NOT EXISTS controles_fin_pedido_mapa (
+    bodega TEXT NOT NULL,
+    cuenta_pv TEXT NOT NULL,
+    dept TEXT NOT NULL,
+    cuenta TEXT NOT NULL,
+    actualizado_por TEXT,
+    actualizado_en TEXT,
+    PRIMARY KEY (bodega, cuenta_pv)
+);
+
 CREATE TABLE IF NOT EXISTS controles_fin_cuenta_oculta (
     dept TEXT NOT NULL,
     cuenta TEXT NOT NULL,

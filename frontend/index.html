@@ -8790,15 +8790,31 @@ function cfOpex(d, ytd) {
   const ocultas = admin ? (d.cuentas_ocultas || []) : [];
   const todas = [...d.cuentas, ...ocultas].sort((a, b) => String(a.cuenta).localeCompare(String(b.cuenta)));
   const esOculta = c => ocultas.includes(c);
-  const costo = d.cuentas.filter(c => String(c.cuenta)[0] === "5");
-  const opex = d.cuentas.filter(c => String(c.cuenta)[0] === "7");
-  const costoFilas = todas.filter(c => String(c.cuenta)[0] === "5");
-  const opexFilas = todas.filter(c => String(c.cuenta)[0] === "7");
+  // Owner, 2026-12-15: «una línea que diga pedidos: contabilidad más pedidos igual al
+  // total de la cuenta, y este se compara versus forecast». Los pedidos (USD por cuenta
+  // y mes) son las órdenes de Proveeduría aprobadas que la contabilidad todavía no tiene;
+  // los calcula el servidor. Una cuenta con pedidos y sin Budget entra igual, en cero.
+  const pedidos = d.pedidos || {};
+  const vacio = () => Array(12).fill(0);
+  const extras = Object.keys(pedidos).filter(k => !todas.some(c => String(c.cuenta) === k))
+    .map(k => ({ cuenta: k, nombre: "(solo pedidos)", presupuesto: vacio(), forecast: vacio(), gastado: vacio(), lineas_checkbook: [] }));
+  todas.push(...extras); todas.sort((a, b) => String(a.cuenta).localeCompare(String(b.cuenta)));
+  const vivas = [...d.cuentas, ...extras];
+  const esCosto = c => String(c.cuenta)[0] === "5";
+  const costo = vivas.filter(esCosto);
+  const opex = vivas.filter(c => !esCosto(c));
+  const costoFilas = todas.filter(esCosto);
+  const opexFilas = todas.filter(c => !esCosto(c));
   // Owner, 2026-12-15: «aca me interesa que sea sencillo. solo quiero el mes… budget,
   // forecast, gastado, variance versus forecast», y «un check para verlo solo mes o
   // YTD con Precierre incluido». YTD = enero al mes elegido, solo meses con gasto real
   // (ACTUAL o Pre-Cierre), para que los tres números cubran los mismos meses.
-  const meses = s.ytd ? ytd : (real ? [s.mes] : []);
+  const mp = s.ytd ? Array.from({ length: s.mes }, (_, k) => k + 1) : [s.mes];   // meses de los pedidos
+  const ped = (c, ms = mp) => cfSuma(pedidos[String(c.cuenta)] || [], ms);
+  const hayPedidosMes = vivas.some(c => ped(c, [s.mes]) > 0.005);
+  // Un mes sin contabilidad pero con pedidos también se compara contra su Forecast.
+  const meses = s.ytd ? [...new Set([...ytd, ...(hayPedidosMes ? [s.mes] : [])])].sort((a, b) => a - b)
+                      : (real || hayPedidosMes ? [s.mes] : []);
   const hayReal = meses.length > 0;
   const mb = s.ytd ? ytd : [s.mes];   // el Budget y el Forecast del mes se muestran aunque no haya real
   const num = (c, campo, ms) => cfSuma(c[campo] || [], ms);
@@ -8811,42 +8827,100 @@ function cfOpex(d, ytd) {
   };
   const fila = c => {
     const ab = s.abiertas.includes(c.cuenta), oc = esOculta(c);
-    const g = num(c, "gastado", meses), f = num(c, "forecast", meses);
+    const g = num(c, "gastado", meses), p = ped(c), f = num(c, "forecast", meses);
     const caja = admin ? `<input type="checkbox" ${oc ? "" : "checked"} title="${oc ? "No cuenta para este departamento: marcala para incluirla" : "Cuenta del departamento: desmarcala para quitarla"}" style="margin:0 6px 0 0;vertical-align:middle;" onclick="event.stopPropagation()" onchange="cfMarcarCuenta('${escaparAtributo(c.cuenta)}', this.checked)">` : "";
     return `<tr style="border-top:1px solid var(--border);cursor:pointer;${oc ? "opacity:.45;" : ""}" onclick="cfToggleCuenta('${escaparAtributo(c.cuenta)}')">
       <td style="${CF_TDL}">${caja}${ab ? "▾ " : "▸ "}<span style="${oc ? "text-decoration:line-through;" : ""}">${escaparHTML(c.cuenta)} ${escaparHTML(c.nombre)}</span></td>
       <td style="${CF_TD}">${cfUsd(num(c, "presupuesto", mb))}</td><td style="${CF_TD}">${cfUsd(num(c, "forecast", mb))}</td>
-      <td style="${CF_TD}">${hayReal ? cfUsd(g) : "–"}</td>${varTd(g, f)}</tr>
+      <td style="${CF_TD}">${hayReal ? cfUsd(g) : "–"}</td>
+      <td style="${CF_TD}${p > 0.005 ? "color:var(--accent, #2f5d50);font-weight:600;" : "color:var(--muted);"}">${p > 0.005 ? cfUsd(p) : "–"}</td>
+      <td style="${CF_TD}font-weight:600;">${hayReal ? cfUsd(g + p) : "–"}</td>${varTd(g + p, f)}</tr>
       ${ab ? c.lineas_checkbook.map(l => `<tr style="color:var(--muted);"><td style="${CF_TDL}padding-left:28px;">${escaparHTML(l.detalle)} ${escaparHTML(l.descripcion || "(sin descripción)")}</td>
-        <td style="${CF_TD}">${cfUsd(cfSuma(l.meses, mb))}</td><td colspan="4"></td></tr>`).join("") : ""}
-      ${ab ? `<tr><td colspan="6" style="padding:10px 12px 16px 28px;background:var(--surface-2, rgba(0,0,0,0.03));">${cfDetalleGasto(c)}</td></tr>` : ""}`;
+        <td style="${CF_TD}">${cfUsd(cfSuma(l.meses, mb))}</td><td colspan="6"></td></tr>`).join("") : ""}
+      ${ab ? `<tr><td colspan="8" style="padding:10px 12px 16px 28px;background:var(--surface-2, rgba(0,0,0,0.03));">${cfPedidosDeCuenta(d, c, mp)}${cfDetalleGasto(c)}</td></tr>` : ""}`;
   };
   const total = (cs, titulo) => {
     const tot = (campo, ms) => cs.reduce((a, c) => a + num(c, campo, ms), 0);
-    const g = tot("gastado", meses), f = tot("forecast", meses);
+    const g = tot("gastado", meses), f = tot("forecast", meses), p = cs.reduce((a, c) => a + ped(c), 0);
     return `<tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}">${titulo}</td>
       <td style="${CF_TD}">${cfUsd(tot("presupuesto", mb))}</td><td style="${CF_TD}">${cfUsd(tot("forecast", mb))}</td>
-      <td style="${CF_TD}">${hayReal ? cfUsd(g) : "–"}</td>${varTd(g, f)}</tr>`;
+      <td style="${CF_TD}">${hayReal ? cfUsd(g) : "–"}</td><td style="${CF_TD}">${p > 0.005 ? cfUsd(p) : "–"}</td>
+      <td style="${CF_TD}">${hayReal ? cfUsd(g + p) : "–"}</td>${varTd(g + p, f)}</tr>`;
   };
-  const titulo = t => `<tr><td colspan="6" style="${CF_TDL}padding-top:14px;font-weight:700;">${t}</td></tr>`;
+  const titulo = t => `<tr><td colspan="8" style="${CF_TDL}padding-top:14px;font-weight:700;">${t}</td></tr>`;
   const periodo = s.ytd ? (ytd.length ? `YTD ${CF_MESES[0]}–${CF_MESES[ytd[ytd.length - 1] - 1]}` : "YTD") : CF_MESES[i];
   const fcs = fcDe(s.ytd ? ytd : [s.mes]);
   const fcTxt = s.ytd ? "cada mes contra el Forecast que lo proyectaba" : fcs.length ? `Forecast «${escaparHTML(fcs[0])}»` : "sin Forecast";
   return `<div class="filterbar" style="margin:0 0 8px;align-items:center;gap:14px;flex-wrap:wrap;">
       <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
         <input type="checkbox" ${s.ytd ? "checked" : ""} onchange="window._cf.ytd = this.checked; cfGuardarSeleccion(); pintarControlesFin();"> YTD (enero a ${CF_MESES_L[i]}, con Pre-Cierre)</label>
-      <span class="subtitle">${periodo} · Variación = Gastado − Forecast (${fcTxt}); en rojo si se gastó más. Tocá una cuenta para ver lo que se compró: por proveedor y factura.${admin ? " <b>Administrador:</b> desmarcá las cuentas que no son de este departamento (por ejemplo, las que entran en automático): el gerente no las ve y no suman en los totales, el Resumen ni Semanas." : ""}</span></div>
+      <span class="subtitle">${periodo} · Total = Contabilidad + Pedidos (órdenes de Proveeduría aprobadas que la contabilidad todavía no tiene). Variación = Total − Forecast (${fcTxt}); en rojo si se pasa. Tocá una cuenta para ver lo que se compró: por proveedor y factura.${admin ? " <b>Administrador:</b> desmarcá las cuentas que no son de este departamento (por ejemplo, las que entran en automático): el gerente no las ve y no suman en los totales, el Resumen ni Semanas." : ""}</span></div>
     <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;">
     <div style="overflow-x:auto;flex:1 1 640px;min-width:0;"><table style="${CF_TABLA}">
-      <tr><th style="${CF_THL}">Cuenta</th><th style="${CF_TH}">Budget</th><th style="${CF_TH}">Forecast</th><th style="${CF_TH}">Gastado</th>
-        <th style="${CF_TH}">Var. vs Forecast</th><th style="${CF_TH}">%</th></tr>
+      <tr><th style="${CF_THL}">Cuenta</th><th style="${CF_TH}">Budget</th><th style="${CF_TH}">Forecast</th><th style="${CF_TH}">Contabilidad</th>
+        <th style="${CF_TH}">Pedidos</th><th style="${CF_TH}">Total</th><th style="${CF_TH}">Var. vs Forecast</th><th style="${CF_TH}">%</th></tr>
       ${costoFilas.length ? titulo("Costo de ventas") + costoFilas.map(fila).join("") + total(costo, "Total costo de ventas") + titulo("OPEX") : ""}
       ${opexFilas.map(fila).join("")}
       ${total(opex, costo.length ? "Total OPEX" : "Total")}
       ${costoFilas.length ? total([...costo, ...opex], "Total costo + OPEX") : ""}
-    </table></div>
+    </table>
+    ${d.pedidos_error ? cfCaja("amarillo", escaparHTML(d.pedidos_error)) : ""}
+    ${d.pedidos_sin_precio ? `<p class="subtitle" style="margin:6px 0 0;">${d.pedidos_sin_precio} línea(s) de pedidos sin precio en Proveeduría: suman $0 hasta que se les ponga precio.</p>` : ""}
+    ${admin ? cfPedidosMapa(d) : ""}</div>
     ${cfComentariosFinMes(d, costo, opex)}
     </div>`;
+}
+
+// ─────────── Pedidos de Proveeduría en el Checkbook ───────────
+// Las órdenes que suman en «Pedidos» para una cuenta, al abrirla.
+function cfPedidosDeCuenta(d, c, mp) {
+  const ls = ((d.pedidos_lineas || {})[String(c.cuenta)] || []).filter(x => mp.includes(x.mes));
+  if (!ls.length) return "";
+  ls.sort((a, b) => b.usd - a.usd);
+  const tot = ls.reduce((a, x) => a + x.usd, 0);
+  return `<p style="margin:0 0 4px;font-weight:600;">Pedidos que todavía no están en la contabilidad · ${cfUsd2(tot)}</p>
+    <div style="overflow-x:auto;max-height:260px;overflow-y:auto;margin:0 0 14px;"><table style="${CF_TABLA}">
+      <tr><th style="${CF_THL}">Fecha</th><th style="${CF_THL}">Orden</th><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Artículo</th><th style="${CF_TH}">Cant.</th><th style="${CF_THL}">Estado</th><th style="${CF_TH}">USD</th></tr>
+      ${ls.map(x => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(x.fecha)}</td><td style="${CF_TDL}">${escaparHTML(x.orden)}</td>
+        <td style="${CF_TDL}">${escaparHTML(x.proveedor)}</td><td style="${CF_TDL}">${escaparHTML(x.articulo)}</td><td style="${CF_TD}">${escaparHTML(String(x.cantidad))}</td>
+        <td style="${CF_TDL}">${escaparHTML(x.estado)}</td><td style="${CF_TD}">${x.sin_precio ? "sin precio" : cfUsd2(x.usd)}</td></tr>`).join("")}
+    </table></div>`;
+}
+
+// Administrador: a qué departamento y cuenta de FinPlan va cada bodega de Proveeduría.
+// Las órdenes traen la bodega y una cuenta USALI de la hoja, no la cuenta del mayor.
+function cfPedidosMapa(d) {
+  const pares = d.pedidos_pares || [];
+  if (!pares.length) return "";
+  const s = window._cf, deps = ((s.res && s.res.departamentos) || []);
+  const sinAsignar = pares.filter(p => p.dept == null).length;
+  const fila = (p, k) => `<tr style="border-top:1px solid var(--border);">
+      <td style="${CF_TDL}">${escaparHTML(p.bodega || "(sin bodega)")}</td><td style="${CF_TDL}">${escaparHTML(p.cuenta_pv || "(sin cuenta)")}</td>
+      <td style="${CF_TD}">${p.lineas}</td><td style="${CF_TD}">${cfUsd(p.usd)}</td>
+      <td style="${CF_TDL}"><select id="cf-pm-d-${k}"><option value="">— no va al Checkbook —</option>
+        ${deps.map(x => `<option value="${escaparAtributo(x.dept)}" ${p.dept === x.dept ? "selected" : ""}>${escaparHTML(x.dept)} ${escaparHTML(x.nombre || "")}</option>`).join("")}</select></td>
+      <td style="${CF_TDL}"><input id="cf-pm-c-${k}" value="${escaparAtributo(p.cuenta || "")}" placeholder="5420" inputmode="numeric" style="width:70px;"></td>
+      <td style="${CF_TDL}white-space:nowrap;"><button class="btn" onclick="cfAsignarPedido(${k})">Guardar</button>
+        ${p.dept == null ? `<span style="${cfTono("rojo")}">sin asignar</span>` : p.por_defecto ? `<span class="subtitle">por defecto</span>` : ""}</td></tr>`;
+  window._cfPares = pares;
+  return `<details style="margin:12px 0 0;" ${sinAsignar ? "open" : ""}><summary style="cursor:pointer;font-weight:600;">Pedidos de Proveeduría: a qué departamento y cuenta va cada bodega${sinAsignar ? ` · <span style="${cfTono("rojo")}">${sinAsignar} sin asignar</span>` : ""}</summary>
+    <p class="subtitle" style="margin:6px 0;">Todo el hotel, ${s.anio}. Lo que está sin asignar no suma en ningún departamento. Solo lo ve quien administra.</p>
+    <div style="overflow-x:auto;"><table style="${CF_TABLA}">
+      <tr><th style="${CF_THL}">Bodega</th><th style="${CF_THL}">Cuenta de la hoja</th><th style="${CF_TH}">Líneas</th><th style="${CF_TH}">USD pendiente</th><th style="${CF_THL}">Departamento</th><th style="${CF_THL}">Cuenta</th><th></th></tr>
+      ${pares.map(fila).join("")}</table></div></details>`;
+}
+
+async function cfAsignarPedido(k) {
+  const p = (window._cfPares || [])[k];
+  if (!p) return;
+  const dept = document.getElementById(`cf-pm-d-${k}`).value, cuenta = document.getElementById(`cf-pm-c-${k}`).value.trim();
+  if (dept && !/^\d{3,6}$/.test(cuenta)) { avisar("Escribí la cuenta de FinPlan (por ejemplo 5420)", true); return; }
+  const r = await fetchAuth(`${API}/api/controles-fin/pedidos-mapa`, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bodega: p.bodega, cuenta_pv: p.cuenta_pv || "*", dept, cuenta: dept ? cuenta : "" }) });
+  if (!r.ok) { avisar((await r.json().catch(() => ({}))).detail || "No se pudo guardar", true); return; }
+  avisar(dept ? `${p.bodega} → ${dept} · ${cuenta}` : `${p.bodega}: no va al Checkbook`);
+  cfCargarDepto();
 }
 
 // ─────────── Comentarios de Fin de Mes ───────────

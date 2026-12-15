@@ -161,6 +161,145 @@ def marcar_cuenta(conn, dept: str, cuenta: str, visible: bool, quien: str) -> No
     conn.commit()
 
 
+# ───────────────────────────── pedidos de Proveeduría ─────────────────────────────
+# Owner, 2026-12-15: «meter en checkbook una línea que diga pedidos. Contabilidad más
+# pedidos igual al total de la cuenta, y este se compara versus forecast… en cada
+# departamento». Un pedido cuenta mientras la contabilidad todavía no lo tiene:
+#   * mes cerrado (ACTUAL final): nunca, la contabilidad está completa;
+#   * mes en Pre-Cierre: lo que no se ha recibido, o se recibió DESPUÉS de subir el
+#     Pre-Cierre de ese mes (lo recibido antes se da por contabilizado);
+#   * mes sin contabilidad todavía: todo lo pedido.
+# Solo órdenes aprobadas (las «Solicitado» todavía no se le pidieron al proveedor). Los
+# precios están en colones: se pasan a dólares con el tipo de cambio del Pre-Cierre.
+PEDIDOS_POR_DEFECTO = {"STAFF COMEDOR": ("0220", "5420")}
+ESTADOS_PEDIDO = ("Pendiente de Ingreso", "En Hacienda", "Recibido")
+
+
+def mapa_pedidos(conn) -> dict:
+    return {(f["bodega"], f["cuenta_pv"]): (f["dept"], f["cuenta"])
+            for f in conn.execute("SELECT bodega, cuenta_pv, dept, cuenta FROM controles_fin_pedido_mapa")}
+
+
+def _destino_pedido(mapa: dict, bodega: str, cuenta_pv: str):
+    """(dept, cuenta) de FinPlan, ('', '') si no va al Checkbook, None si nadie lo asignó."""
+    for k in ((bodega, cuenta_pv), (bodega, "*")):
+        if k in mapa:
+            return mapa[k]
+    return PEDIDOS_POR_DEFECTO.get(bodega)
+
+
+def asignar_pedido(conn, bodega: str, cuenta_pv: str, dept: str, cuenta: str, quien: str) -> None:
+    bodega, cuenta_pv = (bodega or "").strip().upper(), (cuenta_pv or "").strip() or "*"
+    dept, cuenta = (dept or "").strip(), (cuenta or "").strip()
+    if not bodega or (dept and not dept.isalnum()) or (dept and not cuenta.isdigit()) or (not dept and cuenta):
+        raise ValueError("Bodega, departamento o cuenta inválidos.")
+    conn.execute(
+        "INSERT OR REPLACE INTO controles_fin_pedido_mapa (bodega, cuenta_pv, dept, cuenta, actualizado_por, actualizado_en) "
+        "VALUES (?, ?, ?, ?, ?, ?)", (bodega, cuenta_pv, dept, cuenta, quien, reloj.ahora().isoformat(timespec="seconds")))
+    conn.commit()
+
+
+def quitar_asignacion_pedido(conn, bodega: str, cuenta_pv: str) -> None:
+    conn.execute("DELETE FROM controles_fin_pedido_mapa WHERE bodega = ? AND cuenta_pv = ?",
+                 ((bodega or "").strip().upper(), (cuenta_pv or "").strip() or "*"))
+    conn.commit()
+
+
+def _utc(texto) -> str:
+    """'2026-12-15T03:17:09.388+00:00' o '2026-12-15 03:17:09' → '2026-12-15 03:17:09' (UTC)."""
+    t = str(texto or "").replace("T", " ")
+    return t[:19]
+
+
+def pedidos(conn, anio: int, info: dict) -> dict:
+    """Los pedidos de Proveeduría que la contabilidad todavía no tiene, por depto, cuenta y mes.
+
+    `info` es el resumen de FinPlan (meses_reales, meses_precierre, precierre_por_mes).
+    """
+    import proveeduria as pv
+    reales, pre = set(info.get("meses_reales") or []), set(info.get("meses_precierre") or [])
+    por_mes = {int(k): v for k, v in (info.get("precierre_por_mes") or {}).items()}
+    tcs = {m: v.get("tipo_cambio") for m, v in por_mes.items() if v.get("tipo_cambio")}
+    tc_ultimo = tcs[max(tcs)] if tcs else None
+    mapa = mapa_pedidos(conn)
+    por_dept: dict[str, dict[str, list[float]]] = {}
+    pares: dict[tuple, dict] = {}
+    lineas: dict[str, list[dict]] = {}
+    sin_precio = 0
+    marcas = ",".join("?" * len(ESTADOS_PEDIDO))
+    for f in conn.execute(
+            f"""SELECT d.numero, d.fecha, d.departamento AS dep_doc, pr.nombre AS proveedor,
+                       m.descripcion, m.cantidad, m.cantidad_recibida, m.estado,
+                       m.departamento AS dep_lin, m.recibido_en,
+                       COALESCE(m.valor_unitario, p.valor_unitario) AS vu, c.codigo AS cuenta_pv
+                  FROM pv_movimiento m JOIN pv_documento d ON d.id = m.documento_id
+                  LEFT JOIN pv_producto p ON p.codigo = m.codigo
+                  LEFT JOIN pv_cuenta c ON c.id = m.cuenta_id
+                  LEFT JOIN pv_proveedor pr ON pr.id = d.proveedor_id
+                 WHERE d.tipo = ? AND substr(d.fecha, 1, 4) = ? AND m.estado IN ({marcas})""",
+            (pv.TIPO_COMPRA, str(anio), *ESTADOS_PEDIDO)):
+        try:
+            mes = int(str(f["fecha"])[5:7])
+        except ValueError:
+            continue
+        recibido = f["estado"] == pv.ESTADO_EN_BODEGA
+        if mes in reales and mes not in pre:
+            continue                                   # mes cerrado: ya está en la contabilidad
+        if mes in pre and recibido:
+            corte = _utc((por_mes.get(mes) or {}).get("subido"))
+            if not f["recibido_en"] or not corte or _utc(f["recibido_en"]) <= corte:
+                continue                               # recibido antes de subir el Pre-Cierre
+        cant = f["cantidad_recibida"] if recibido and f["cantidad_recibida"] is not None else f["cantidad"]
+        tc = tcs.get(mes) or tc_ultimo
+        if f["vu"] is None or not tc:
+            sin_precio += 1
+            usd = 0.0
+        else:
+            usd = float(cant or 0) * f["vu"] / 100 / tc
+        bodega = (pv.normalizar_texto(f["dep_lin"]) or pv.normalizar_texto(f["dep_doc"]) or "").upper()
+        cuenta_pv = (f["cuenta_pv"] or "").strip()
+        destino = _destino_pedido(mapa, bodega, cuenta_pv)
+        par = pares.setdefault((bodega, cuenta_pv), {"bodega": bodega, "cuenta_pv": cuenta_pv, "lineas": 0, "usd": 0.0,
+                                                    "dept": destino[0] if destino else None,
+                                                    "cuenta": destino[1] if destino else None,
+                                                    "por_defecto": bool(destino) and (bodega, cuenta_pv) not in mapa
+                                                                   and (bodega, "*") not in mapa})
+        par["lineas"] += 1
+        par["usd"] = round(par["usd"] + usd, 2)
+        if not destino or not destino[0]:
+            continue
+        dept, cuenta = destino
+        v = por_dept.setdefault(dept, {}).setdefault(cuenta, [0.0] * 12)
+        v[mes - 1] = round(v[mes - 1] + usd, 2)
+        lineas.setdefault(f"{dept}|{cuenta}", []).append({
+            "mes": mes, "fecha": f["fecha"], "orden": f["numero"], "proveedor": f["proveedor"] or "",
+            "articulo": f["descripcion"] or "", "cantidad": cant, "estado": f["estado"],
+            "usd": round(usd, 2), "sin_precio": f["vu"] is None})
+    return {"por_dept": por_dept, "lineas": lineas, "sin_precio": sin_precio,
+            "pares": sorted(pares.values(), key=lambda x: (x["dept"] is not None, -x["usd"]))}
+
+
+def agregar_pedidos(conn, d: dict, anio: int, dept: str, admin: bool) -> dict:
+    """Le pega al detalle del depto sus pedidos por cuenta (12 meses, USD) y sus líneas.
+
+    Quien administra recibe además la tabla de bodegas y cuentas de las órdenes, para
+    asignarlas. Si no se puede leer el resumen de FinPlan, el Checkbook sigue sin pedidos.
+    """
+    try:
+        p = pedidos(conn, anio, finplan(f"/control-budget-servicio/{anio}/"))
+    except Exception as e:   # noqa: BLE001 — sin pedidos, no sin Checkbook
+        d["pedidos"], d["pedidos_error"] = {}, f"No se pudieron sumar los pedidos: {e}"
+        return d
+    ocultas = {str(c.get("cuenta")) for c in d.get("cuentas_ocultas") or []}
+    d["pedidos"] = {k: v for k, v in p["por_dept"].get(dept, {}).items() if k not in ocultas}
+    d["pedidos_lineas"] = {k.split("|", 1)[1]: v for k, v in p["lineas"].items()
+                           if k.startswith(dept + "|") and k.split("|", 1)[1] in d["pedidos"]}
+    d["pedidos_sin_precio"] = sum(1 for ls in d["pedidos_lineas"].values() for x in ls if x["sin_precio"])
+    if admin:
+        d["pedidos_pares"] = p["pares"]
+    return d
+
+
 # ───────────────────────────── comentarios de fin de mes ─────────────────────────────
 # Owner, 2026-12-15: «un box que tenga como título Comentarios de Fin de Mes, y que
 # sugiera preguntas para responder sin que queden impresas: cómo terminó el mes, qué

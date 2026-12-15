@@ -389,6 +389,58 @@ def los_comentarios_de_fin_de_mes(c):
     conn.close()
 
 
+def los_pedidos_suman_lo_que_la_contabilidad_no_tiene(c):
+    """Owner 2026-12-15: contabilidad + pedidos = total de la cuenta. Un pedido cuenta
+    solo si la contabilidad todavía no lo tiene, y en dólares al TC del Pre-Cierre."""
+    conn = comun.base_limpia()
+    cf = _preparar()
+
+    def orden(numero, fecha, bodega, estado, recibido_en=None, cant=2, precio=500000):
+        doc = conn.execute("INSERT INTO pv_documento (numero, tipo, fecha, departamento) VALUES (?,?,?,?)",
+                           (numero, "ORDEN DE COMPRA", fecha, bodega)).lastrowid
+        conn.execute("INSERT INTO pv_movimiento (documento_id, codigo, descripcion, cantidad, signo, estado, "
+                     "departamento, valor_unitario, recibido_en) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (doc, "X" + numero, "ARROZ " + numero, cant, 1, estado, bodega, precio, recibido_en))
+    orden("1", "2026-11-05", "STAFF COMEDOR", "Recibido", "2026-12-10 10:00:00")   # antes del corte
+    orden("2", "2026-11-20", "STAFF COMEDOR", "Recibido", "2026-12-15 05:00:00")   # después del corte
+    orden("3", "2026-11-25", "STAFF COMEDOR", "Pendiente de Ingreso")
+    orden("4", "2026-11-26", "STAFF COMEDOR", "Solicitado")                        # sin aprobar
+    orden("5", "2026-10-10", "STAFF COMEDOR", "Pendiente de Ingreso")              # mes cerrado
+    orden("6", "2026-12-02", "STAFF COMEDOR", "Recibido")                          # de la hoja, sin hora
+    orden("7", "2026-11-27", "BAR EL BOSQUE", "En Hacienda")
+    orden("8", "2026-11-28", "STAFF COMEDOR", "En Hacienda", precio=None)
+    conn.commit()
+    info = {"meses_reales": list(range(1, 13)), "meses_precierre": [11, 12],
+            "precierre_por_mes": {"11": {"subido": "2026-12-15T03:17:09.388+00:00", "tipo_cambio": 500.0},
+                                  "12": {"subido": "2026-12-15T04:51:04+00:00", "tipo_cambio": 500.0}}}
+    p = cf.pedidos(conn, 2026, info)
+    nov = p["por_dept"]["0220"]["5420"][10]
+    c.igual(nov, 40.0, "noviembre: el recibido después del corte y el pendiente (2 × ₡5.000 ÷ 500 = $20 c/u)")
+    c.igual(p["por_dept"]["0220"]["5420"][9], 0.0, "un mes cerrado no suma pedidos")
+    c.igual(p["por_dept"]["0220"]["5420"][11], 0.0, "lo recibido que trajo la hoja se da por contabilizado")
+    c.igual(p["sin_precio"], 1, "la línea sin precio se cuenta aparte")
+    bar = [x for x in p["pares"] if x["bodega"] == "BAR EL BOSQUE"][0]
+    c.igual(bar["dept"], None, "una bodega sin asignar no suma en ningún departamento")
+    c.cierto("0120" not in p["por_dept"], "y no aparece en ninguno")
+    cf.asignar_pedido(conn, "BAR EL BOSQUE", "", "0120", "5100", "jefa")
+    p = cf.pedidos(conn, 2026, info)
+    c.igual(p["por_dept"]["0120"]["5100"][10], 20.0, "asignada, suma en su departamento y cuenta")
+    cf.asignar_pedido(conn, "STAFF COMEDOR", "", "", "", "jefa")
+    p = cf.pedidos(conn, 2026, info)
+    c.cierto("0220" not in p["por_dept"], "«no va al Checkbook» saca la bodega")
+    cf.quitar_asignacion_pedido(conn, "STAFF COMEDOR", "")
+    c.cierto("0220" in cf.pedidos(conn, 2026, info)["por_dept"], "quitar la asignación vuelve a la regla por defecto")
+    lineas = cf.pedidos(conn, 2026, info)["lineas"]["0220|5420"]
+    c.igual(sorted(x["orden"] for x in lineas if x["mes"] == 11), ["2", "3", "8"], "las órdenes que suman, para abrir la cuenta")
+    for malo in (("", "", "0220", "5420"), ("X", "", "0220", "abc"), ("X", "", "", "5420")):
+        try:
+            cf.asignar_pedido(conn, *malo, "jefa")
+            c.cierto(False, f"rechaza {malo}")
+        except ValueError:
+            c.cierto(True, f"rechaza {malo}")
+    conn.close()
+
+
 PRUEBAS = [
     _cierra(cada_gerente_ve_solo_su_departamento),
     _cierra(el_resumen_se_filtra_por_departamento),
@@ -404,6 +456,7 @@ PRUEBAS = [
     las_sugerencias_de_la_cafeteria,
     la_comida_por_empleado_usa_la_gente_del_hotel,
     los_comentarios_de_fin_de_mes,
+    los_pedidos_suman_lo_que_la_contabilidad_no_tiene,
 ]
 
 if __name__ == "__main__":
