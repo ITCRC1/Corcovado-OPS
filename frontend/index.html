@@ -8370,13 +8370,19 @@ function cfPorNoche(x, d, meses) {
 // ACTUAL, el mes que se está pre-cerrando del Pre-Cierre, y los meses abiertos del
 // medio del Forecast vigente (★) — «siempre va a pasar que estamos cerrando y dos
 // meses están abiertos sin actuales».
+// Owner, 2026-12-15: «ocupo estandarizar los meses». Una sola regla: ACTUAL final si
+// el mes cerró; si no, su Pre-Cierre (FinPlan manda `meses_precierre`, cada mes con
+// el suyo); si tampoco hay, el Forecast. `mes_en_precierre` queda para un FinPlan viejo.
+function cfMesesPrecierre(r) {
+  return r ? (r.meses_precierre || (r.mes_en_precierre ? [r.mes_en_precierre] : [])) : [];
+}
 function cfOrigenMes(r, m) {
   if (!r) return "";
   if ((r.meses_forecast || []).includes(m)) return "forecast";
-  if (r.mes_en_precierre === m) return "precierre";
+  if (cfMesesPrecierre(r).includes(m)) return "precierre";
   return (r.meses_reales || []).includes(m) ? "actual" : "";
 }
-const CF_ORIGEN = { actual: "", precierre: " (pre-cierre)", forecast: " (forecast)", "": " (sin real)" };
+const CF_ORIGEN = { actual: " (actual final)", precierre: " (actual pre-cierre)", forecast: " (forecast)", "": " (sin real)" };
 function cfTarjeta(titulo, valor, sub, tono) {
   return `<div class="stat" style="${cfTono(tono)}"><p class="stat-label">${titulo}</p>
     <p class="stat-value" style="font-size:calc(var(--t-lg) * var(--escala));">${valor}</p>
@@ -8497,7 +8503,7 @@ function pintarControlesFin() {
             const act = r.meses_reales.filter(m => cfOrigenMes(r, m) === "actual"), fc = r.meses_forecast || [];
             const rango = ms => ms.length ? (ms.length > 1 ? `${CF_MESES_L[ms[0] - 1]}–${CF_MESES_L[ms[ms.length - 1] - 1]}` : CF_MESES_L[ms[0] - 1]) : "";
             return [act.length ? `Cerrado (ACTUAL): ${rango(act)}` : "", fc.length ? `Forecast${r.forecast ? " " + escaparHTML(r.forecast.version || "") : ""} (meses abiertos): ${rango(fc)}` : "",
-              r.mes_en_precierre ? `Pre-Cierre: ${CF_MESES_L[r.mes_en_precierre - 1]}` : ""].filter(Boolean).join(" · ");
+              cfMesesPrecierre(r).length ? `Pre-Cierre: ${cfMesesPrecierre(r).map(m => CF_MESES_L[m - 1]).join(" y ")}` : ""].filter(Boolean).join(" · ");
           })()}</p>` : ""}
           ${up ? `<p class="subtitle" style="font-weight:600;">Gasto real al Pre-Cierre de ${CF_MESES_L[up.mes - 1]}${up.subido ? ` subido el ${new Date(up.subido).toLocaleDateString("es-CR", { weekday: "long", day: "numeric", month: "long" })}` : ""}${up.estado !== "pasado_a_final" ? " · el mes está a medias hasta el cierre" : ""}.</p>` : ""}
         </div>
