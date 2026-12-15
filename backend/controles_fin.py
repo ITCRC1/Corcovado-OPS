@@ -167,8 +167,12 @@ def marcar_cuenta(conn, dept: str, cuenta: str, visible: bool, quien: str) -> No
 # departamento». Un pedido cuenta mientras la contabilidad todavía no lo tiene:
 #   * mes cerrado (ACTUAL final): nunca, la contabilidad está completa;
 #   * mes en Pre-Cierre: lo que no se ha recibido, o se recibió DESPUÉS de subir el
-#     Pre-Cierre de ese mes (lo recibido antes se da por contabilizado);
+#     Pre-Cierre (lo recibido antes se da por contabilizado);
 #   * mes sin contabilidad todavía: todo lo pedido.
+# Owner, 2026-12-15: «cuando hay dos precierres abiertos los pedidos se acumulan en el
+# último mes, y cuando un periodo contable tiene final, ya deja de acumular pedidos».
+# Un pedido de un Pre-Cierre anterior se reclasifica al ÚLTIMO Pre-Cierre abierto, y el
+# corte es la carga de ese último Pre-Cierre: lo que llegó antes ya entró en él.
 # Solo órdenes aprobadas (las «Solicitado» todavía no se le pidieron al proveedor). Los
 # precios están en colones: se pasan a dólares con el tipo de cambio del Pre-Cierre.
 PEDIDOS_POR_DEFECTO = {"STAFF COMEDOR": ("0220", "5420")}
@@ -221,6 +225,7 @@ def pedidos(conn, anio: int, info: dict) -> dict:
     por_mes = {int(k): v for k, v in (info.get("precierre_por_mes") or {}).items()}
     tcs = {m: v.get("tipo_cambio") for m, v in por_mes.items() if v.get("tipo_cambio")}
     tc_ultimo = tcs[max(tcs)] if tcs else None
+    ultimo_pre = max(pre) if pre else None
     mapa = mapa_pedidos(conn)
     por_dept: dict[str, dict[str, list[float]]] = {}
     pares: dict[tuple, dict] = {}
@@ -245,6 +250,9 @@ def pedidos(conn, anio: int, info: dict) -> dict:
         recibido = f["estado"] == pv.ESTADO_EN_BODEGA
         if mes in reales and mes not in pre:
             continue                                   # mes cerrado: ya está en la contabilidad
+        mes_orden = mes
+        if mes in pre:
+            mes = ultimo_pre                           # reclasificado al último Pre-Cierre abierto
         if mes in pre and recibido:
             corte = _utc((por_mes.get(mes) or {}).get("subido"))
             if not f["recibido_en"] or not corte or _utc(f["recibido_en"]) <= corte:
@@ -272,7 +280,7 @@ def pedidos(conn, anio: int, info: dict) -> dict:
         v = por_dept.setdefault(dept, {}).setdefault(cuenta, [0.0] * 12)
         v[mes - 1] = round(v[mes - 1] + usd, 2)
         lineas.setdefault(f"{dept}|{cuenta}", []).append({
-            "mes": mes, "fecha": f["fecha"], "orden": f["numero"], "proveedor": f["proveedor"] or "",
+            "mes": mes, "mes_orden": mes_orden, "fecha": f["fecha"], "orden": f["numero"], "proveedor": f["proveedor"] or "",
             "articulo": f["descripcion"] or "", "cantidad": cant, "estado": f["estado"],
             "usd": round(usd, 2), "sin_precio": f["vu"] is None})
     return {"por_dept": por_dept, "lineas": lineas, "sin_precio": sin_precio,

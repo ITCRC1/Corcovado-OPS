@@ -409,29 +409,38 @@ def los_pedidos_suman_lo_que_la_contabilidad_no_tiene(c):
     orden("6", "2026-12-02", "STAFF COMEDOR", "Recibido")                          # de la hoja, sin hora
     orden("7", "2026-11-27", "BAR EL BOSQUE", "En Hacienda")
     orden("8", "2026-11-28", "STAFF COMEDOR", "En Hacienda", precio=None)
+    orden("9", "2026-11-29", "STAFF COMEDOR", "Recibido", "2026-12-15 04:00:00")   # entre las dos cargas
     conn.commit()
     info = {"meses_reales": list(range(1, 13)), "meses_precierre": [11, 12],
             "precierre_por_mes": {"11": {"subido": "2026-12-15T03:17:09.388+00:00", "tipo_cambio": 500.0},
                                   "12": {"subido": "2026-12-15T04:51:04+00:00", "tipo_cambio": 500.0}}}
     p = cf.pedidos(conn, 2026, info)
-    nov = p["por_dept"]["0220"]["5420"][10]
-    c.igual(nov, 40.0, "noviembre: el recibido después del corte y el pendiente (2 × ₡5.000 ÷ 500 = $20 c/u)")
-    c.igual(p["por_dept"]["0220"]["5420"][9], 0.0, "un mes cerrado no suma pedidos")
-    c.igual(p["por_dept"]["0220"]["5420"][11], 0.0, "lo recibido que trajo la hoja se da por contabilizado")
+    v = p["por_dept"]["0220"]["5420"]
+    # Owner 2026-12-15: con noviembre y diciembre abiertos, todo se acumula en diciembre.
+    c.igual(v[11], 40.0, "diciembre: lo recibido después de la última carga y lo pendiente (2 × ₡5.000 ÷ 500 = $20 c/u)")
+    c.igual(v[10], 0.0, "con dos Pre-Cierres abiertos, noviembre no se queda con pedidos")
+    c.igual(v[9], 0.0, "un mes cerrado no suma pedidos")
+    solo_nov = dict(info, meses_precierre=[11], meses_reales=list(range(1, 12)))
+    v = cf.pedidos(conn, 2026, solo_nov)["por_dept"]["0220"]["5420"]
+    c.igual(v[10], 60.0, "con solo noviembre abierto se quedan en noviembre (corte: su carga)")
+    nov_final = dict(info, meses_precierre=[12])
+    v = cf.pedidos(conn, 2026, nov_final)["por_dept"].get("0220", {}).get("5420", [0.0] * 12)
+    c.igual(v[10] + v[11], 0.0, "noviembre con Final deja de acumular pedidos")
     c.igual(p["sin_precio"], 1, "la línea sin precio se cuenta aparte")
     bar = [x for x in p["pares"] if x["bodega"] == "BAR EL BOSQUE"][0]
     c.igual(bar["dept"], None, "una bodega sin asignar no suma en ningún departamento")
     c.cierto("0120" not in p["por_dept"], "y no aparece en ninguno")
     cf.asignar_pedido(conn, "BAR EL BOSQUE", "", "0120", "5100", "jefa")
     p = cf.pedidos(conn, 2026, info)
-    c.igual(p["por_dept"]["0120"]["5100"][10], 20.0, "asignada, suma en su departamento y cuenta")
+    c.igual(p["por_dept"]["0120"]["5100"][11], 20.0, "asignada, suma en su departamento y cuenta")
     cf.asignar_pedido(conn, "STAFF COMEDOR", "", "", "", "jefa")
     p = cf.pedidos(conn, 2026, info)
     c.cierto("0220" not in p["por_dept"], "«no va al Checkbook» saca la bodega")
     cf.quitar_asignacion_pedido(conn, "STAFF COMEDOR", "")
     c.cierto("0220" in cf.pedidos(conn, 2026, info)["por_dept"], "quitar la asignación vuelve a la regla por defecto")
     lineas = cf.pedidos(conn, 2026, info)["lineas"]["0220|5420"]
-    c.igual(sorted(x["orden"] for x in lineas if x["mes"] == 11), ["2", "3", "8"], "las órdenes que suman, para abrir la cuenta")
+    c.igual(sorted(x["orden"] for x in lineas if x["mes"] == 12), ["2", "3", "8"], "las órdenes que suman, para abrir la cuenta")
+    c.cierto(all(x["mes_orden"] == 11 for x in lineas), "y dicen de qué mes vienen (reclasificadas)")
     for malo in (("", "", "0220", "5420"), ("X", "", "0220", "abc"), ("X", "", "", "5420")):
         try:
             cf.asignar_pedido(conn, *malo, "jefa")
