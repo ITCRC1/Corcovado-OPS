@@ -255,7 +255,96 @@ def gasto_de_cuenta(anio: int, dept: str, cuenta: str, desde: int, hasta: int) -
     """
     if not (cuenta.isdigit() and cuenta[:1] in CLASES_CONTROLABLES):
         raise ValueError("Solo cuentas OPEX (7xxx) o de costo de ventas (5xxx).")
-    return finplan(f"/control-budget-servicio/{anio}/dept/{dept}/cuenta/{cuenta}/?desde={desde}&hasta={hasta}")
+    # Hasta 3.000 líneas (el tope de FinPlan): el total por artículo necesita todas.
+    g = dict(finplan(f"/control-budget-servicio/{anio}/dept/{dept}/cuenta/{cuenta}/?desde={desde}&hasta={hasta}&limite=3000"))
+    if g.get("filas"):
+        g["articulos"] = por_articulo(g["filas"], cuenta)
+        g["sugerencias"] = resumen_sugerencias(g["articulos"])
+    return g
+
+
+# ───────────────────────── qué se compró: por artículo y sugerencias ─────────────────────────
+# Owner, 2026-12-15: en la cuenta de costo de la cafetería, «diferentes vistas para
+# analizar: total por proveedor, total por artículo… y que sugiera qué productos
+# probablemente están mal reclasificados, o que quizás sean para huéspedes».
+# Son REGLAS por palabra del artículo del mayor (sin IA, sin costo): una sugerencia
+# para revisar, no una corrección. Armadas con las 1.476 líneas de 5420 de 2026.
+import unicodedata
+
+_NO_COMIDA = (
+    # (palabras, a qué cuenta iría, por qué)
+    (("LAVAPLATOS", "AXION", "JABON", "DETERGEN", "FIBRA", "SCOTCH", "ALAMBRINA", "WHITE C",
+      "CLORO", "DESINFECT", "BALDE", "GUANTE", "PANO", "MICROFIBRA", "PLANCHITA DE LAVAR", "ESPONJA"),
+     "7065", "Cleaning Supplies", "artículo de limpieza"),
+    (("TOALLA", "PAPEL ALUMINIO", "PLASTICO", "BOLSA", "VASO", "FILTRO", "SERVILLETA", "CREMERA",
+      "RECIP", "DESECHABLE"),
+     "7460", "Paper and Plastics", "papel o desechable"),
+    (("ENCENDEDOR", "GILLETTE", "MEDIA 2GOOD", "KITTY", "PILAS", "BATERIA"),
+     "7400", "Operating Supplies", "no es comida"),
+)
+_HUESPEDES = (
+    (("FILET", "CONGRIO", "PARGO", "CAMARON", "LANGOSTA", "PULPO", "SALMON", "MARISCO", "LOMITO",
+      "TENDERLOIN", "RIB EYE", "SOLOMO"), "proteína de menú (pescado o corte fino)"),
+    (("REF ", "COCA COLA", "FANTA", "FRESCA", "CANADA DRY", "GINGER", "BEB ", "AGUA CRISTAL",
+      "DEL VALLE", "MAXX"), "bebida individual"),
+    (("SNACK", "GALLETA", "POZUELO", "BOKITAS", "QUEQUE", "WAFER", "YEMAS"), "snack o galleta"),
+    (("YOGURT", "YOGUSRT", "CHIA", "CAPUCCINO", "CAPUCHINO", "CHEDDAR"), "producto de desayuno o de bar"),
+)
+# Las cuentas de comida del personal: ahí se busca lo que parece de huéspedes.
+CUENTAS_COMIDA_PERSONAL = {"5420"}
+
+
+def _norm(t: str) -> str:
+    t = unicodedata.normalize("NFKD", (t or "").upper())
+    return " ".join("".join(ch for ch in t if not unicodedata.combining(ch)).split())
+
+
+def sugerencia(articulo: str, cuenta: str) -> dict | None:
+    """{tipo, motivo, cuenta_sugerida?} o None. Solo en costo de comida (54xx)."""
+    if not str(cuenta).startswith("54"):
+        return None
+    a = _norm(articulo)
+    if not a:
+        return None
+    if a.startswith("R.MANUAL") or a.startswith("R MANUAL"):
+        return {"tipo": "ajuste", "motivo": "asiento manual de ajuste, no una compra"}
+    for palabras, cta, nombre, motivo in _NO_COMIDA:
+        if any(p in a for p in palabras):
+            return {"tipo": "reclasificar", "motivo": motivo, "cuenta_sugerida": cta, "cuenta_nombre": nombre}
+    if str(cuenta) in CUENTAS_COMIDA_PERSONAL and "STAFF" not in a:
+        for palabras, motivo in _HUESPEDES:
+            if any(p in a for p in palabras):
+                return {"tipo": "huespedes", "motivo": motivo}
+    return None
+
+
+def por_articulo(filas: list[dict], cuenta: str) -> list[dict]:
+    """Total por artículo, de mayor a menor (owner, 2026-12-15)."""
+    out: dict[str, dict] = {}
+    for f in filas:
+        k = _norm(f.get("articulo") or "") or "(SIN ARTÍCULO)"
+        a = out.setdefault(k, {"articulo": k, "lineas": 0, "total": 0.0, "proveedores": set()})
+        a["lineas"] += 1
+        a["total"] += float(f.get("monto") or 0)
+        if f.get("proveedor"):
+            a["proveedores"].add(f["proveedor"].strip())
+    return [{**a, "total": round(a["total"], 2), "proveedores": sorted(a["proveedores"]),
+             "sugerencia": sugerencia(a["articulo"], cuenta)}
+            for a in sorted(out.values(), key=lambda x: -x["total"])]
+
+
+def resumen_sugerencias(articulos: list[dict]) -> list[dict]:
+    """Las sugerencias agrupadas (reclasificar a una cuenta / para huéspedes / ajuste), de mayor a menor."""
+    grupos: dict[tuple, dict] = {}
+    for a in articulos:
+        sg = a.get("sugerencia")
+        if not sg:
+            continue
+        k = (sg["tipo"], sg.get("cuenta_sugerida") or sg["motivo"])
+        g = grupos.setdefault(k, {**sg, "total": 0.0, "articulos": []})
+        g["total"] += a["total"]
+        g["articulos"].append({"articulo": a["articulo"], "total": a["total"]})
+    return sorted(({**g, "total": round(g["total"], 2)} for g in grupos.values()), key=lambda g: -abs(g["total"]))
 
 
 def noches_reales(anio: int, de_finplan: list | None) -> tuple[list, list, list]:

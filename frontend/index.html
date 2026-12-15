@@ -8701,14 +8701,14 @@ function cfToggleCuenta(c) {
 // Owner, 2026-12-12: «que yo pueda darle click a la cuenta y me baje hasta el detalle
 // de lo que se ha comprado, hasta por vendor, factura y costo. Un summary de la cuenta»
 // y «detalle solo del mes en estudio, no quiero abrumar a nadie con tanta data».
-function cfClaveGasto(c) { const s = window._cf; return `${s.anio}|${s.dept}|${c}|${s.mes}|${s.ytd ? "ytd" : "mes"}`; }
+function cfClaveGasto(c) { const s = window._cf; return `${s.anio}|${s.dept}|${c}|${s.mes}`; }
 async function cfPedirGasto(c) {
   const s = window._cf, k = cfClaveGasto(c);
   s.gasto = s.gasto || {};
   if (s.gasto[k]) return;
   s.gasto[k] = { cargando: true };
   try {
-    s.gasto[k] = await cfPedir(`${API}/api/controles-fin/depto/${encodeURIComponent(s.dept)}/cuenta/${encodeURIComponent(c)}?anio=${s.anio}&desde=${s.ytd ? 1 : s.mes}&hasta=${s.mes}`);
+    s.gasto[k] = await cfPedir(`${API}/api/controles-fin/depto/${encodeURIComponent(s.dept)}/cuenta/${encodeURIComponent(c)}?anio=${s.anio}&desde=${s.mes}&hasta=${s.mes}`);
   } catch (e) { s.gasto[k] = { error: e.message }; }
   pintarControlesFin();
 }
@@ -8730,16 +8730,52 @@ function cfDetalleGasto(c) {
       ${cfTarjeta("Total en el mayor", cfUsd2(g.total), `${g.lineas} líneas · ${g.proveedores.length} proveedores`)}
       ${cfTarjeta("Gastado (Pre-Cierre)", cfUsd2(gastadoPc), dif ? "no coincide con el mayor: mes a medias o ajustes" : "coincide con el mayor", dif ? "amarillo" : "ok")}
       ${g.proveedores[0] ? cfTarjeta("Proveedor principal", escaparHTML(g.proveedores[0].proveedor), `${cfUsd2(g.proveedores[0].total)} · ${g.total ? Math.round(g.proveedores[0].total / g.total * 100) : 0}% de la cuenta`) : ""}
-    </div>
-    <p style="font-weight:600;margin:6px 0;">Por proveedor</p>
-    <table style="${CF_TABLA}margin-bottom:10px;"><tr><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Qué compró</th><th style="${CF_TH}">Líneas</th><th style="${CF_TH}">Total</th><th style="${CF_TH}">%</th></tr>
-      ${g.proveedores.map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(p.proveedor)}</td><td style="${CF_TDL}color:var(--muted);">${escaparHTML(p.articulos.join(" · "))}</td><td style="${CF_TD}">${p.lineas}</td><td style="${CF_TD}">${cfUsd2(p.total)}</td><td style="${CF_TD}">${g.total ? Math.round(p.total / g.total * 100) + "%" : "–"}</td></tr>`).join("")}
-    </table>
-    <p style="font-weight:600;margin:6px 0;">Línea por línea${g.recortado ? ` (las primeras ${g.filas.length} de ${g.lineas})` : ""}</p>
-    <div style="max-height:360px;overflow:auto;"><table style="${CF_TABLA}"><tr><th style="${CF_THL}">Fecha</th><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Artículo</th><th style="${CF_THL}">Factura / doc.</th><th style="${CF_THL}">Sub-depto</th><th style="${CF_TH}">Monto</th></tr>
-      ${g.filas.map(f => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(f.fecha || "")}</td><td style="${CF_TDL}">${escaparHTML(f.proveedor || "")}</td><td style="${CF_TDL}">${escaparHTML(f.articulo || "")}</td><td style="${CF_TDL}">${escaparHTML(f.documento || (f.asiento ? "asiento " + f.asiento : ""))}</td><td style="${CF_TDL}">${escaparHTML(f.subdepto || "")}</td><td style="${CF_TD}">${cfUsd2(f.monto)}</td></tr>`).join("")}
+    </div>`;
+  // Owner, 2026-12-15: vistas para analizar —totales, por proveedor, por artículo,
+  // línea por línea—, un botón para regresar a totales, todo de mayor a menor, y
+  // sugerencias de lo que puede estar mal clasificado o ser para huéspedes. Solo el mes.
+  s.vistaGasto = s.vistaGasto || {};
+  const vista = s.vistaGasto[c.cuenta] || "totales";
+  const cta = escaparAtributo(c.cuenta);
+  const boton = (v, t) => `<button class="btn${vista === v ? " btn-primary" : ""}" style="padding:4px 10px;" onclick="event.stopPropagation(); cfVistaGasto('${cta}', '${v}')">${t}</button>`;
+  h += `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 10px;">
+      ${vista !== "totales" ? `<button class="btn" style="padding:4px 10px;font-weight:700;" onclick="event.stopPropagation(); cfVistaGasto('${cta}', 'totales')">← Regresar a totales</button>` : ""}
+      ${boton("totales", "Totales")}${boton("proveedor", "Por proveedor")}${boton("articulo", "Por artículo")}${boton("lineas", "Línea por línea")}</div>`;
+  const pct = v => g.total ? Math.round(v / g.total * 100) + "%" : "–";
+  const SUG = { reclasificar: ["amarillo", "Revisar cuenta"], huespedes: ["rojo", "¿Huéspedes?"], ajuste: ["", "Ajuste"] };
+  const etiqueta = sg => sg ? `<span style="${cfTono(SUG[sg.tipo][0])}padding:1px 6px;border-radius:6px;white-space:nowrap;" title="${escaparAtributo(sg.motivo + (sg.cuenta_sugerida ? " → " + sg.cuenta_sugerida + " " + (sg.cuenta_nombre || "") : ""))}">${SUG[sg.tipo][1]}${sg.cuenta_sugerida ? " → " + escaparHTML(sg.cuenta_sugerida) : ""}</span>` : "";
+  const sugArt = {};
+  (g.articulos || []).forEach(a => { sugArt[a.articulo] = a.sugerencia; });
+  const normArt = t => String(t || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toUpperCase().split(/\s+/).filter(Boolean).join(" ");
+  if (vista === "totales") {
+    const sg = g.sugerencias || [];
+    h += sg.length ? `<p style="font-weight:600;margin:6px 0;">Sugerencias para revisar <span class="subtitle" style="font-weight:400;">(reglas por nombre del artículo: confirmá antes de reclasificar)</span></p>
+      <table style="${CF_TABLA}"><tr><th style="${CF_THL}">Sugerencia</th><th style="${CF_THL}">Artículos</th><th style="${CF_TH}">Total</th><th style="${CF_TH}">%</th></tr>
+      ${sg.map(x => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${etiqueta(x)}<br><span class="subtitle">${escaparHTML(x.motivo)}${x.cuenta_sugerida ? ` → ${escaparHTML(x.cuenta_sugerida)} ${escaparHTML(x.cuenta_nombre || "")}` : ""}</span></td>
+        <td style="${CF_TDL}color:var(--muted);">${x.articulos.map(a => `${escaparHTML(a.articulo)} ${cfUsd2(a.total)}`).join(" · ")}</td>
+        <td style="${CF_TD}">${cfUsd2(x.total)}</td><td style="${CF_TD}">${pct(x.total)}</td></tr>`).join("")}</table>`
+      : `<p class="subtitle">Sin sugerencias: todo lo comprado parece de esta cuenta.</p>`;
+  } else if (vista === "proveedor") {
+    h += `<table style="${CF_TABLA}"><tr><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Qué compró</th><th style="${CF_TH}">Líneas</th><th style="${CF_TH}">Total</th><th style="${CF_TH}">%</th></tr>
+      ${[...g.proveedores].sort((a, b) => b.total - a.total).map(p => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(p.proveedor)}</td><td style="${CF_TDL}color:var(--muted);">${escaparHTML(p.articulos.join(" · "))}</td><td style="${CF_TD}">${p.lineas}</td><td style="${CF_TD}">${cfUsd2(p.total)}</td><td style="${CF_TD}">${pct(p.total)}</td></tr>`).join("")}
+    </table>`;
+  } else if (vista === "articulo") {
+    h += `<div style="max-height:480px;overflow:auto;"><table style="${CF_TABLA}"><tr><th style="${CF_THL}">Artículo</th><th style="${CF_THL}">Proveedor</th><th style="${CF_TH}">Líneas</th><th style="${CF_TH}">Total</th><th style="${CF_TH}">%</th><th style="${CF_THL}">Sugerencia</th></tr>
+      ${(g.articulos || []).map(a => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(a.articulo)}</td><td style="${CF_TDL}color:var(--muted);">${escaparHTML(a.proveedores.join(" · "))}</td><td style="${CF_TD}">${a.lineas}</td><td style="${CF_TD}">${cfUsd2(a.total)}</td><td style="${CF_TD}">${pct(a.total)}</td><td style="${CF_TDL}">${etiqueta(a.sugerencia)}</td></tr>`).join("")}
     </table></div>`;
+  } else {
+    h += `${g.recortado ? `<p class="subtitle">Las primeras ${g.filas.length} de ${g.lineas} líneas.</p>` : ""}
+    <div style="max-height:480px;overflow:auto;"><table style="${CF_TABLA}"><tr><th style="${CF_THL}">Fecha</th><th style="${CF_THL}">Proveedor</th><th style="${CF_THL}">Artículo</th><th style="${CF_THL}">Factura / doc.</th><th style="${CF_THL}">Sub-depto</th><th style="${CF_TH}">Monto</th><th style="${CF_THL}">Sugerencia</th></tr>
+      ${g.filas.map(f => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(f.fecha || "")}</td><td style="${CF_TDL}">${escaparHTML(f.proveedor || "")}</td><td style="${CF_TDL}">${escaparHTML(f.articulo || "")}</td><td style="${CF_TDL}">${escaparHTML(f.documento || (f.asiento ? "asiento " + f.asiento : ""))}</td><td style="${CF_TDL}">${escaparHTML(f.subdepto || "")}</td><td style="${CF_TD}">${cfUsd2(f.monto)}</td><td style="${CF_TDL}">${etiqueta(sugArt[normArt(f.articulo)])}</td></tr>`).join("")}
+    </table></div>`;
+  }
   return h;
+}
+function cfVistaGasto(cuenta, vista) {
+  const s = window._cf;
+  s.vistaGasto = s.vistaGasto || {};
+  s.vistaGasto[cuenta] = vista;
+  pintarControlesFin();
 }
 function cfOpex(d, ytd) {
   const s = window._cf, i = s.mes - 1;

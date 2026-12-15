@@ -227,8 +227,8 @@ def el_detalle_de_compras_es_solo_opex_y_del_mes(c):
     aqui = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(aqui, "..", "frontend", "index.html"), encoding="utf-8") as f:
         html = f.read()
-    # Owner 2026-12-15: con el check YTD el detalle acumula de enero al mes; sin él, solo el mes.
-    c.cierto("desde=${s.ytd ? 1 : s.mes}&hasta=${s.mes}" in html, "la pantalla pide el mes elegido, o enero al mes con YTD")
+    # Owner 2026-12-15: «no quiero acumulado… solo el mes», aunque la tabla esté en YTD.
+    c.cierto("desde=${s.mes}&hasta=${s.mes}" in html, "la pantalla pide el mes elegido, sin acumulado")
 
 
 @_cierra
@@ -313,6 +313,32 @@ def una_cuenta_desmarcada_no_la_ve_el_gerente_ni_suma(c):
             c.cierto(True, f"{malo} se rechaza: solo cuentas 5xxx o 7xxx de un departamento válido")
 
 
+def las_sugerencias_de_la_cafeteria(c):
+    """Owner 2026-12-15: total por artículo de mayor a menor y sugerencias de lo que
+    probablemente está mal clasificado o es para huéspedes (artículos reales de 5420)."""
+    cf = _preparar()
+    sg = lambda a, cta="5420": cf.sugerencia(a, cta)
+    c.igual(sg("LAVAPLATOS LIQUIDO")["cuenta_sugerida"], "7065", "el lavaplatos va a Cleaning Supplies")
+    c.igual(sg("FIBRA SCOTCH BRITE D")["cuenta_sugerida"], "7065", "la fibra también")
+    c.igual(sg("TOALLA BASIC ROLLO 1")["cuenta_sugerida"], "7460", "la toalla de papel va a Paper and Plastics")
+    c.igual(sg("PAPEL ALUMINIO BELCA")["cuenta_sugerida"], "7460", "el papel aluminio también")
+    c.igual(sg("MEDIA 2GOOD HOMB 10")["tipo"], "reclasificar", "unas medias no son comida")
+    c.igual(sg("FILET DE CONGRIO")["tipo"], "huespedes", "el filet de congrio puede ser de huéspedes")
+    c.igual(sg("FILETE PARGO STAFF"), None, "el que dice STAFF es del personal")
+    c.igual(sg("PAÑO P/PISO COLOR RO")["cuenta_sugerida"], "7065", "las tildes y la Ñ no esconden nada")
+    c.igual(sg("R.MANUAL")["tipo"], "ajuste", "un asiento manual es ajuste, no compra")
+    c.igual(sg("ARROZ 95 GRANEL DON"), None, "el arroz es comida del personal")
+    c.igual(sg("HUEVOS CARTÓN 30 U"), None, "los huevos también")
+    c.igual(sg("FILET DE CONGRIO", "7065"), None, "fuera del costo de comida no se sugiere")
+    filas = [{"articulo": "Arroz", "monto": 10, "proveedor": "A"}, {"articulo": "Filet de congrio", "monto": 50, "proveedor": "B"},
+             {"articulo": "ARROZ ", "monto": 15, "proveedor": "C"}, {"articulo": "Lavaplatos liquido", "monto": 5, "proveedor": "B"}]
+    arts = cf.por_articulo(filas, "5420")
+    c.igual([a["articulo"] for a in arts], ["FILET DE CONGRIO", "ARROZ", "LAVAPLATOS LIQUIDO"], "por artículo, de mayor a menor y sin duplicar por mayúsculas")
+    c.igual(arts[1]["proveedores"], ["A", "C"], "con sus proveedores")
+    grupos = cf.resumen_sugerencias(arts)
+    c.igual([(x["tipo"], x["total"]) for x in grupos], [("huespedes", 50.0), ("reclasificar", 5.0)], "sugerencias agrupadas de mayor a menor")
+
+
 PRUEBAS = [
     _cierra(cada_gerente_ve_solo_su_departamento),
     _cierra(el_resumen_se_filtra_por_departamento),
@@ -325,6 +351,7 @@ PRUEBAS = [
     el_detalle_de_compras_es_solo_opex_y_del_mes,
     el_horario_trae_ocupacion_y_sin_nombres_al_gerente,
     _cierra(una_cuenta_desmarcada_no_la_ve_el_gerente_ni_suma),
+    las_sugerencias_de_la_cafeteria,
 ]
 
 if __name__ == "__main__":
