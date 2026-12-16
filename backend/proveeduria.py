@@ -357,7 +357,28 @@ def departamentos(conn):
 # Lo que se puede registrar desde la pantalla. La ORDEN DE COMPRA no está: tiene su
 # propio ciclo —proveedor, cuenta contable, factura, recibido a medias— y es la fase
 # siguiente. Meterla aquí a medias sería peor que no tenerla.
-TIPOS_QUE_SE_REGISTRAN = ("ORDEN INTERNA", "AJUSTE INVENTARIO", "MERMA")
+# EL INVENTARIO INICIAL ES SU PROPIO TIPO, y no un ajuste más. Los dos dejan el stock en
+# lo contado —la cuenta es la misma— pero no son la misma cosa y confundirlos cuesta caro
+# en los dos sentidos:
+#
+#   · Un AJUSTE es una corrección: apareció una caja olvidada, faltaba registrar una
+#     compra. La diferencia es noticia y hay que mirarla.
+#   · Un INVENTARIO INICIAL no corrige nada. Declara desde dónde se empieza a contar, y
+#     su «diferencia» contra lo que hubiera antes no significa absolutamente nada —es la
+#     distancia hasta un punto de partida que todavía no existía—.
+#
+# Mezclados, el arranque de un período aparecería como el mayor ajuste del año y
+# enterraría los ajustes de verdad, que son los que hay que revisar. Ninguno de los dos
+# entra en el consumo (ver TIPOS_DE_CONSUMO): no se gastó nada, se contó.
+TIPO_INICIAL = "INVENTARIO INICIAL"
+
+TIPOS_QUE_SE_REGISTRAN = ("ORDEN INTERNA", "AJUSTE INVENTARIO", "MERMA", TIPO_INICIAL)
+
+# Los que se escriben diciendo LO QUE SE CONTÓ y no la diferencia. Quien cuenta la bodega
+# tiene delante doce latas, no «menos tres»: pedirle que reste es pedirle una cuenta que
+# el sistema hace mejor, y una resta mal hecha en un inventario no se descubre hasta el
+# conteo siguiente.
+TIPOS_QUE_SE_CUENTAN = ("AJUSTE INVENTARIO", TIPO_INICIAL)
 
 ORIGEN_HOJA, ORIGEN_APP = "HOJA", "APP"
 
@@ -836,7 +857,7 @@ def registrar(conn, tipo, departamento, lineas, fecha=None, observaciones="",
     if not lineas:
         raise ValueError("No hay ninguna línea que registrar.")
 
-    es_ajuste = tipo == "AJUSTE INVENTARIO"
+    es_ajuste = tipo in TIPOS_QUE_SE_CUENTAN
     # El stock de esa bodega, de una vez: el ajuste lo necesita para sacar la diferencia.
     actual = {f["codigo"]: f["stock"]
               for f in existencias(conn, departamento=departamento)}
@@ -2283,6 +2304,138 @@ def _borrar_documento(conn, doc_id):
     conn.execute("DELETE FROM pv_credito WHERE documento_id = ?", (doc_id,))
     conn.execute("DELETE FROM pv_movimiento WHERE documento_id = ?", (doc_id,))
     conn.execute("DELETE FROM pv_documento WHERE id = ?", (doc_id,))
+
+
+# ---------------------------------------------------------------------------
+# El inventario inicial: dejar el stock exactamente en lo que dice el archivo
+# ---------------------------------------------------------------------------
+
+def aplicar_inventario_inicial(conn, bodegas, fecha=None, usuario=None,
+                               observaciones="", solo=None):
+    """Deja cada bodega EXACTAMENTE en el stock que trae el archivo, y pone sus niveles.
+
+    «TAL CUAL Y SIN AJUSTES» ES LO QUE SE PIDIÓ, y es lo que hace: al terminar, el stock
+    de cada producto en cada bodega es el número del archivo. Ni más ni menos, sin que
+    haya que revisar ninguna diferencia.
+
+    LO QUE SE ESCRIBE POR DEBAJO ES UN MOVIMIENTO, y conviene saberlo: en este sistema el
+    stock no es una columna que se pise, es la suma del libro (ver `existencias`). Así que
+    «poner el stock en 40» se escribe como el movimiento que hace que la suma dé 40. La
+    cuenta la hace `registrar`, que ya sabe hacerla, y queda con tipo INVENTARIO INICIAL
+    —no AJUSTE— para que el arranque de un período no aparezca como el mayor ajuste del
+    año y entierre los ajustes de verdad.
+
+    Lo normal es correrlo con las bodegas vacías, justo después de la limpieza: entonces
+    el movimiento ES el número del archivo, sin resta ninguna. Si algo quedaba, el stock
+    acaba igual en lo que dice el archivo — que es lo que se pidió— y la vista previa ya
+    había dicho cuánto había antes.
+
+    `solo` limita a ciertas bodegas, para poder cargarlas de a una.
+    """
+    hechas, avisos, fallos, sin_catalogo = [], [], [], []
+    for b in bodegas or []:
+        nombre = normalizar_texto(b.get("bodega")).upper()
+        if solo is not None and nombre not in solo:
+            continue
+        # SOLO LO QUE TRAE NÚMERO. Una fila sin «Stock Actual» no es un cero: es una fila
+        # que la pestaña todavía no cuenta, y meterla como cero vaciaría ese producto.
+        con_numero = [l for l in (b.get("lineas") or []) if l.get("stock") is not None]
+        # Y SOLO LO QUE TIENE FICHA. `registrar` se niega a mover un código que no está en
+        # el catálogo —con razón: casi siempre es un código mal escrito, y creándolo solo
+        # se fabrica un producto fantasma que a partir de ahí parece legítimo—. Pero aquí
+        # eso tiraría la bodega ENTERA por un código viejo, y con 1.400 productos esperando
+        # eso es no poder arrancar. Se apartan, se cuentan y se cargan los demás; la vista
+        # previa ya los había nombrado uno por uno, que es cuando se pueden arreglar.
+        lineas = [{"codigo": l["codigo"], "contado": l["stock"]}
+                  for l in con_numero if _producto(conn, l["codigo"])]
+        saltadas = [l["codigo"] for l in con_numero if not _producto(conn, l["codigo"])]
+        if saltadas:
+            sin_catalogo.append({"bodega": nombre, "codigos": sorted(set(saltadas))[:50],
+                                 "total": len(saltadas)})
+        if not lineas:
+            continue
+        try:
+            doc, avisa = registrar(conn, TIPO_INICIAL, nombre, lineas, fecha=fecha,
+                                   observaciones=observaciones
+                                   or f"Inventario inicial de {nombre}",
+                                   usuario=usuario)
+        except ValueError as e:
+            # UNA BODEGA QUE FALLA NO TUMBA A LAS DEMÁS, y se dice cuál y por qué. Lo
+            # normal que la tira es un código que no está en el catálogo, y eso se
+            # arregla en una pestaña sin tener que volver a cargarlo todo.
+            fallos.append({"bodega": nombre, "motivo": str(e)})
+            continue
+        avisos.extend(avisa)
+        # DOCUMENTO VACÍO QUIERE DECIR QUE YA ESTABA ASÍ, y no es un error: `registrar` no
+        # escribe un documento cuando lo contado coincide con lo que hay. Pasa al cargar
+        # el mismo archivo dos veces, que es lo que lo vuelve seguro de repetir — el
+        # stock queda en lo que dice el archivo, se corra una vez o tres.
+        hechas.append({"bodega": nombre,
+                       "numero": doc["numero"] if doc else None,
+                       "lineas": len(doc.get("lineas") or []) if doc else 0,
+                       "ya_estaba": doc is None,
+                       "productos": len(lineas)})
+
+    # Y LOS NIVELES, DESPUÉS DEL STOCK. En este orden porque `guardar_nivel` exige que el
+    # producto esté en el catálogo, igual que `registrar`: si algo va a fallar por un
+    # código que no existe, que falle antes de dejar medio inventario puesto.
+    niveles, sin_ficha = 0, []
+    for b in bodegas or []:
+        nombre = normalizar_texto(b.get("bodega")).upper()
+        if solo is not None and nombre not in solo:
+            continue
+        for l in b.get("lineas") or []:
+            if l.get("minimo") is None and l.get("maximo") is None:
+                continue
+            try:
+                if guardar_nivel(conn, l["codigo"], l.get("bodega") or nombre,
+                                 l.get("minimo"), l.get("maximo"), usuario=usuario):
+                    niveles += 1
+            except ValueError as e:
+                sin_ficha.append({"codigo": l["codigo"], "bodega": nombre,
+                                  "motivo": str(e)})
+    return {"bodegas": hechas, "niveles": niveles, "avisos": avisos,
+            "fallos": fallos, "niveles_sin_poner": sin_ficha[:200],
+            # LOS QUE NO SE CARGARON POR NO TENER FICHA. Van en el resultado y no solo en
+            # la vista previa: lo que se saltó hay que poder leerlo DESPUÉS de aplicar,
+            # cuando alguien se pregunte por qué un producto no aparece en la bodega.
+            "sin_catalogo": sin_catalogo}
+
+
+def vista_del_inventario_inicial(conn, bodegas):
+    """Qué quedaría en cada bodega si se aplicara, SIN tocar nada.
+
+    Lo que hay hoy va al lado de lo que dice el archivo, bodega por bodega. No para
+    revisar diferencias —un inventario inicial no corrige nada— sino para contestar la
+    única pregunta que importa antes de apretar: ¿están las bodegas vacías, o esto se va
+    a montar encima de algo que quedó sin limpiar?
+    """
+    salida = []
+    for b in bodegas or []:
+        nombre = normalizar_texto(b.get("bodega")).upper()
+        hay = {f["codigo"]: f["stock"] for f in existencias(conn, departamento=nombre)}
+        lineas = [l for l in (b.get("lineas") or []) if l.get("stock") is not None]
+        en_catalogo = {l["codigo"] for l in lineas if _producto(conn, l["codigo"])}
+        salida.append({
+            "bodega": nombre,
+            "hoja": b.get("hoja"),
+            "productos": len(lineas),
+            "unidades": round(sum(l["stock"] or 0 for l in lineas), 3),
+            "niveles": sum(1 for l in (b.get("lineas") or [])
+                           if l.get("minimo") is not None or l.get("maximo") is not None),
+            # LO QUE YA HABÍA. Si esto no es cero, la limpieza no se hizo (o se hizo a
+            # medias), y conviene saberlo ANTES y no al ver un stock que no cuadra.
+            "habia_productos": sum(1 for v in hay.values() if v),
+            "habia_unidades": round(sum(v for v in hay.values() if v), 3),
+            # LOS CÓDIGOS QUE NO ESTÁN EN EL CATÁLOGO tiran la bodega entera al aplicar
+            # (`registrar` no inventa fichas, a propósito). Se dicen aquí, que es cuando
+            # todavía se pueden arreglar.
+            "sin_ficha": sorted({l["codigo"] for l in lineas
+                                 if l["codigo"] not in en_catalogo})[:50],
+            "sin_ficha_total": len([l for l in lineas
+                                    if l["codigo"] not in en_catalogo]),
+        })
+    return salida
 
 
 # ---------------------------------------------------------------------------

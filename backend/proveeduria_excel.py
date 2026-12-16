@@ -217,6 +217,161 @@ def leer(ruta):
 
 
 # ---------------------------------------------------------------------------
+# El inventario inicial: de dónde se empieza a contar
+# ---------------------------------------------------------------------------
+#
+# QUÉ ES Y EN QUÉ SE DIFERENCIA DE TODO LO DEMÁS. La hoja del lodge trae el conteo de
+# cada bodega repartido en sus pestañas «INV_<área>», y hasta ahora de esas quince
+# pestañas se leían DOS columnas: el mínimo y el máximo. El resto se descartaba porque
+# era SUMIFS sobre el historial — o sea, una cuenta que la aplicación ya sabe hacer.
+#
+# Al ARRANCAR un período eso se da vuelta. No hay historial del que derivar nada: lo que
+# hay es lo que alguien contó en el estante, y esa columna de «Stock Actual» deja de ser
+# una cuenta repetida para ser EL dato. Es el único momento en que hay que creerle.
+#
+# POR ESO NO VA POR LA PUERTA DEL CONTEO FÍSICO, aunque se parezcan. Un conteo corrige
+# un inventario que ya existe y su diferencia es noticia; esto declara desde dónde se
+# empieza y su «diferencia» no significa nada. Ver `pv.TIPO_INICIAL`.
+#
+# EL GENERAL NO SE LEE, Y ES LA DECISIÓN QUE EVITA DUPLICAR EL INVENTARIO ENTERO:
+# «INVENTARIO_GENERAL» es la suma de las demás pestañas, y la aplicación ya suma las
+# bodegas sola cuando se le pide el general. Cargándolo como una bodega más, cada
+# producto entraría dos veces y el inventario del lodge saldría al doble.
+
+# Las columnas de una pestaña «INV_<área>», buscadas POR SU ENCABEZADO. No por posición:
+# las pestañas tienen entre 12 y 14 columnas y en dos de ellas la primera ni siquiera se
+# titula «Código» —en INV_BAR dice «50000 - Cost of Sale» y en INV_STAFF_COMEDOR, «f»—.
+_COLUMNAS_DE_BODEGA = (
+    ("stock", ("STOCK ACTUAL", "STOCK", "EXISTENCIA")),
+    ("minimo", ("NIMO",)),
+    ("maximo", ("XIMO",)),
+    ("departamento", ("DEPARTAMENTO",)),
+    ("descripcion", ("DESCRIPCI", "ARTICULO", "ARTÍCULO", "PRODUCTO")),
+    ("unidad", ("UNIDAD", "UND")),
+)
+
+HOJA_GENERAL = "INVENTARIO_GENERAL"
+
+
+def _bodega_del_nombre(hoja):
+    """«INV_BAR» -> «BAR». La misma regla que usa el conteo físico."""
+    nombre = hoja
+    for prefijo in ("INV_", "INV ", "CONTEO_", "CONTEO "):
+        if nombre.upper().startswith(prefijo):
+            nombre = nombre[len(prefijo):]
+            break
+    return pv.normalizar_texto(nombre.replace("_", " ")).upper()
+
+
+def leer_inventario_inicial(ruta):
+    """Lo contado en cada bodega, con sus mínimos y máximos, desde las pestañas «INV_».
+
+    Devuelve {'bodegas': [...], 'rechazos': [...], 'sin_valores': [...]}. No toca nada:
+    aplicarlo es otro paso, y con la vista delante.
+    """
+    from openpyxl import load_workbook
+
+    wb = load_workbook(ruta, data_only=True, read_only=True)
+    pestañas = [h for h in wb.sheetnames
+                if h.upper().startswith("INV") and h != HOJA_GENERAL]
+    # Se dice que existe y que NO se leyó, en vez de callarlo: quien sube el archivo tiene
+    # que poder comprobar que el general quedó fuera a propósito y no por un descuido.
+    tenia_general = HOJA_GENERAL in wb.sheetnames
+    if not pestañas:
+        wb.close()
+        raise ValueError(
+            "El archivo no trae ninguna pestaña de bodega («INV_<área>»). El inventario "
+            "inicial se lee de ahí: una pestaña por bodega, con su «Stock Actual».")
+
+    bodegas, rechazos, sin_valores, todas = [], [], [], []
+
+    def rechazar(hoja, fila, motivo, texto=""):
+        rechazos.append({"hoja": hoja, "fila": fila, "motivo": motivo,
+                         "texto": pv.normalizar_texto(texto)[:70]})
+
+    for hoja in pestañas:
+        filas = list(wb[hoja].iter_rows(values_only=True))
+        # El encabezado es la primera fila de las ocho de arriba que nombre alguna de las
+        # columnas que importan. No se da por hecho que sea la primera: varias pestañas
+        # llevan títulos y una fila de ocupación encima.
+        cab_i = next((i for i, f in enumerate(filas[:8])
+                      if any(c in str(v or "").upper()
+                             for v in f for c in ("STOCK", "NIMO", "XIMO"))), None)
+        if cab_i is None:
+            rechazar(hoja, 1, "no se encontró el encabezado de la pestaña")
+            continue
+        cab = [str(v or "").strip().upper() for v in filas[cab_i]]
+        col = {}
+        for campo, nombres in _COLUMNAS_DE_BODEGA:
+            col[campo] = next((i for i, t in enumerate(cab)
+                               if any(n in t for n in nombres)), None)
+        if col["stock"] is None:
+            rechazar(hoja, cab_i + 1, "no tiene columna de «Stock Actual»")
+            continue
+
+        de_la_hoja = _bodega_del_nombre(hoja)
+        lineas, con_numero = [], 0
+        for n, f in enumerate(filas[cab_i + 1:], start=cab_i + 2):
+            codigo = pv.normalizar_codigo(_col(f, 0))
+            if not codigo:
+                continue
+            stock = _numero(_col(f, col["stock"]))
+            if stock is not None:
+                con_numero += 1
+            bodega = (pv.normalizar_texto(_col(f, col["departamento"])).upper()
+                      or de_la_hoja) if col["departamento"] is not None else de_la_hoja
+            if not bodega:
+                rechazar(hoja, n, "no se sabe de qué bodega es", codigo)
+                continue
+            lineas.append({
+                "bodega": bodega, "codigo": codigo, "stock": stock,
+                "minimo": _numero(_col(f, col["minimo"])),
+                "maximo": _numero(_col(f, col["maximo"])),
+                "descripcion": pv.normalizar_texto(_col(f, col["descripcion"])),
+                "unidad": pv.normalizar_texto(_col(f, col["unidad"])).upper(),
+            })
+
+        # UNA PESTAÑA ENTERA SIN UN SOLO NÚMERO NO SE CARGA COMO CEROS. «Stock Actual» es
+        # una fórmula, y un archivo guardado por algo que no es Excel no trae el valor
+        # calculado: openpyxl devuelve vacío en TODAS las filas. Cargarlo tal cual
+        # pondría esa bodega entera en cero —y el estante lleno—, y la forma de enterarse
+        # sería ir a buscar algo y encontrarlo «sin existencias».
+        if lineas and not con_numero:
+            sin_valores.append({"hoja": hoja, "bodega": de_la_hoja, "filas": len(lineas)})
+            continue
+        for l in lineas:
+            todas.append((hoja, l))
+
+    # SE AGRUPA POR LA BODEGA DE LA FILA, NO POR LA PESTAÑA. «INV_RESTAURANTE» dice en su
+    # columna de departamento que es «F&B», y es ese nombre el que usa el resto del
+    # sistema: agrupando por el de la pestaña, el inventario entraría en una bodega
+    # llamada «RESTAURANTE» que no existe en ningún otro sitio, y el restaurante seguiría
+    # viéndose vacío. El nombre de la pestaña solo se usa cuando la columna no está.
+    por_bodega = {}
+    for hoja, l in todas:
+        g = por_bodega.setdefault(l["bodega"], {"bodega": l["bodega"], "hojas": [],
+                                                "lineas": []})
+        if hoja not in g["hojas"]:
+            g["hojas"].append(hoja)
+        g["lineas"].append(l)
+    for g in por_bodega.values():
+        lineas = g["lineas"]
+        bodegas.append({
+            "bodega": g["bodega"], "hoja": " + ".join(g["hojas"]), "lineas": lineas,
+            "productos": len(lineas),
+            "con_stock": sum(1 for l in lineas if (l["stock"] or 0) > 0),
+            "unidades": round(sum(l["stock"] or 0 for l in lineas), 3),
+            "niveles": sum(1 for l in lineas
+                           if l["minimo"] is not None or l["maximo"] is not None),
+        })
+    bodegas.sort(key=lambda b: b["bodega"])
+
+    wb.close()
+    return {"bodegas": bodegas, "rechazos": rechazos, "sin_valores": sin_valores,
+            "general_ignorado": tenia_general}
+
+
+# ---------------------------------------------------------------------------
 # El conteo físico: subir lo que se contó en bodega para poner el inventario al día
 # ---------------------------------------------------------------------------
 # NO ES LA MISMA IMPORTACIÓN QUE LA HOJA. Aquella reemplaza el catálogo y el historial;

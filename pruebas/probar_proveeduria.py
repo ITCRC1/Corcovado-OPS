@@ -144,19 +144,25 @@ def _hoja(ruta):
     # La segunda lleva el encabezado de la primera columna MAL, como la hoja de verdad:
     # en INV_BAR dice «50000 - Cost of Sale» y en INV_STAFF_COMEDOR dice «f». Buscando
     # las columnas por posicion, esas dos pestañas se perdian enteras.
+    # La cuarta posicion de cada fila es el STOCK ACTUAL contado. En la hoja real es una
+    # formula; aqui va escrito, que es lo que openpyxl ve con data_only cuando Excel ya
+    # calculo el archivo. Lo usa el inventario inicial, que es lo unico que le cree.
     def pestaña_de_bodega(nombre, titulo_primera, depto, filas):
         ws = wb.create_sheet(nombre)
         ws.append([titulo_primera, "Departamento", "Descripción", "Unidad",
                    "Valor Unitario", "Ingresos", "Salidas", "Stock Actual",
                    "Inversión", "Mínimo Base (0%)", "Máximo Base (100%)",
                    "Pedido Sugerido"])
-        for codigo, mn, mx in filas:
-            ws.append([codigo, depto, "", "UNIDAD", 0, 0, 0, 0, 0, mn, mx, 0])
+        for fila in filas:
+            codigo, mn, mx = fila[0], fila[1], fila[2]
+            stock = fila[3] if len(fila) > 3 else 0
+            ws.append([codigo, depto, "", "UNIDAD", 0, 0, 0, stock, 0, mn, mx, 0])
 
     pestaña_de_bodega("INV_RESTAURANTE", "Código", "F&B",
-                      [(108194, 4, 12), ("ARSU", 10, 50), ("SINNIVEL", None, None)])
+                      [(108194, 4, 12, 40), ("ARSU", 10, 50, 25),
+                       ("SINNIVEL", None, None, 3)])
     pestaña_de_bodega("INV_BAR", "50000 - Cost of Sale - F&B", "BAR EL BOSQUE",
-                      [(108194, 20, 60), (111180, 2, 6)])
+                      [(108194, 20, 60, 11), (111180, 2, 6, 6)])
 
     # Una pestaña de las CALCULADAS, para comprobar que NO se importa como un segundo
     # inventario: en la hoja real esas cuatro tienen codigos propios que no cruzan.
@@ -1012,6 +1018,138 @@ def las_lineas_a_medio_camino_se_limpian_sin_tocar_el_inventario(c):
     c.igual(pv.cerrar_lineas_viejas(conn, manana)["lineas"], 0,
             "correrla dos veces no hace nada la segunda")
     conn.close()
+
+
+def el_inventario_inicial_queda_TAL_CUAL_lo_dice_el_archivo(c):
+    """LO PIDIO EL LODGE: «toma solo el stock actual de cada departamento y cargalo tal
+    cual sin ajustes ni nada; ese seria el stock real a iniciar».
+
+    Las pestañas «INV_<area>» ya se leian, pero solo para sacarles el minimo y el maximo:
+    el resto era SUMIFS sobre el historial, o sea una cuenta que la aplicacion ya sabe
+    hacer. Al ARRANCAR eso se da vuelta — no hay historial del que derivar nada, y esa
+    columna pasa a ser EL dato."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    import proveeduria_excel as pvx
+
+    # El archivo de prueba trae INV_RESTAURANTE (F&B) e INV_BAR (BAR EL BOSQUE), y ahora
+    # con numeros en «Stock Actual».
+    carpeta = os.environ.get("HOTEL_DATA_DIR") or "."
+    leido = pvx.leer_inventario_inicial(os.path.join(carpeta, "hoja_de_prueba.xlsx"))
+    por_bodega = {b["bodega"]: b for b in leido["bodegas"]}
+    c.cierto("RESTAURANTE" in por_bodega or "F&B" in por_bodega,
+             "lee la pestaña del restaurante")
+
+    # EL GENERAL NO SE LEE: es la suma de las demas y cargarlo duplicaria el inventario
+    # entero. Se dice que estaba, para que se note que quedo fuera a proposito.
+    c.cierto(all("GENERAL" not in b["bodega"] for b in leido["bodegas"]),
+             "el inventario general NO entra como una bodega mas")
+
+    # LO QUE HABIA ANTES NO IMPORTA: al terminar, el stock es el del archivo.
+    vista = pv.vista_del_inventario_inicial(conn, leido["bodegas"])
+    c.cierto(any(v["habia_unidades"] for v in vista),
+             "la vista previa dice que las bodegas NO estaban vacias")
+
+    # UN CODIGO SIN FICHA NO TIRA LA BODEGA ENTERA. «SINNIVEL» no esta en el catalogo:
+    # con 1.400 productos esperando, que uno viejo impida arrancar es no poder arrancar.
+    c.cierto(any("SINNIVEL" in v["sin_ficha"] for v in vista),
+             "la vista previa nombra el codigo que no tiene ficha")
+
+    r = pv.aplicar_inventario_inicial(conn, leido["bodegas"], usuario="pruebas")
+    c.cierto(r["bodegas"], "se carga al menos una bodega")
+    c.igual(r["fallos"], [], "y ninguna se cae")
+    c.cierto(any("SINNIVEL" in s["codigos"] for s in r["sin_catalogo"]),
+             "el que no tiene ficha se aparta y se dice, en vez de tumbar la bodega")
+
+    # LA COMPROBACION QUE IMPORTA: producto por producto, el stock ES el del archivo.
+    for b in leido["bodegas"]:
+        hay = _stock(pv.existencias(conn, departamento=b["bodega"]))
+        for l in b["lineas"]:
+            if l["stock"] is None or not _producto_existe(conn, l["codigo"]):
+                continue
+            c.igual(hay.get(l["codigo"], 0), l["stock"],
+                    f"{b['bodega']}/{l['codigo']} queda en lo que dice el archivo")
+
+    # Y NO ES UN AJUSTE: el arranque de un periodo no puede aparecer como el mayor ajuste
+    # del año y enterrar los ajustes de verdad.
+    tipos = [f["tipo"] for f in conn.execute(
+        "SELECT DISTINCT tipo FROM pv_documento WHERE origen = ?", (pv.ORIGEN_APP,))]
+    c.cierto(pv.TIPO_INICIAL in tipos, "queda con su propio tipo")
+    c.cierto(pv.TIPO_INICIAL not in pv.TIPOS_DE_CONSUMO
+             and pv.TIPO_INICIAL not in pv.TIPOS_DE_MERMA,
+             "y no entra en el consumo ni en la merma: no se gasto nada, se conto")
+
+    # LOS MINIMOS Y MAXIMOS, que es la otra mitad de lo que se pidio.
+    c.cierto(r["niveles"] > 0, "se cargan los niveles de cada bodega")
+    puestos = conn.execute(
+        "SELECT COUNT(*) FROM pv_nivel WHERE origen = ?", (pv.ORIGEN_APP,)).fetchone()[0]
+    c.cierto(puestos > 0,
+             "y quedan como de la aplicacion, que a partir de ahora es la que manda")
+
+    # VOLVER A CARGARLO DA LO MISMO, NO EL DOBLE. Es la misma regla que importar la hoja:
+    # el stock queda en lo que dice el archivo, se corra una vez o tres.
+    pv.aplicar_inventario_inicial(conn, leido["bodegas"], usuario="pruebas")
+    for b in leido["bodegas"]:
+        hay = _stock(pv.existencias(conn, departamento=b["bodega"]))
+        for l in b["lineas"]:
+            if l["stock"] is None or not _producto_existe(conn, l["codigo"]):
+                continue
+            c.igual(hay.get(l["codigo"], 0), l["stock"],
+                    f"{b['bodega']}/{l['codigo']} sigue igual al cargarlo dos veces")
+    conn.close()
+
+
+def _producto_existe(conn, codigo):
+    return bool(conn.execute("SELECT 1 FROM pv_producto WHERE codigo = ?",
+                             (codigo,)).fetchone())
+
+
+def una_pestaña_sin_valores_calculados_no_vacia_la_bodega(c):
+    """«Stock Actual» ES UNA FORMULA. Un archivo guardado por algo que no es Excel no trae
+    el valor calculado, y openpyxl devuelve vacio en TODAS las filas.
+
+    Cargarlo tal cual pondria esa bodega entera en cero con el estante lleno, y la forma
+    de enterarse seria ir a buscar algo y encontrarlo «sin existencias». Es el mismo error
+    que el conteo que leia cero lineas y decia que todo coincidia."""
+    import proveeduria_excel as pvx
+    from openpyxl import Workbook
+
+    carpeta = os.environ.get("HOTEL_DATA_DIR") or "."
+    ruta = os.path.join(carpeta, "sin_calcular.xlsx")
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "INV_RESTAURANTE"
+    ws.append(["Código", "Departamento", "Descripción", "Unidad", "Valor Unitario",
+               "Ingresos", "Salidas", "Stock Actual", "Inversión",
+               "Mínimo Base (0%)", "Máximo Base (100%)"])
+    # Formulas sin valor calculado, que es justo lo que trae un archivo no abierto por Excel.
+    for codigo in ("ARSU", "108194"):
+        ws.append([codigo, "F&B", "", "UNIDAD", 0, 0, 0, "=SUMIFS(A:A,B:B,1)", 0, 2, 9])
+    wb.save(ruta)
+
+    leido = pvx.leer_inventario_inicial(ruta)
+    c.igual(leido["bodegas"], [],
+            "una pestaña sin un solo numero NO se carga")
+    c.cierto(leido["sin_valores"], "se dice cual fue y cuantas filas tenia")
+    c.igual(leido["sin_valores"][0]["filas"], 2, "con el recuento, para reconocerla")
+
+    # Y LA PANTALLA LO DICE, en vez de enseñar una tabla vacia que se lee como «no habia
+    # nada». Con la instruccion de que hacer: abrirlo en Excel y volver a guardarlo.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("leerInicialPv(" in pantalla, "se puede subir el inventario inicial")
+    c.cierto("/api/proveeduria/inicial/leer" in pantalla
+             and "/api/proveeduria/inicial/aplicar" in pantalla,
+             "y son dos pasos: primero mirar, despues aplicar")
+    cuerpo = pantalla[pantalla.find("function pintarInicialPv("):]
+    cuerpo = cuerpo[:cuerpo.find("\nasync function")]
+    c.cierto("sin_valores" in cuerpo and "Excel" in cuerpo,
+             "la pantalla avisa de la pestaña sin valores y dice que hacer")
+    c.cierto("habia_unidades" in cuerpo,
+             "y avisa si la bodega no estaba vacia")
+    c.cierto("sin_ficha" in cuerpo, "y nombra los codigos que se van a saltar")
+    c.cierto("general_ignorado" in cuerpo,
+             "y dice que el inventario general quedo fuera a proposito")
 
 
 def la_vista_previa_no_esconde_lo_que_NO_va_a_borrar(c):
@@ -4964,6 +5102,8 @@ PRUEBAS = [
     la_orden_guarda_el_precio_que_se_pidio,
     el_precio_se_puede_corregir_al_recibir,
     las_lineas_a_medio_camino_se_limpian_sin_tocar_el_inventario,
+    el_inventario_inicial_queda_TAL_CUAL_lo_dice_el_archivo,
+    una_pestaña_sin_valores_calculados_no_vacia_la_bodega,
     la_vista_previa_no_esconde_lo_que_NO_va_a_borrar,
     borrar_ordenes_viejas_no_suelta_sus_frenos_solo,
     una_orden_de_compra_no_se_arma_con_cualquier_cosa,

@@ -2275,6 +2275,68 @@ def proveeduria_aplicar_conteo(payload: dict,
         conn.close()
 
 
+@app.post("/api/proveeduria/inicial/leer")
+async def proveeduria_leer_inventario_inicial(
+        file: UploadFile = File(...),
+        user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Lee las pestañas de bodega de la hoja y dice CON QUÉ arrancaría cada una.
+
+    No escribe nada. Aplicarlo es otro botón, por lo mismo que el conteo: un archivo que
+    fija el inventario de arranque lo fija entero, y si la columna es la que no era, la
+    forma de enterarse sería encontrar las bodegas vacías.
+    """
+    import proveeduria as pv
+    import proveeduria_excel as pvx
+    datos_crudos = await file.read()
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(datos_crudos)
+        ruta = tmp.name
+    conn = get_connection()
+    try:
+        leido = pvx.leer_inventario_inicial(ruta)
+        return {"status": "ok", **leido,
+                "vista": pv.vista_del_inventario_inicial(conn, leido["bodegas"])}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No se pudo leer el archivo: {e}. ¿Es la hoja de proveeduría?")
+    finally:
+        conn.close()
+        try:
+            os.remove(ruta)
+        except OSError:
+            pass
+
+
+@app.post("/api/proveeduria/inicial/aplicar")
+def proveeduria_aplicar_inventario_inicial(
+        payload: dict, user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Deja cada bodega exactamente en el stock del archivo, y pone sus niveles.
+
+    Recibe las bodegas que la pantalla acaba de enseñar, no el archivo otra vez: lo que
+    se aplica tiene que ser exactamente lo que alguien miró y aprobó.
+    """
+    import proveeduria as pv
+    bodegas = (payload or {}).get("bodegas") or []
+    if not bodegas:
+        raise HTTPException(status_code=400,
+                            detail="No hay ninguna bodega que cargar.")
+    solo = payload.get("solo")
+    conn = get_connection()
+    try:
+        return {"status": "ok", **pv.aplicar_inventario_inicial(
+            conn, bodegas, fecha=payload.get("fecha"),
+            observaciones=payload.get("observaciones") or "",
+            usuario=user.get("usuario"),
+            solo=set(solo) if solo else None)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
 @app.post("/api/proveeduria/importar")
 async def proveeduria_importar(file: UploadFile = File(...),
                                user: dict = Depends(exige("proveeduria",

@@ -10076,8 +10076,147 @@ function pintarProveeduria() {
           <button class="btn" style="padding:2px 9px;font-size:calc(var(--t-xs) * var(--escala));"
                   title="Quitar los arrastres de órdenes viejas antes de arrancar un período"
                   onclick="abrirLimpiezaPv()">Limpieza de arranque</button>
+          <!-- LA TERCERA IMPORTACIÓN, y la que más conviene que se note distinta de las
+               otras dos. «La hoja» reemplaza catálogo e historial; «el conteo» corrige un
+               inventario que ya existe; esto DECLARA desde dónde se empieza a contar, y
+               se usa una vez por período. -->
+          <label class="btn" style="padding:2px 9px;font-size:calc(var(--t-xs) * var(--escala));cursor:pointer;margin:0;"
+                 title="Dejar cada bodega en el stock que dice la hoja, para arrancar un período">
+            Cargar inventario inicial
+            <input type="file" accept=".xlsx,.xlsm" style="display:none;"
+                   onchange="leerInicialPv(this)">
+          </label>
         </p>` : ""}
     </div>`;
+}
+
+// ---------- El inventario inicial: desde dónde se empieza a contar ----------
+//
+// DOS PASOS, como el conteo, y por la misma razón: un archivo que fija el inventario de
+// arranque lo fija entero. Si la columna es la que no era, la forma de enterarse sería
+// encontrar las bodegas vacías.
+//
+// LO QUE SE ENSEÑA ANTES NO SON DIFERENCIAS, a propósito. Un inventario inicial no
+// corrige nada, así que su «diferencia» contra lo que hubiera antes no significa nada.
+// Lo que hay que poder contestar antes de apretar es otra cosa: ¿están las bodegas
+// vacías, o esto se va a montar encima de algo que quedó sin limpiar?
+async function leerInicialPv(campo) {
+  const archivo = campo.files && campo.files[0];
+  campo.value = "";
+  if (!archivo) return;
+  avisar("Leyendo las bodegas…");
+  const cuerpo = new FormData();
+  cuerpo.append("file", archivo, archivo.name);
+  const res = await fetchAuth(`${API}/api/proveeduria/inicial/leer`,
+                              { method: "POST", body: cuerpo });
+  if (!res.ok) {
+    avisar(await motivoDelFallo(res, "No se pudo leer el inventario inicial"), true);
+    return;
+  }
+  window._pvInicial = await res.json();
+  window._pvInicial.archivo = archivo.name;
+  pintarInicialPv();
+}
+
+function pintarInicialPv() {
+  const d = window._pvInicial || {};
+  const vista = d.vista || [];
+  const chico = "font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);";
+  const habia = vista.filter(v => v.habia_productos);
+  const sinFicha = vista.reduce((n, v) => n + (v.sin_ficha_total || 0), 0);
+  const fondo = document.createElement("div");
+  fondo.className = "modal-fondo"; fondo.id = "modal-pv-inicial";
+  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:720px;">
+    <div class="modal-encabezado">
+      <div><p class="title">Inventario inicial</p>
+        <p class="subtitle">${escaparHTML(d.archivo || "")} — desde dónde empieza a contar cada bodega</p></div>
+      <button class="btn" onclick="document.getElementById('modal-pv-inicial').remove()">Cerrar</button>
+    </div>
+    <div class="modal-cuerpo">
+      <p style="font-size:calc(var(--t-sm) * var(--escala));margin:0 0 9px;">
+        Cada bodega queda <strong>exactamente</strong> en el stock que dice su pestaña.
+        No se calcula ninguna diferencia ni se ajusta nada.</p>
+
+      ${(d.sin_valores || []).length ? `
+        <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);margin:0 0 9px;">
+          ${d.sin_valores.map(s => escaparHTML(s.hoja)).join(", ")}: la columna de stock
+          vino <strong>vacía en todas sus filas</strong>, así que esas pestañas NO se
+          cargan. «Stock Actual» es una fórmula: abrí el archivo en Excel, guardalo y
+          volvé a subirlo. Cargarlas así dejaría esas bodegas en cero con el estante lleno.</p>` : ""}
+
+      ${habia.length ? `
+        <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);margin:0 0 9px;">
+          ${habia.length} bodega(s) <strong>no están vacías</strong>
+          (${habia.map(v => escaparHTML(v.bodega) + ": " + v.habia_unidades).join(" · ")}).
+          El stock va a quedar igual en lo que dice el archivo, pero si esperabas que
+          estuvieran en cero, la limpieza de arranque no se hizo o quedó a medias.</p>` : ""}
+
+      ${sinFicha ? `
+        <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);margin:0 0 9px;">
+          ${sinFicha} código(s) no están en el catálogo y se van a saltar
+          <span style="${chico}">(${vista.flatMap(v => v.sin_ficha).slice(0, 8)
+            .map(escaparHTML).join(", ")}${sinFicha > 8 ? "…" : ""})</span>.
+          El resto de su bodega sí se carga.</p>` : ""}
+
+      ${vista.length ? `<table>
+        <tr><th>Bodega</th><th>Productos</th><th>Unidades</th><th>Con mín./máx.</th>
+          <th>Tenía</th></tr>
+        ${vista.map(v => `<tr>
+          <td>${escaparHTML(v.bodega)}
+            <br><span style="${chico}">${escaparHTML(v.hoja || "")}</span></td>
+          <td>${v.productos}</td><td>${v.unidades}</td><td>${v.niveles}</td>
+          <td style="${v.habia_productos ? "color:var(--warn-text);" : "color:var(--muted);"}">
+            ${v.habia_productos ? v.habia_unidades : "vacía"}</td></tr>`).join("")}
+      </table>
+      <p style="${chico}margin:8px 0 0;">
+        ${d.general_ignorado ? "«INVENTARIO_GENERAL» existe en el archivo y NO se leyó: "
+          + "es la suma de las demás y la aplicación ya la hace sola. Cargándola, cada "
+          + "producto entraría dos veces." : ""}</p>
+      <p style="margin:12px 0 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button class="btn btn-primary" onclick="aplicarInicialPv()">
+          Dejar las bodegas en estos números</button>
+        <span style="${chico}">y cargar sus mínimos y máximos</span>
+      </p>`
+      : `<p style="${chico}">No hay ninguna bodega que cargar desde este archivo.</p>`}
+
+      ${(d.rechazos || []).length ? `<details style="margin-top:10px;">
+        <summary style="cursor:pointer;${chico}">${d.rechazos.length} fila(s) que no se
+          entendieron</summary>
+        <table style="margin-top:6px;"><tr><th>Pestaña</th><th>Fila</th><th>Motivo</th></tr>
+          ${d.rechazos.slice(0, 80).map(r => `<tr><td>${escaparHTML(r.hoja)}</td>
+            <td>${r.fila}</td><td>${escaparHTML(r.motivo)}</td></tr>`).join("")}
+        </table></details>` : ""}
+    </div></div>`;
+  document.getElementById("modal-pv-inicial")?.remove();
+  document.body.appendChild(fondo);
+}
+
+async function aplicarInicialPv() {
+  const d = window._pvInicial || {};
+  const bodegas = d.bodegas || [];
+  if (!bodegas.length) { avisar("No hay bodegas que cargar", true); return; }
+  if (!confirm(`Se van a dejar ${bodegas.length} bodega(s) en el stock que dice el `
+             + `archivo, y se van a cargar sus mínimos y máximos.\n\n`
+             + `A partir de ahí, el inventario se mueve con órdenes de compra y salidas.`
+             + `\n\n¿Seguir?`)) return;
+  avisar("Cargando el inventario inicial…");
+  const res = await fetchAuth(`${API}/api/proveeduria/inicial/aplicar`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bodegas }),
+  });
+  if (!res.ok) { avisar(await motivoDelFallo(res, "No se pudo cargar"), true); return; }
+  const r = await res.json();
+  document.getElementById("modal-pv-inicial")?.remove();
+  avisar(`${r.bodegas.length} bodega(s) cargadas · ${r.niveles} nivel(es) puestos`
+       + ((r.sin_catalogo || []).length
+          ? ` · se saltaron códigos sin ficha en ${r.sin_catalogo.length} bodega(s)` : ""));
+  // LO QUE NO ENTRÓ SE DICE DESPUÉS TAMBIÉN, no solo antes: cuando alguien se pregunte
+  // por qué un producto no aparece en la bodega, la respuesta tiene que estar a mano.
+  if ((r.fallos || []).length) {
+    avisarDeLaBodegaPv(r.fallos.map(f => `${f.bodega}: ${f.motivo}`));
+  }
+  await loadProveeduria();
 }
 
 // ---------- La limpieza de arranque: empezar un período sin arrastres ----------
