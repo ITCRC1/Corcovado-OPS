@@ -183,6 +183,17 @@ def centimos(valor):
         return None
 
 
+def _plata(centavos):
+    """Céntimos a «₡5.279», para los avisos que lee una persona.
+
+    Un cambio de precio contado en céntimos —«de 527900 a 610000»— no lo revisa nadie, y
+    el aviso existe justamente para que lo revisen.
+    """
+    if centavos is None:
+        return "sin precio"
+    return "₡{:,.2f}".format(centavos / 100).replace(",", "·").replace(".", ",").replace("·", ".")
+
+
 def normalizar_codigo(valor):
     """El código de un producto, comparable.
 
@@ -1667,7 +1678,7 @@ def pasos_de(conn, doc_id):
 
 
 def avanzar_paso(conn, doc_id, paso, lineas=None, factura=None, observaciones="",
-                 usuario=None):
+                 usuario=None, actualizar_fichas=True):
     """Da un paso de la trazabilidad sobre unas líneas de una orden de compra.
 
     ES EL ÚNICO QUE MUEVE EL ESTADO DE UNA LÍNEA, a propósito. El estado dice DÓNDE está
@@ -1675,12 +1686,23 @@ def avanzar_paso(conn, doc_id, paso, lineas=None, factura=None, observaciones=""
     estado, el día que uno cambie los dos contarían historias distintas — que es el error
     que este módulo lleva evitando desde la primera fase.
 
-    `lineas` es [{'id', 'cantidad'(opcional), 'observacion'(opcional)}], o una lista de
-    ids a secas. Sin nada, van todas las que todavía no hayan dado ese paso.
+    `lineas` es [{'id', 'cantidad'(opcional), 'precio'(opcional), 'observacion'(opcional)}],
+    o una lista de ids a secas. Sin nada, van todas las que todavía no hayan dado ese paso.
 
     LA CANTIDAD ES LO QUE SE CONTÓ, no lo que la orden pedía. Si se pidieron 10 y llegaron
     9, entran 9 al inventario y el 1 que falta queda escrito: es lo que sustenta la nota
     de crédito al proveedor.
+
+    Y EL PRECIO, LO QUE SE PAGÓ DE VERDAD. El proveedor sube el precio entre que se pide y
+    que llega, y hasta ahora no había ningún momento del camino en que corregirlo: la
+    mercadería entraba valorada al precio del catálogo, que es el de la última
+    importación del Excel. Lo pidió el lodge, y el sitio es este: al recibir es cuando
+    alguien tiene la factura delante.
+
+    `actualizar_fichas` lleva ese precio nuevo también al catálogo. Va aparte porque no es
+    lo mismo: la línea es lo que se pagó ESTA vez —un hecho—, y la ficha es con lo que se
+    valora TODO el stock de ese producto, incluido el que ya estaba en el estante comprado
+    más barato. Quien recibe sabe si el precio es el nuevo de verdad o un flete de una vez.
 
     SE PUEDE SALTAR UN PASO. La factura unas veces llega antes por correo y otras viene en
     la mano del transportista; obligar a marcar «Facturada» antes que «En Hacienda» sería
@@ -1729,6 +1751,7 @@ def avanzar_paso(conn, doc_id, paso, lineas=None, factura=None, observaciones=""
          normalizar_texto(observaciones) or None))
     paso_id = cur.lastrowid
 
+    precios_nuevos = {}
     for l in avanzan:
         pedida = pedidas.get(l["id"], {})
         contada = pedida.get("cantidad")
@@ -1758,6 +1781,23 @@ def avanzar_paso(conn, doc_id, paso, lineas=None, factura=None, observaciones=""
                 avisos.append(
                     f"{l['codigo']}: se pidieron {l['cantidad']:g} y se contaron "
                     f"{contada:g}. Queda para la nota de crédito.")
+        # EL PRECIO AL QUE LLEGÓ DE VERDAD, si quien recibe lo corrige con la factura
+        # delante. Vacío quiere decir «el que ya tenía», que es el caso normal.
+        crudo = pedida.get("precio")
+        if crudo is not None and str(crudo).strip() != "":
+            nuevo = centimos(crudo)
+            if nuevo is None:
+                raise ValueError(f"«{l['codigo']}»: el precio no se entiende.")
+            if nuevo < 0:
+                raise ValueError(f"«{l['codigo']}»: el precio no puede ser negativo.")
+            if nuevo != l["valor_unitario"]:
+                campos.append("valor_unitario = ?")
+                valores.append(nuevo)
+                precios_nuevos[l["codigo"]] = nuevo
+                avisos.append(
+                    f"{l['codigo']}: precio {_plata(l['valor_unitario'])} → {_plata(nuevo)}"
+                    + (" (y la ficha del catálogo)" if actualizar_fichas else
+                       " (solo en esta orden)"))
         if paso == ESTADO_EN_BODEGA:
             campos += ["departamento = ?", "recibido_en = datetime('now')",
                        "recibido_por = ?"]
@@ -1765,6 +1805,20 @@ def avanzar_paso(conn, doc_id, paso, lineas=None, factura=None, observaciones=""
         valores.append(l["id"])
         conn.execute(f"UPDATE pv_movimiento SET {', '.join(campos)} WHERE id = ?",
                      valores)
+
+    # Y LA FICHA DEL CATÁLOGO, si se pidió. Es lo que hace que «precio actualizado»
+    # signifique algo: las existencias y el consumo se valoran con el precio de la FICHA y
+    # no con el de cada línea (ver `existencias` y `_gasto_de`), así que corregir solo la
+    # línea deja la bodega entera valorada al precio viejo para siempre.
+    #
+    # DETRÁS DE UNA DECISIÓN Y NO SOLO, por lo que dice el encabezado: esto revalúa todo
+    # el stock de ese producto. Y se escribe en los avisos pase lo que pase, porque un
+    # precio de catálogo que cambia sin que nadie lo vea es exactamente el error que la
+    # pantalla del conteo ya evita enseñando ficha por ficha qué cambiaría.
+    if actualizar_fichas and precios_nuevos:
+        for codigo, valor in precios_nuevos.items():
+            conn.execute("UPDATE pv_producto SET valor_unitario = ? WHERE codigo = ?",
+                         (valor, codigo))
 
     if factura is not None:
         conn.execute("UPDATE pv_documento SET factura = ? WHERE id = ?",
@@ -1778,7 +1832,8 @@ def avanzar_paso(conn, doc_id, paso, lineas=None, factura=None, observaciones=""
     return salida, avisos
 
 
-def recibir(conn, doc_id, lineas_ids=None, factura=None, usuario=None):
+def recibir(conn, doc_id, lineas_ids=None, factura=None, usuario=None,
+            actualizar_fichas=True):
     """Da por RECIBIDAS unas líneas de una orden: a partir de ahí son stock.
 
     SE PUEDE RECIBIR A MEDIAS, y es el caso normal, no la excepción: el bote trae lo que
@@ -1808,7 +1863,8 @@ def recibir(conn, doc_id, lineas_ids=None, factura=None, usuario=None):
     el lodge llama recibir, y porque es el único paso que mueve el inventario.
     """
     return avanzar_paso(conn, doc_id, ESTADO_EN_BODEGA, lineas=lineas_ids,
-                        factura=factura, usuario=usuario)
+                        factura=factura, usuario=usuario,
+                        actualizar_fichas=actualizar_fichas)
 
 
 # ---------------------------------------------------------------------------
@@ -2194,8 +2250,30 @@ def borrar_orden(conn, doc_id):
     # que ya no existen, ocupando el volumen para siempre y sin forma de llegar a ellas.
     # Los DELETE de abajo son redundantes con la cascada a propósito: dicen en voz alta
     # qué se lleva esto, y no dependen de que el PRAGMA esté puesto en la conexión.
+    _borrar_documento(conn, doc_id)
+    conn.commit()
+    return {"numero": o["numero"], "proveedor": o["proveedor"],
+            "lineas": len(o["lineas"]), "se_habia_mandado": se_envio_por_correo(o)}
+
+
+def _borrar_documento(conn, doc_id):
+    """Borra un documento y todo lo que cuelga de él, archivos incluidos. NO pregunta.
+
+    Si se puede o no es de quien llama: `borrar_orden` tiene sus reglas y la limpieza de
+    arranque tiene las suyas. Esto es solo el CÓMO, escrito una vez — con dos copias,
+    el día que aparezca una tabla nueva colgando del documento una de las dos se queda
+    sin actualizar y deja filas huérfanas que nadie busca.
+
+    Los DELETE son redundantes con la cascada a propósito: dicen en voz alta qué se lleva
+    esto, y no dependen de que el PRAGMA esté puesto en la conexión.
+    """
     import proveeduria_adjuntos as pva
-    pasos = [p["id"] for p in (o.get("pasos") or [])]
+    pasos = [p["id"] for p in conn.execute(
+        "SELECT id FROM pv_paso WHERE documento_id = ?", (doc_id,))]
+    # LOS ARCHIVOS NO SE BORRAN SOLOS. Las filas sí, por la cascada; lo que la base no
+    # sabe es que detrás de cada fila de pv_adjunto hay un archivo en el disco. Sin esta
+    # vuelta quedarían fotos de órdenes que ya no existen, ocupando el volumen para
+    # siempre y sin forma de llegar a ellas.
     for lista in pva.de_los_pasos(conn, pasos).values():
         for adjunto in lista:
             pva.borrar(conn, adjunto["id"])
@@ -2205,9 +2283,189 @@ def borrar_orden(conn, doc_id):
     conn.execute("DELETE FROM pv_credito WHERE documento_id = ?", (doc_id,))
     conn.execute("DELETE FROM pv_movimiento WHERE documento_id = ?", (doc_id,))
     conn.execute("DELETE FROM pv_documento WHERE id = ?", (doc_id,))
+
+
+# ---------------------------------------------------------------------------
+# La limpieza de arranque: empezar un período sin arrastres
+# ---------------------------------------------------------------------------
+#
+# QUÉ PROBLEMA RESUELVE. Al arrancar un inventario nuevo queda detrás un rastro de
+# órdenes viejas, y la parte que estorba de verdad no son las recibidas —esas son
+# historia, y la historia no molesta— sino las que quedaron A MEDIO CAMINO: líneas en
+# «Solicitado» o «Pendiente de Ingreso» de compras que nunca llegaron y ya nunca van a
+# llegar. Medido en la hoja del lodge: de 493 órdenes importadas, 73 seguían esperando
+# mercadería, la más vieja de agosto.
+#
+# Esas líneas no son stock —solo «Recibido» cuenta como existencias— pero sí cuentan como
+# «en camino», y el pedido sugerido las resta de lo que hay que pedir. O sea que el
+# sistema deja de pedir cosas que sí faltan porque cree que vienen en un bote de agosto.
+# Esa es la limpieza que de verdad hace falta, y la buena noticia es que es la segura: no
+# toca ni una unidad de inventario.
+#
+# BORRAR ÓRDENES ENTERAS ES OTRA COSA, y por eso va aparte y con sus propios frenos. Una
+# orden recibida es de dónde salió la mercadería que está en el estante; borrarla no la
+# saca del estante, solo borra la explicación. Y las órdenes alimentan el Checkbook por
+# mes, así que borrar las de noviembre cambia cifras de un mes ya cerrado.
+
+def _anteriores(conn, hasta, incluir_hoja):
+    """Las órdenes de compra con fecha ANTERIOR a `hasta`, con lo que hace falta para
+    decidir: de dónde vinieron, cuántas líneas ya entraron al inventario y cuánto valen."""
+    origenes = (ORIGEN_APP, ORIGEN_HOJA) if incluir_hoja else (ORIGEN_APP,)
+    marcas = ",".join("?" * len(origenes))
+    return [dict(x) for x in conn.execute(
+        f"""SELECT d.id, d.numero, d.fecha, d.origen, p.nombre AS proveedor,
+                   COUNT(m.id) AS lineas,
+                   SUM(CASE WHEN m.estado = ? THEN 1 ELSE 0 END) AS recibidas,
+                   SUM(CASE WHEN m.estado = ?
+                            THEN COALESCE(m.valor_unitario, 0)
+                                 * COALESCE(m.cantidad_recibida, m.cantidad)
+                            ELSE 0 END) AS valor_recibido
+              FROM pv_documento d
+              LEFT JOIN pv_movimiento m ON m.documento_id = d.id
+              LEFT JOIN pv_proveedor p ON p.id = d.proveedor_id
+             WHERE d.tipo = ? AND d.fecha < ? AND d.origen IN ({marcas})
+             GROUP BY d.id ORDER BY d.fecha, d.id""",
+        (ESTADO_EN_BODEGA, ESTADO_EN_BODEGA, TIPO_COMPRA, hasta) + origenes)]
+
+
+def _corte(hasta):
+    iso = fecha_iso(hasta)
+    if not iso:
+        raise ValueError("Falta la fecha de corte, o no se entiende.")
+    return iso
+
+
+def limpieza_previa(conn, hasta, incluir_hoja=False):
+    """Qué se llevaría la limpieza, SIN tocar nada.
+
+    Va antes de borrar, y es la mitad importante de esto. Borrar órdenes no se deshace, y
+    «se borraron 184 órdenes» no se puede revisar: hace falta saber cuántas ya habían
+    entrado al inventario y cuánta plata representan ANTES de decir que sí. Es la misma
+    regla que la pantalla del conteo, que enseña ficha por ficha qué cambiaría.
+    """
+    hasta = _corte(hasta)
+    ordenes = _anteriores(conn, hasta, incluir_hoja)
+    con_recibidas = [o for o in ordenes if o["recibidas"]]
+    pendientes = [dict(x) for x in conn.execute(
+        """SELECT COALESCE(NULLIF(TRIM(COALESCE(m.departamento, d.departamento)), ''),
+                           'sin bodega') AS bodega,
+                  d.origen, COUNT(*) AS lineas, COUNT(DISTINCT d.id) AS ordenes
+             FROM pv_movimiento m JOIN pv_documento d ON d.id = m.documento_id
+            WHERE d.tipo = ? AND d.fecha < ? AND m.estado <> ?
+            GROUP BY bodega, d.origen ORDER BY lineas DESC""",
+        (TIPO_COMPRA, hasta, ESTADO_EN_BODEGA))]
+    return {
+        "hasta": hasta,
+        "incluye_hoja": incluir_hoja,
+        "ordenes": {
+            "total": len(ordenes),
+            "app": sum(1 for o in ordenes if o["origen"] == ORIGEN_APP),
+            "hoja": sum(1 for o in ordenes if o["origen"] == ORIGEN_HOJA),
+            "con_recibidas": len(con_recibidas),
+            "valor_recibido": sum(o["valor_recibido"] or 0 for o in con_recibidas),
+            "lista": ordenes[:300],
+        },
+        # LAS LÍNEAS A MEDIO CAMINO VAN APARTE porque son otra decisión: borrarlas no
+        # toca el inventario, borrar la orden entera sí puede.
+        "lineas_a_medias": {
+            "total": sum(p["lineas"] for p in pendientes),
+            "de_la_hoja": sum(p["lineas"] for p in pendientes
+                              if p["origen"] == ORIGEN_HOJA),
+            "por_bodega": pendientes,
+        },
+    }
+
+
+def cerrar_lineas_viejas(conn, hasta, usuario=None):
+    """Quita las líneas que quedaron a medio camino en órdenes anteriores a `hasta`.
+
+    NO TOCA EL INVENTARIO, y por eso es la limpieza segura: solo «Recibido» cuenta como
+    existencias, así que lo que esto se lleva no estaba en ninguna bodega. Lo que sí
+    estaba es en el «en camino», que es de donde el pedido sugerido descuenta — el daño
+    de dejarlas no es una cifra de más, es que el sistema no pida algo que sí falta.
+
+    VAN LAS DE LA HOJA TAMBIÉN, al revés que `anular` y `borrar_orden`. La razón por la
+    que ellas se niegan es que la hoja las traería de vuelta y entre medias el inventario
+    diría una cosa distinta según cuándo se mire; aquí no aplica, porque esto se hace
+    JUSTO ANTES de importar el archivo nuevo y porque lo que se quita no es inventario.
+    Si el archivo nuevo todavía las trae, volverán — y entonces lo que hay que arreglar
+    es el archivo, no la base.
+
+    LA ORDEN QUE SE QUEDA SIN NINGUNA LÍNEA SE VA CON ELLAS: una cabecera sin líneas no
+    es una orden, es un número en una lista que al abrirlo no tiene nada.
+    """
+    hasta = _corte(hasta)
+    afectadas = [dict(x) for x in conn.execute(
+        """SELECT d.id, d.numero, d.origen, COUNT(*) AS a_medias
+             FROM pv_movimiento m JOIN pv_documento d ON d.id = m.documento_id
+            WHERE d.tipo = ? AND d.fecha < ? AND m.estado <> ?
+            GROUP BY d.id ORDER BY d.id""",
+        (TIPO_COMPRA, hasta, ESTADO_EN_BODEGA))]
+    if not afectadas:
+        return {"hasta": hasta, "lineas": 0, "ordenes": 0, "ordenes_vaciadas": 0,
+                "numeros": []}
+
+    quitadas = vaciadas = 0
+    numeros = []
+    for o in afectadas:
+        cur = conn.execute(
+            "DELETE FROM pv_movimiento WHERE documento_id = ? AND estado <> ?",
+            (o["id"], ESTADO_EN_BODEGA))
+        quitadas += cur.rowcount or 0
+        numeros.append(o["numero"])
+        queda = conn.execute(
+            "SELECT COUNT(*) FROM pv_movimiento WHERE documento_id = ?",
+            (o["id"],)).fetchone()[0]
+        if not queda:
+            _borrar_documento(conn, o["id"])
+            vaciadas += 1
     conn.commit()
-    return {"numero": o["numero"], "proveedor": o["proveedor"],
-            "lineas": len(o["lineas"]), "se_habia_mandado": se_envio_por_correo(o)}
+    return {"hasta": hasta, "lineas": quitadas, "ordenes": len(afectadas),
+            "ordenes_vaciadas": vaciadas, "numeros": numeros[:300]}
+
+
+def borrar_ordenes_anteriores(conn, hasta, incluir_hoja=False, incluir_recibidas=False,
+                              usuario=None):
+    """Borra las órdenes de compra anteriores a `hasta`. Es irreversible.
+
+    DOS FRENOS, y los dos se pueden soltar a conciencia porque hay un caso real en que
+    hay que soltarlos —arrancar un inventario de cero— pero ninguno por descuido:
+
+      · `incluir_recibidas`. Una orden recibida es de dónde salió la mercadería que está
+        en el estante. Borrarla no la saca del estante: borra la explicación, y el stock
+        de esos productos baja solo. SOLO tiene sentido si justo después se carga un
+        conteo físico que vuelva a fijar las existencias — que es exactamente lo que se
+        hace al arrancar un período.
+      · `incluir_hoja`. Lo de la hoja lo manda la hoja, y la siguiente importación lo
+        trae de vuelta; borrarlo aquí casi nunca sirve de nada, porque `cargar()` ya
+        borra TODO lo suyo antes de recargar. Está para el caso en que el archivo nuevo
+        ya no las trae y hay que sacarlas de en medio mientras tanto.
+
+    Lo que esto NO hace es avisar a nadie: las órdenes borradas que se le habían mandado
+    al proveedor siguen estando en su correo. Eso es una llamada.
+    """
+    hasta = _corte(hasta)
+    ordenes = _anteriores(conn, hasta, incluir_hoja)
+    if not incluir_recibidas:
+        ordenes = [o for o in ordenes if not o["recibidas"]]
+    if not ordenes:
+        return {"hasta": hasta, "borradas": 0, "app": 0, "hoja": 0, "recibidas": 0,
+                "valor_recibido": 0, "numeros": []}
+
+    for o in ordenes:
+        _borrar_documento(conn, o["id"])
+    conn.commit()
+    return {
+        "hasta": hasta,
+        "borradas": len(ordenes),
+        "app": sum(1 for o in ordenes if o["origen"] == ORIGEN_APP),
+        "hoja": sum(1 for o in ordenes if o["origen"] == ORIGEN_HOJA),
+        # CUÁNTAS DE LAS BORRADAS YA ERAN INVENTARIO, para que el resumen pueda decirlo.
+        # Es el dato que convierte «se borraron 184 órdenes» en algo que se puede revisar.
+        "recibidas": sum(1 for o in ordenes if o["recibidas"]),
+        "valor_recibido": sum(o["valor_recibido"] or 0 for o in ordenes),
+        "numeros": [o["numero"] for o in ordenes][:300],
+    }
 
 
 # ---------------------------------------------------------------------------

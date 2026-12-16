@@ -897,6 +897,211 @@ def la_orden_guarda_el_precio_que_se_pidio(c):
     conn.close()
 
 
+def el_precio_se_puede_corregir_al_recibir(c):
+    """LO PIDIO EL LODGE. El proveedor sube el precio entre que se pide y que llega, y
+    hasta ahora no habia ningun momento del camino en que corregirlo: la mercaderia
+    entraba valorada al precio del catalogo, que es el de la ultima importacion del
+    Excel. El sitio es al recibir, que es cuando alguien tiene la factura delante."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    def ficha(codigo="ARSU"):
+        return conn.execute("SELECT valor_unitario FROM pv_producto WHERE codigo = ?",
+                            (codigo,)).fetchone()[0]
+
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": "ARSU", "cantidad": 10, "precio": "3200"}],
+                              usuario="bodega")
+    c.igual(o["lineas"][0]["valor_unitario"], 320000, "nace con el precio que se pidio")
+
+    # LLEGA LA FACTURA Y EL PRECIO ES OTRO.
+    o2, avisos = pv.recibir(
+        conn, o["id"], lineas_ids=[{"id": o["lineas"][0]["id"], "precio": "4100"}],
+        usuario="bodega")
+    c.igual(o2["lineas"][0]["valor_unitario"], 410000,
+            "la mercaderia entra al precio que se pago de verdad")
+    c.igual(o2["total"], 4100000, "y el total de la orden lo refleja")
+    c.cierto(any("precio" in a for a in avisos),
+             "el cambio se dice, no se hace callado")
+    # Y LA FICHA DEL CATALOGO, que es con lo que se valora TODO el stock de ese producto.
+    # Corregir solo la linea dejaria la bodega valorada al precio viejo para siempre.
+    c.igual(ficha(), 410000, "la ficha del catalogo queda actualizada")
+    fila = [f for f in pv.existencias(conn, departamento="F&B")
+            if f["codigo"] == "ARSU"][0]
+    c.igual(fila["valor_unitario"], 410000,
+            "y las existencias se valoran ya con el precio nuevo")
+
+    # PERO NO SIEMPRE SE QUIERE. Un flete de una vez no es el precio nuevo del producto,
+    # y revaluar todo el estante por eso seria peor que no tocar nada.
+    o3 = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                               [{"codigo": "ARSU", "cantidad": 2}], usuario="bodega")
+    o4, avisos4 = pv.recibir(
+        conn, o3["id"], lineas_ids=[{"id": o3["lineas"][0]["id"], "precio": "9900"}],
+        usuario="bodega", actualizar_fichas=False)
+    c.igual(o4["lineas"][0]["valor_unitario"], 990000, "la linea si queda con ese precio")
+    c.igual(ficha(), 410000, "pero la ficha del catalogo NO se toca")
+    c.cierto(any("solo en esta orden" in a for a in avisos4),
+             "y el aviso dice que se quedo en la orden")
+
+    # UN PRECIO QUE NO SE ENTIENDE SE RECHAZA, no se guarda como cero: un cero silencioso
+    # en el catalogo deja de valorar el inventario entero de ese producto.
+    o5 = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                               [{"codigo": "ARSU", "cantidad": 1}], usuario="bodega")
+    try:
+        pv.recibir(conn, o5["id"],
+                   lineas_ids=[{"id": o5["lineas"][0]["id"], "precio": "como sea"}],
+                   usuario="bodega")
+        c.cierto(False, "un precio ilegible tiene que dar error")
+    except ValueError as e:
+        c.cierto("precio" in str(e), "y el error dice que es el precio")
+    conn.close()
+
+    # Y QUE LA PANTALLA LO MANDE. Un campo que se escribe y no viaja es peor que no
+    # tener el campo: quien recibe cree que corrigio el precio y no corrigio nada.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto('class="pv-precio"' in pantalla, "hay donde escribir el precio al recibir")
+    c.cierto("precios[parseInt(campo.dataset.linea, 10)]" in pantalla,
+             "y se recoge por linea")
+    c.cierto("precio: precios[x]" in pantalla, "y viaja en el cuerpo de la peticion")
+    c.cierto('id="pv-precio-ficha"' in pantalla,
+             "y se puede decir si va tambien al catalogo")
+    c.cierto("actualizar_fichas:" in pantalla, "que es lo que el servidor espera")
+
+
+def las_lineas_a_medio_camino_se_limpian_sin_tocar_el_inventario(c):
+    """LA LIMPIEZA SEGURA, y la que de verdad hacia falta.
+
+    De 493 ordenes importadas del lodge, 73 seguian esperando mercaderia, la mas vieja de
+    agosto. Esas lineas no son stock —solo «Recibido» cuenta como existencias— pero si
+    cuentan como EN CAMINO, y el pedido sugerido las descuenta de lo que hay que pedir.
+    El dano de dejarlas no es una cifra de mas: es que el sistema deja de pedir algo que
+    si falta porque cree que viene en un bote de agosto."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    manana = (HOY + datetime.timedelta(days=1)).isoformat()
+
+    def f_b():
+        return {f["codigo"]: f for f in pv.existencias(conn, departamento="F&B")}
+
+    antes = f_b()
+    c.cierto(antes["ARSU"]["en_camino"] > 0, "de salida hay mercaderia «en camino»")
+    stock_antes = {k: v["stock"] for k, v in antes.items()}
+
+    previa = pv.limpieza_previa(conn, manana, incluir_hoja=True)
+    c.cierto(previa["lineas_a_medias"]["total"] > 0,
+             "la vista previa las cuenta ANTES de borrar nada")
+    c.igual(f_b()["ARSU"]["en_camino"], antes["ARSU"]["en_camino"],
+            "y mirar no cambia nada")
+
+    r = pv.cerrar_lineas_viejas(conn, manana)
+    c.cierto(r["lineas"] > 0, "se quitan las que estaban a medio camino")
+
+    # LO QUE IMPORTA: NI UNA UNIDAD DE INVENTARIO SE MOVIO.
+    c.igual({k: v["stock"] for k, v in f_b().items()}, stock_antes,
+            "el inventario no se movio ni una unidad")
+    c.igual(f_b()["ARSU"]["en_camino"], 0, "pero el «en camino» fantasma desaparecio")
+
+    # LA ORDEN QUE LLEGO A MEDIAS CONSERVA LO QUE SI LLEGO: se va la linea pendiente y se
+    # queda la recibida, con su orden.
+    c.igual(f_b()["MIXTO"]["stock"], antes["MIXTO"]["stock"],
+            "lo que si llego sigue en la bodega")
+    c.cierto(r["ordenes_vaciadas"] >= 1,
+             "y la orden que se queda sin ninguna linea se va con ellas")
+    # Volver a correrla no encuentra nada que hacer.
+    c.igual(pv.cerrar_lineas_viejas(conn, manana)["lineas"], 0,
+            "correrla dos veces no hace nada la segunda")
+    conn.close()
+
+
+def borrar_ordenes_viejas_no_suelta_sus_frenos_solo(c):
+    """BORRAR ORDENES ES OTRA COSA que limpiar lineas, y por eso tiene sus propios frenos.
+
+    Una orden recibida es de donde salio la mercaderia que esta en el estante: borrarla
+    no la saca del estante, borra la explicacion y el stock baja solo. Y lo de la hoja lo
+    manda la hoja. Los dos frenos se pueden soltar —arrancar un inventario de cero es el
+    caso real— pero ninguno por descuido."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    viejo = (HOY - datetime.timedelta(days=40)).isoformat()
+    corte = (HOY - datetime.timedelta(days=5)).isoformat()
+    prov = _proveedor(conn)
+
+    sin_recibir = pv.crear_orden_compra(conn, prov, "F&B",
+                                        [{"codigo": "ARSU", "cantidad": 4}],
+                                        fecha=viejo, usuario="bodega")
+    recibida = pv.crear_orden_compra(conn, prov, "F&B",
+                                     [{"codigo": "ARSU", "cantidad": 6, "precio": "1000"}],
+                                     fecha=viejo, usuario="bodega")
+    pv.recibir(conn, recibida["id"], usuario="bodega")
+    stock_antes = _stock(pv.existencias(conn, departamento="F&B"))["ARSU"]
+
+    previa = pv.limpieza_previa(conn, corte)
+    c.igual(previa["ordenes"]["total"], 2, "la vista previa ve las dos")
+    c.igual(previa["ordenes"]["con_recibidas"], 1,
+            "y dice cual de ellas ya habia entrado al inventario")
+    c.cierto(previa["ordenes"]["valor_recibido"] > 0,
+             "con cuanta plata representa, que es lo que se revisa antes de decir que si")
+
+    r = pv.borrar_ordenes_anteriores(conn, corte)
+    c.igual(r["borradas"], 1, "por omision solo se va la que NO era inventario")
+    c.igual(pv.orden(conn, sin_recibir["id"]), None, "esa ya no esta")
+    c.cierto(pv.orden(conn, recibida["id"]), "y la recibida sigue ahi")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], stock_antes,
+            "el stock no se movio")
+
+    # SOLTANDO EL FRENO A CONCIENCIA SI SE VA, y el stock baja: ese es el precio, y por
+    # eso esto solo tiene sentido si justo despues se carga un conteo que lo vuelva a fijar.
+    r2 = pv.borrar_ordenes_anteriores(conn, corte, incluir_recibidas=True)
+    c.igual(r2["borradas"], 1, "se va tambien la recibida")
+    c.igual(r2["recibidas"], 1, "y el resumen dice que era inventario")
+    c.igual(_stock(pv.existencias(conn, departamento="F&B"))["ARSU"], stock_antes - 6,
+            "el stock baja, que es justo lo que el conteo nuevo vuelve a fijar")
+
+    # LO DE LA HOJA NO SE VA SIN PEDIRLO, aunque entre en la fecha.
+    manana = (HOY + datetime.timedelta(days=1)).isoformat()
+    c.igual(pv.borrar_ordenes_anteriores(conn, manana)["hoja"], 0,
+            "las de la hoja no se tocan por omision")
+    c.cierto(pv.borrar_ordenes_anteriores(
+        conn, manana, incluir_hoja=True, incluir_recibidas=True)["hoja"] > 0,
+        "y se van solo cuando se pide")
+
+    # SIN FECHA NO SE BORRA NADA: un corte vacio que se tomara como «todo» seria la peor
+    # forma posible de equivocarse con esto.
+    for malo in (None, "", "cuando sea"):
+        try:
+            pv.borrar_ordenes_anteriores(conn, malo)
+            c.cierto(False, f"«{malo}» como fecha tiene que dar error")
+        except ValueError:
+            c.cierto(True, "sin fecha de corte no se borra nada")
+    conn.close()
+
+    # LA PANTALLA: que se llegue a esto, que se mire ANTES, y que las dos acciones esten
+    # separadas. Un boton que hiciera las dos juntas convertiria la limpieza segura en
+    # una que puede bajar el stock.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("abrirLimpiezaPv()" in pantalla, "se llega a la limpieza desde la pantalla")
+    c.cierto("/api/proveeduria/limpieza?hasta=" in pantalla,
+             "y lo primero que hace es mirar, sin tocar nada")
+    c.cierto("/api/proveeduria/limpieza/lineas" in pantalla
+             and "/api/proveeduria/limpieza/ordenes" in pantalla,
+             "las dos acciones van por caminos distintos")
+    c.cierto("function limpiarLineasPv(" in pantalla
+             and "function borrarOrdenesViejasPv(" in pantalla,
+             "y son dos botones, no uno")
+    # LO IRREVERSIBLE SE PREGUNTA. Las dos borran, las dos confirman.
+    for f_js in ("limpiarLineasPv", "borrarOrdenesViejasPv"):
+        cuerpo = pantalla[pantalla.find(f"async function {f_js}("):]
+        cuerpo = cuerpo[:cuerpo.find("\nasync function")]
+        c.cierto("confirm(" in cuerpo, f"{f_js} pregunta antes de borrar")
+    # Y EL AVISO DE QUE EL STOCK PUEDE BAJAR, que es el unico que de verdad importa.
+    cuerpo = pantalla[pantalla.find("async function borrarOrdenesViejasPv("):]
+    cuerpo = cuerpo[:cuerpo.find("\nasync function")]
+    c.cierto("BAJAR" in cuerpo and "conteo" in cuerpo,
+             "y dice que el stock baja y que hay que cargar el conteo")
+
+
 def una_orden_de_compra_no_se_arma_con_cualquier_cosa(c):
     """Sin proveedor no hay a quien comprarle, y un codigo que no esta en el catalogo es
     casi siempre un codigo mal escrito."""
@@ -4709,6 +4914,9 @@ PRUEBAS = [
     una_orden_se_puede_recibir_a_medias,
     solicitada_y_pedida_al_proveedor_son_dos_cosas,
     la_orden_guarda_el_precio_que_se_pidio,
+    el_precio_se_puede_corregir_al_recibir,
+    las_lineas_a_medio_camino_se_limpian_sin_tocar_el_inventario,
+    borrar_ordenes_viejas_no_suelta_sus_frenos_solo,
     una_orden_de_compra_no_se_arma_con_cualquier_cosa,
     el_PDF_de_la_orden_lleva_la_direccion_de_ENTREGA,
     el_PDF_dice_cuando_el_total_esta_incompleto,

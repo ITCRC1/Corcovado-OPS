@@ -10073,8 +10073,172 @@ function pintarProveeduria() {
                   onclick="abrirImportarProveeduria()">Importar la hoja</button>
           <button class="btn" style="padding:2px 9px;font-size:calc(var(--t-xs) * var(--escala));"
                   onclick="descargarRevisionesPv()">Bajar la lista por revisar</button>
+          <button class="btn" style="padding:2px 9px;font-size:calc(var(--t-xs) * var(--escala));"
+                  title="Quitar los arrastres de órdenes viejas antes de arrancar un período"
+                  onclick="abrirLimpiezaPv()">Limpieza de arranque</button>
         </p>` : ""}
     </div>`;
+}
+
+// ---------- La limpieza de arranque: empezar un período sin arrastres ----------
+//
+// DOS COSAS DISTINTAS, Y SE TIENEN QUE NOTAR DISTINTAS, porque una es segura y la otra
+// no. Quitar las líneas que quedaron a medio camino no toca ni una unidad de inventario:
+// solo «Recibido» es existencia. Borrar órdenes enteras sí puede sacar mercadería del
+// estante, y además cambia cifras del Checkbook de meses ya cerrados.
+//
+// POR ESO NUNCA HAY UN BOTÓN QUE HAGA LAS DOS. Y por eso primero se mira: borrar no se
+// deshace, y «se borraron 184 órdenes» no se puede revisar después.
+function abrirLimpiezaPv() {
+  const hoy = new Date();
+  const primeroDelMes = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}-01`;
+  const fondo = document.createElement("div");
+  fondo.className = "modal-fondo"; fondo.id = "modal-pv-limpieza";
+  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.innerHTML = `<div class="modal-caja" style="max-width:660px;">
+    <div class="modal-encabezado">
+      <div><p class="title">Limpieza de arranque</p>
+        <p class="subtitle">Quitar los arrastres de órdenes viejas antes de cargar el inventario nuevo</p></div>
+      <button class="btn" onclick="document.getElementById('modal-pv-limpieza').remove()">Cerrar</button>
+    </div>
+    <div class="modal-cuerpo">
+      <p style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 4px;">
+        <label style="font-size:calc(var(--t-sm) * var(--escala));">Anteriores al
+          <input type="date" id="pv-limpieza-fecha" value="${primeroDelMes}"
+                 onchange="verLimpiezaPv()"
+                 style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:4px 8px;"></label>
+        <label style="font-size:calc(var(--t-sm) * var(--escala));display:flex;gap:5px;align-items:center;cursor:pointer;">
+          <input type="checkbox" id="pv-limpieza-hoja" onchange="verLimpiezaPv()"
+                 style="width:16px;height:16px;cursor:pointer;">
+          incluir las que vinieron de la hoja</label>
+      </p>
+      <!-- QUE SE ENTIENDA DÓNDE CAE EL CORTE. «Del 1 de diciembre hacia atrás» y
+           «desde diciembre» son dos cosas distintas, y el día de la frontera es justo
+           el que nadie quiere perder por una ambigüedad. -->
+      <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 10px;">
+        El día que escribas se CONSERVA: con el 1 de diciembre se va lo de noviembre
+        hacia atrás, y diciembre queda entero.</p>
+      <div id="pv-limpieza-salida"></div>
+    </div></div>`;
+  document.body.appendChild(fondo);
+  verLimpiezaPv();
+}
+
+async function verLimpiezaPv() {
+  const hasta = (document.getElementById("pv-limpieza-fecha") || {}).value;
+  const hoja = (document.getElementById("pv-limpieza-hoja") || {}).checked;
+  const caja = document.getElementById("pv-limpieza-salida");
+  if (!caja) return;
+  if (!hasta) { caja.innerHTML = `<p style="color:var(--muted);">Poné la fecha de corte.</p>`; return; }
+  caja.innerHTML = `<p style="color:var(--muted);">Mirando…</p>`;
+  const res = await fetchAuth(`${API}/api/proveeduria/limpieza?hasta=`
+    + `${encodeURIComponent(hasta)}&incluir_hoja=${hoja ? "true" : "false"}`);
+  if (!res.ok) {
+    caja.innerHTML = "";
+    avisar(await motivoDelFallo(res, "No se pudo mirar qué hay"), true);
+    return;
+  }
+  const d = await res.json();
+  window._pvLimpieza = d;
+  const m = d.lineas_a_medias, o = d.ordenes;
+  const chico = "font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);";
+  caja.innerHTML = `
+    <!-- PRIMERO LA SEGURA, porque es la que casi siempre resuelve el problema. -->
+    <div style="border:1px solid var(--border);border-radius:8px;padding:11px 13px;margin-bottom:11px;">
+      <p style="font-weight:600;margin:0 0 5px;font-size:calc(var(--t-sm) * var(--escala));">
+        Líneas que quedaron a medio camino</p>
+      ${m.total ? `
+        <p style="margin:0 0 6px;font-size:calc(var(--t-sm) * var(--escala));">
+          <strong>${m.total}</strong> línea(s) en «Solicitado» o «Pendiente de Ingreso»
+          de compras que ya no van a llegar${m.de_la_hoja
+            ? ` <span style="${chico}">(${m.de_la_hoja} de la hoja)</span>` : ""}.</p>
+        <p style="${chico}margin:0 0 7px;">No son existencias, así que quitarlas no mueve
+          el inventario. Sí cuentan como «en camino», y el pedido sugerido las descuenta
+          de lo que hay que pedir: mientras estén, el sistema no vuelve a pedir eso.</p>
+        <table style="margin:0 0 8px;"><tr><th>Bodega</th><th>Líneas</th><th>Órdenes</th></tr>
+          ${(m.por_bodega || []).map(b => `<tr><td>${escaparHTML(b.bodega)}</td>
+            <td>${b.lineas}</td><td>${b.ordenes}</td></tr>`).join("")}</table>
+        <button class="btn btn-primary" onclick="limpiarLineasPv()">
+          Quitar esas ${m.total} línea(s)</button>`
+      : `<p style="${chico}margin:0;">No hay ninguna. Nada que limpiar por aquí.</p>`}
+    </div>
+
+    <!-- Y DESPUÉS LA QUE DESTRUYE, con su propio aviso y sin color de botón primario. -->
+    <div style="border:1px solid var(--border);border-radius:8px;padding:11px 13px;">
+      <p style="font-weight:600;margin:0 0 5px;font-size:calc(var(--t-sm) * var(--escala));">
+        Órdenes de compra enteras</p>
+      ${o.total ? `
+        <p style="margin:0 0 6px;font-size:calc(var(--t-sm) * var(--escala));">
+          <strong>${o.total}</strong> orden(es) anteriores al ${escaparHTML(d.hasta)}
+          <span style="${chico}">· ${o.app} de la aplicación${
+            o.hoja ? `, ${o.hoja} de la hoja` : ""}</span></p>
+        ${o.con_recibidas ? `
+          <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);margin:0 0 7px;">
+            ${o.con_recibidas} de ellas ya entraron al inventario (${pvColones(o.valor_recibido)}).
+            Borrarlas no saca la mercadería del estante: borra de dónde salió, y el stock
+            de esos productos baja solo. Solo tiene sentido si justo después cargás el
+            conteo físico nuevo.</p>` : ""}
+        <p style="${chico}margin:0 0 7px;">Las órdenes alimentan el Checkbook por mes, así
+          que borrar las de meses ya cerrados cambia esas cifras.</p>
+        <p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0;">
+          <button class="btn" style="color:var(--warn-text);"
+                  onclick="borrarOrdenesViejasPv(false)">
+            Borrar las ${o.total - o.con_recibidas} que no son inventario</button>
+          ${o.con_recibidas ? `<button class="btn" style="color:var(--warn-text);"
+            onclick="borrarOrdenesViejasPv(true)">Borrar las ${o.total}, recibidas incluidas</button>` : ""}
+        </p>`
+      : `<p style="${chico}margin:0;">Ninguna anterior a esa fecha${
+          d.incluye_hoja ? "" : " registrada en la aplicación"}.</p>`}
+      ${!d.incluye_hoja ? `<p style="${chico}margin:7px 0 0;">Las de la hoja no se cuentan
+        aquí: al importar el Excel, la carga ya borra todo lo suyo y lo vuelve a traer del
+        archivo. Si el archivo nuevo ya no las tiene, desaparecen solas.</p>` : ""}
+    </div>`;
+}
+
+async function limpiarLineasPv() {
+  const d = window._pvLimpieza || {};
+  const n = (d.lineas_a_medias || {}).total || 0;
+  if (!confirm(`Se van a quitar ${n} línea(s) que quedaron a medio camino en órdenes `
+             + `anteriores al ${d.hasta}.\n\nEl inventario NO se toca: esas líneas nunca `
+             + `fueron existencias.\n\nEsto no se puede deshacer. ¿Seguir?`)) return;
+  const res = await fetchAuth(`${API}/api/proveeduria/limpieza/lineas`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hasta: d.hasta }),
+  });
+  if (!res.ok) { avisar(await motivoDelFallo(res, "No se pudo limpiar"), true); return; }
+  const r = (await res.json()).resultado;
+  avisar(`${r.lineas} línea(s) quitadas de ${r.ordenes} orden(es)`
+       + (r.ordenes_vaciadas ? ` · ${r.ordenes_vaciadas} orden(es) quedaron sin líneas y se fueron` : ""));
+  await loadProveeduria();
+  verLimpiezaPv();
+}
+
+async function borrarOrdenesViejasPv(incluirRecibidas) {
+  const d = window._pvLimpieza || {};
+  const o = d.ordenes || {};
+  const cuantas = incluirRecibidas ? o.total : o.total - o.con_recibidas;
+  // EL AVISO DICE LO QUE DE VERDAD VA A PASAR, no «esto es peligroso». Lo que hay que
+  // poder decidir es si el stock puede bajar hoy, y eso depende de si el conteo nuevo
+  // entra después — que es una pregunta que solo contesta quien está ahí.
+  const grave = incluirRecibidas && o.con_recibidas
+    ? `\n\nATENCIÓN: ${o.con_recibidas} de ellas ya eran inventario. El stock de esos `
+      + `productos va a BAJAR en cuanto se borren. Hacelo solo si vas a cargar el conteo `
+      + `físico nuevo enseguida.`
+    : "";
+  if (!confirm(`Se van a borrar ${cuantas} orden(es) de compra anteriores al ${d.hasta}, `
+             + `con sus líneas, sus pasos y sus pruebas.${grave}\n\n`
+             + `Esto no se puede deshacer. ¿Borrarlas?`)) return;
+  const res = await fetchAuth(`${API}/api/proveeduria/limpieza/ordenes`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hasta: d.hasta, incluir_hoja: !!d.incluye_hoja,
+                           incluir_recibidas: !!incluirRecibidas }),
+  });
+  if (!res.ok) { avisar(await motivoDelFallo(res, "No se pudieron borrar"), true); return; }
+  const r = (await res.json()).resultado;
+  avisar(`${r.borradas} orden(es) borradas`
+       + (r.recibidas ? ` · ${r.recibidas} eran inventario: cargá el conteo nuevo` : ""));
+  await loadProveeduria();
+  verLimpiezaPv();
 }
 
 // ---------- El conteo físico: subir lo contado y poner el inventario al día ----------
@@ -11617,7 +11781,17 @@ async function abrirOrdenPv(id) {
               >faltan ${l.diferencia}</span>` : ""}</td>` : `<td>${
             l.cantidad_recibida === null || l.cantidad_recibida === undefined
               ? "—" : l.cantidad_recibida}</td>`}
-          <td>${pvColones(l.valor_unitario)}</td>
+          <!-- EL PRECIO AL QUE LLEGÓ DE VERDAD. Vacío quiere decir «el que ya tenía»,
+               igual que la cantidad: solo se escribe cuando el proveedor cambió el
+               precio, y entonces la mercadería entra valorada en lo que se pagó. Hasta
+               esto, el único momento de corregirlo era la importación del Excel. -->
+          ${puede && pendientes.length ? `<td><input class="pv-precio"
+              data-linea="${l.id}" inputmode="decimal" value=""
+              placeholder="${l.valor_unitario === null || l.valor_unitario === undefined
+                             ? "sin precio" : (l.valor_unitario / 100)}"
+              title="Dejalo vacío si el precio no cambió"
+              style="width:84px;text-align:right;font-size:calc(var(--t-sm) * var(--escala));padding:3px 5px;">
+            </td>` : `<td>${pvColones(l.valor_unitario)}</td>`}
           <td>${pvColones(l.total)}</td>
           <!-- LA BODEGA DONDE VA A QUEDAR LA MERCADERÍA. Se enseña línea por línea
                porque no siempre es la de la orden: en la hoja del lodge hay 27 líneas
@@ -11661,6 +11835,22 @@ async function abrirOrdenPv(id) {
             <label style="font-size:calc(var(--t-sm) * var(--escala));flex:1;min-width:180px;">Observaciones
               <input id="pv-paso-obs" placeholder="qué se encontró"
                      style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:4px 8px;width:100%;"></label>
+          </p>
+          <!-- ¿EL PRECIO NUEVO ES EL PRECIO DEL PRODUCTO, O FUE DE ESTA VEZ? No es lo
+               mismo y hay que poder decirlo: la ficha del catálogo es con lo que se
+               valora TODO el stock de ese producto, también el que ya estaba en el
+               estante comprado más barato. Marcado por omisión porque es el caso normal
+               —el proveedor subió el precio— y porque si no, «precio actualizado» no
+               llega a ningún lado: las existencias se valoran con la ficha, no con la
+               línea. Se desmarca para el flete de una vez. -->
+          <p style="margin:8px 0 0;">
+            <label style="font-size:calc(var(--t-sm) * var(--escala));display:flex;
+                          gap:6px;align-items:flex-start;cursor:pointer;">
+              <input type="checkbox" id="pv-precio-ficha" checked
+                     style="width:16px;height:16px;margin-top:2px;cursor:pointer;">
+              <span>Los precios que corrija quedan también en el catálogo
+                <span style="color:var(--muted);">— destildalo si el precio de hoy fue
+                  de una sola vez y no el nuevo del producto.</span></span></label>
           </p>
           <!-- LA PRUEBA DEL PASO. Se sube DESPUÉS de darlo, no antes: el paso se da en
                el muelle y a veces la señal no da. Exigir la foto para poder marcarlo
@@ -12177,13 +12367,22 @@ async function darPasoPv(id, paso) {
     const v = (campo.value || "").trim();
     if (v !== "") contadas[parseInt(campo.dataset.linea, 10)] = v;
   });
+  // EL PRECIO CORREGIDO, con la misma regla que la cantidad: vacío quiere decir «el que
+  // ya tenía» y no se manda nada, así que el servidor no toca nada.
+  const precios = {};
+  document.querySelectorAll(".pv-precio").forEach(campo => {
+    const v = (campo.value || "").trim();
+    if (v !== "") precios[parseInt(campo.dataset.linea, 10)] = v;
+  });
   const res = await fetchAuth(`${API}/api/proveeduria/compras/${id}/paso`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       paso,
-      lineas: marcadas.ids.map(x => ({ id: x, cantidad: contadas[x] })),
+      lineas: marcadas.ids.map(x => ({ id: x, cantidad: contadas[x],
+                                       precio: precios[x] })),
       factura: (document.getElementById("pv-factura") || {}).value,
       observaciones: (document.getElementById("pv-paso-obs") || {}).value,
+      actualizar_fichas: (document.getElementById("pv-precio-ficha") || {}).checked !== false,
     }),
   });
   if (!res.ok) {

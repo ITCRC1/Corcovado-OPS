@@ -1720,6 +1720,70 @@ def proveeduria_borrar_orden(doc_id: int,
     return {"status": "ok", "borrada": borrada}
 
 
+@app.get("/api/proveeduria/limpieza")
+def proveeduria_limpieza_previa(hasta: str, incluir_hoja: bool = False,
+                                user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Qué se llevaría la limpieza de arranque, sin tocar nada.
+
+    Va antes de cualquiera de las dos acciones de abajo porque las dos son
+    irreversibles, y «se borraron 184 órdenes» no se puede revisar después.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        return pv.limpieza_previa(conn, hasta, incluir_hoja=incluir_hoja)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/proveeduria/limpieza/lineas")
+def proveeduria_cerrar_lineas_viejas(payload: dict,
+                                     user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Quita las líneas que quedaron a medio camino en órdenes viejas.
+
+    LA LIMPIEZA SEGURA: no toca ni una unidad de inventario —solo «Recibido» cuenta como
+    existencias— pero saca del «en camino» las compras que nunca van a llegar, que es lo
+    que hace que el pedido sugerido deje de pedir cosas que sí faltan.
+    """
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        return {"status": "ok",
+                "resultado": pv.cerrar_lineas_viejas(
+                    conn, (payload or {}).get("hasta"), usuario=user.get("usuario"))}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/proveeduria/limpieza/ordenes")
+def proveeduria_borrar_ordenes_viejas(payload: dict,
+                                      user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Borra órdenes de compra anteriores a una fecha. Irreversible.
+
+    Los dos frenos —las recibidas y las de la hoja— y por qué se pueden soltar están en
+    `pv.borrar_ordenes_anteriores`. Aquí lo único que se agrega es que hay que pedirlo:
+    ninguno de los dos se suelta por omisión.
+    """
+    import proveeduria as pv
+    payload = payload or {}
+    conn = get_connection()
+    try:
+        return {"status": "ok",
+                "resultado": pv.borrar_ordenes_anteriores(
+                    conn, payload.get("hasta"),
+                    incluir_hoja=bool(payload.get("incluir_hoja")),
+                    incluir_recibidas=bool(payload.get("incluir_recibidas")),
+                    usuario=user.get("usuario"))}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
 @app.post("/api/proveeduria/compras/{doc_id}/paso")
 def proveeduria_avanzar_paso(doc_id: int, payload: dict,
                              user: dict = Depends(exige("proveeduria", escribir=True))):
@@ -1751,7 +1815,12 @@ def proveeduria_avanzar_paso(doc_id: int, payload: dict,
             lineas=payload.get("lineas"),
             factura=payload.get("factura"),
             observaciones=payload.get("observaciones") or "",
-            usuario=user.get("usuario"))
+            usuario=user.get("usuario"),
+            # EL PRECIO CORREGIDO AL RECIBIR, ¿va también a la ficha del catálogo? Por
+            # omisión sí: es lo que hace que «precio actualizado» signifique algo, porque
+            # el inventario se valora con el de la ficha. La pantalla deja desmarcarlo
+            # cuando el precio de hoy es de una vez y no el nuevo de verdad.
+            actualizar_fichas=payload.get("actualizar_fichas", True))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:
