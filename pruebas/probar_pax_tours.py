@@ -22,6 +22,8 @@ import tours_pax
 TOUR_SIN_ENTRADA = "MANGLAR"     # no requiere entrada al SINAC
 TOUR_CON_ENTRADA = "PNC"         # si la requiere
 
+USUARIO = {"usuario": "pruebas", "rol": "ADMIN"}
+
 
 def _reserva_con_tours(conf_no="900001", adl=2, chl=0, dias=(2,), tour=TOUR_SIN_ENTRADA,
                        **extra):
@@ -286,6 +288,97 @@ def un_tour_sin_entrada_no_inventa_una(c):
 # no llegaba a la pantalla.
 # ---------------------------------------------------------------------------
 
+def la_agenda_dice_que_habitaciones_viajan_juntas(c):
+    """LO PIDIO EL LODGE: «indicar aca en los tours las habitaciones que son grupos o
+    estan ligadas en grupos, para que la asignacion de guias sea mas facil».
+
+    Las habitaciones de un grupo llevan el mismo guia, y hasta ahora eso habia que
+    reconocerlo a ojo por el apellido — que falla justo donde mas duele: en los grupos de
+    agencia los apellidos NO se repiten, y son los mas grandes.
+
+    LA REGLA NO SE ESCRIBE AQUI: vive en grupos.py y es la MISMA que usa el reparto de
+    restaurantes para no separar nunca a un grupo. Con dos definiciones, el comedor y la
+    agenda acabarian diciendo que las mismas habitaciones van juntas y no van juntas."""
+    import main
+
+    # Tres habitaciones del mismo bloque de agencia y una suelta, todas con el mismo tour.
+    cargar([reserva("900301", "01", "01-01-26", "06-01-26", block_code="2608RUSSTI",
+                    company_travel_agent="C- RUSS TICO TRAVEL D",
+                    operacion=[{"dia": 2, "tour": TOUR_SIN_ENTRADA}]),
+            reserva("900302", "02", "01-01-26", "06-01-26", block_code="2608RUSSTI",
+                    company_travel_agent="C- RUSS TICO TRAVEL D",
+                    operacion=[{"dia": 2, "tour": TOUR_SIN_ENTRADA}]),
+            reserva("900303", "23", "01-01-26", "06-01-26", block_code="2608RUSSTI",
+                    company_travel_agent="C- RUSS TICO TRAVEL D",
+                    operacion=[{"dia": 2, "tour": TOUR_SIN_ENTRADA}]),
+            reserva("900304", "09", "01-01-26", "06-01-26",
+                    operacion=[{"dia": 2, "tour": TOUR_SIN_ENTRADA}])])
+
+    conn = comun.conexion()
+    dia = conn.execute("SELECT fecha FROM tour_asignado WHERE conf_no = '900301'"
+                       ).fetchone()[0]
+    conn.close()
+    filas = {f["conf_no"]: f for f in main.agenda(fecha=dia, user=USUARIO)}
+    c.igual(len(filas), 4, "las cuatro reservas estan en la agenda")
+
+    g = filas["900301"]["grupo"]
+    c.cierto(g, "la habitacion del bloque dice que viaja con otras")
+    c.igual(g["habitaciones"], 3, "y cuantas son")
+    c.igual(sorted(g["cuartos"]), ["01", "02", "23"],
+            "CON CUALES, que es lo que hace falta para ponerles el mismo guia")
+    c.cierto("RUSS TICO" in g["etiqueta"],
+             "con el nombre de la agencia y no el codigo del PMS")
+    c.igual(g["origen"], "bloque", "y de donde sale: del sistema del hotel")
+    c.igual(g["confirmado"], True, "el codigo de bloque no necesita que nadie lo confirme")
+
+    # LAS TRES DICEN LO MISMO: si solo lo dijera la primera, las otras dos filas de la
+    # tabla seguirian sin pista, que es justo el trabajo que esto viene a quitar.
+    for cn in ("900302", "900303"):
+        c.igual(sorted(filas[cn]["grupo"]["cuartos"]), ["01", "02", "23"],
+                f"la reserva {cn} tambien lo dice")
+
+    # Y LA QUE VIAJA SOLA NO INVENTA UN GRUPO. Un grupo de una habitacion no es un grupo,
+    # y una etiqueta en todas las filas no distingue nada.
+    c.igual(filas["900304"]["grupo"], None, "la reserva suelta no lleva etiqueta")
+
+    # LA REGLA ES LA DE grupos.py, no una copia. Se comprueba de verdad: lo que dice la
+    # agenda tiene que coincidir con lo que dice el modulo.
+    import grupos
+    conn = comun.conexion()
+    del_modulo = grupos.resumen(conn)
+    conn.close()
+    c.igual(sorted(del_modulo["900301"]["clave"]), sorted(g["clave"]),
+            "la agenda usa la clave de grupos.py")
+
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "backend", "main.py"), encoding="utf-8") as f:
+        servidor = f.read()
+    i = servidor.find("def agenda(")
+    bloque = servidor[i:servidor.find("\ndef ", i + 10)]
+    c.cierto("_grupos.resumen(" in bloque,
+             "la agenda PREGUNTA al modulo en vez de agrupar por su cuenta")
+    # Sin los comentarios: lo que importa es que no haya CODIGO que reconozca grupos por
+    # su cuenta, y los comentarios de al lado hablan justamente de eso.
+    codigo = "\n".join(r for r in bloque.split("\n") if not r.lstrip().startswith("#"))
+    c.cierto(not any(x in codigo for x in ("block_code", "grupo_id", "apellido")),
+             "y no tiene su propia copia de como se reconoce un grupo")
+
+    # HASTA LA PANTALLA. Que el servidor lo mande no sirve de nada si no se dibuja.
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function insigniaGrupo(" in pantalla, "la pantalla dibuja la etiqueta")
+    c.cierto("insigniaGrupo(r.grupo, r.room_no)" in pantalla,
+             "y la pone en la fila del huesped de la agenda")
+    cuerpo = pantalla[pantalla.find("function insigniaGrupo("):]
+    cuerpo = cuerpo[:cuerpo.find("\nfunction ", 10)]
+    c.cierto("cuartos" in cuerpo, "enseñando CON CUALES viaja")
+    c.cierto("habitaciones" in cuerpo, "y cuantas son")
+    # LO QUE NO ESTA CONFIRMADO SE DICE. Un vinculo sacado de una nota escrita a mano no
+    # es un hecho, y juntar dos familias que no viajan juntas es peor que no agruparlas.
+    c.cierto("confirmado" in cuerpo and "sin confirmar" in cuerpo,
+             "y avisando cuando el vinculo todavia no esta confirmado")
+
+
 def el_dato_llega_hasta_la_pantalla(c):
     raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(raiz, "backend", "main.py"), encoding="utf-8") as f:
@@ -336,6 +429,7 @@ PRUEBAS = [
     la_entrada_del_parque_se_recalcula,
     el_guia_cuenta_igual_en_las_cuatro_vias,
     un_tour_sin_entrada_no_inventa_una,
+    la_agenda_dice_que_habitaciones_viajan_juntas,
     el_dato_llega_hasta_la_pantalla,
 ]
 

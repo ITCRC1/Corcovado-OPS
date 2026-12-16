@@ -3518,7 +3518,7 @@ async function loadAgenda(fecha, desde, hasta) {
         <tr><th>Huésped / Hab.</th><th>Tour</th><th>Fecha del tour</th><th>Grupo</th><th>Guía</th><th>Bote</th><th>Capitán</th><th>Ayudante</th><th>Pax</th>${puedeEscribir("agenda") ? "<th></th>" : ""}</tr>
         ${rows.map(r => r.tours.map((t, i) => `
           <tr>
-            ${i === 0 ? `<td rowspan="${r.tours.length}">${r.nombre_principal} · ${r.room_no}${marcaNinos(r.chl)}</td>` : ''}
+            ${i === 0 ? `<td rowspan="${r.tours.length}">${r.nombre_principal} · ${r.room_no}${marcaNinos(r.chl)}${insigniaGrupo(r.grupo, r.room_no)}</td>` : ''}
             <td>${t.tour_codigo}${t.es_privado ? `<br>${insigniaPrivado()}` : ""}</td>
             <td>${puedeEscribir("agenda")
               ? `<input type="date" value="${t.fecha || r.fecha}"
@@ -3543,6 +3543,11 @@ async function loadAgenda(fecha, desde, hasta) {
         <strong>Grupo:</strong> si un tour excede la capacidad de un guía, cambia algunas reservas al grupo B, C o D — cada grupo lleva su propio guía.
         Pueden compartir el mismo bote (si cabe) o usar botes distintos: el sistema valida el guía por grupo, y el bote sumando todos los grupos que lo comparten.
         <br><strong>El bote, el capitán y el ayudante se eligen en Transporte</strong> y aparecen aquí solos en cuanto se asignan.
+        <!-- LAS DOS COSAS SE LLAMAN «GRUPO» Y NO SON LA MISMA, así que se dice cuál es
+             cuál. La columna es una decisión de operación —a quién le toca qué guía—; la
+             etiqueta bajo el huésped es un hecho de la reserva: con quién viaja. -->
+        <br><strong>La etiqueta bajo el huésped dice con quién viaja</strong> esa habitación —familia o agencia—, para ponerle el mismo guía a todas sin tener que reconocerlas por el apellido.
+        No es lo mismo que la columna <strong>Grupo</strong>, que es en qué grupo de salida va. Las que dicen «sin confirmar» salen de una nota del PDF y conviene confirmarlas en Reservas antes de fiarse.
       </p>` : `<p class="empty">No hay tours para esta fecha.<small>Si esperabas alguno, revisa que el PDF de reservas esté importado y que la fecha sea la correcta.</small></p>`}
       ${seccionGuiasDeCorridas(tras)}
     </div>
@@ -3942,6 +3947,36 @@ async function asignarTourBote(clave, campo, valor) {
 
 function insigniaPrivado() {
   return `<span class="badge" style="background:var(--forest, #2C4A3E);color:#fff;font-size:calc(var(--t-xs) * var(--escala));">PRIVADO</span>`;
+}
+
+// QUIÉN VIAJA CON QUIÉN, en la fila del huésped. Lo pidió el lodge para asignar guías:
+// las habitaciones de un mismo grupo llevan el mismo guía, y hasta ahora eso había que
+// reconocerlo a ojo por el apellido — que falla justo donde más duele, con los grupos de
+// agencia, donde los apellidos no se repiten.
+//
+// SE DICEN LAS HABITACIONES, no solo el nombre del grupo. La tabla se ordena por hora de
+// salida, no por grupo, así que las filas de un grupo no siempre quedan juntas: sin la
+// lista hay que buscarlas, que es exactamente el trabajo que esto viene a quitar.
+//
+// Y SE DISTINGUE DE DÓNDE SALE EL GRUPO. El código de bloque lo pone el PMS y es un
+// hecho; el vínculo sale de una nota escrita a mano en el PDF («Viene con rsv ...») y
+// hasta que recepción lo confirme es una sospecha. Juntar dos familias que no viajan
+// juntas por una nota mal leída es peor que no agruparlas, así que lo que no está
+// confirmado lo dice. Ver grupos.py.
+function insigniaGrupo(g, hab) {
+  if (!g) return "";
+  const otras = (g.cuartos || []).filter(x => String(x) !== String(hab));
+  const dudoso = g.origen === "vinculo" && !g.confirmado;
+  const fondo = dudoso ? "var(--warn-bg, #FBF3E0)" : "var(--sand, #EFEADD)";
+  const texto = dudoso ? "var(--warn-text, #8A6D1F)" : "var(--ink, #2E2A22)";
+  return `<br><span class="badge" title="${escaparAtributo(
+      dudoso ? "Vínculo detectado en las notas del PDF, sin confirmar en Reservas"
+             : "Viajan juntas según el sistema del hotel")}"
+      style="background:${fondo};color:${texto};font-size:calc(var(--t-xs) * var(--escala));
+             margin-top:4px;display:inline-block;white-space:normal;line-height:1.35;">
+    ${escaparHTML(g.etiqueta)} · ${g.habitaciones} hab.${
+      otras.length ? ` (con ${otras.map(escaparHTML).join(", ")})` : ""}${
+      dudoso ? " · sin confirmar" : ""}</span>`;
 }
 
 // La identidad de una «casilla» de tour: el código Y la modalidad. Es la clave con la

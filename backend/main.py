@@ -2490,6 +2490,12 @@ def agenda(fecha: str = None, desde: str = None, hasta: str = None, user: dict =
     itin.completar_horas(conn, rows)
     rows.sort(key=lambda r: (r.get("fecha") or "", r.get("horario_inicio") or "99:99",
                              str(r.get("conf_no") or "")))
+    # QUIÉN VIAJA CON QUIÉN, para que asignar guías no sea reconocer apellidos a ojo.
+    # La regla vive en grupos.py y es LA MISMA que usa el reparto de restaurantes para no
+    # separar nunca a un grupo: con dos definiciones, el comedor y la agenda acabarían
+    # diciendo que las mismas habitaciones van juntas y no van juntas. Lo pidió el lodge.
+    import grupos as _grupos
+    de_grupo = _grupos.resumen(conn, {r["conf_no"] for r in rows})
     conn.close()
 
     agrupado = {}
@@ -2527,8 +2533,24 @@ def agenda(fecha: str = None, desde: str = None, hasta: str = None, user: dict =
                      llegada and salida and r["fecha"]
                      and not (llegada <= r["fecha"] <= salida))}
         if key not in agrupado:
-            agrupado[key] = {**r, "tours": [entry],
-                             "estadia_desde": llegada, "estadia_hasta": salida}
+            g = de_grupo.get(r["conf_no"])
+            agrupado[key] = {
+                **r, "tours": [entry],
+                "estadia_desde": llegada, "estadia_hasta": salida,
+                # Las habitaciones del grupo van en la fila, no solo el nombre: quien
+                # asigna necesita saber A CUÁLES tiene que ponerles el mismo guía, y
+                # esas filas no siempre quedan juntas en la tabla —el orden es por hora
+                # de salida, no por grupo—.
+                #
+                # 'confirmado' NO se esconde: un vínculo sacado de una nota escrita a
+                # mano («Viene con rsv 594008465») todavía no es un hecho, y juntar dos
+                # familias que no viajan juntas por culpa de una nota mal leída es peor
+                # que no agruparlas. El código de bloque del PMS sí es un hecho.
+                "grupo": ({"clave": g["clave"], "etiqueta": g["etiqueta"],
+                           "origen": g["origen"], "confirmado": g["confirmado"],
+                           "habitaciones": g["habitaciones"], "pax": g["pax"],
+                           "cuartos": [m["room_no"] for m in g["miembros"]]}
+                          if g else None)}
             orden.append(key)
         else:
             agrupado[key]["tours"].append(entry)
