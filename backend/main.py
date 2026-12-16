@@ -7488,6 +7488,15 @@ def _itinerario_guardado(conn, conf_no):
 
 def _guardar_itinerario(conn, conf_no, nombre, filas, editado=0, aviso=None, idioma=None):
     conf_no = _est.ancla(conn, conf_no)
+    # EN SU ORDEN, Y AQUÍ, que es por donde pasan TODOS los guardados: el de recepción, el
+    # de regenerar y el de incorporar lo que la reserva trajo nueva. El documento se
+    # imprime en el orden en que se guardaron las filas, así que una actividad agregada
+    # después salía al final del itinerario entero — una cena privada del 18 impresa
+    # debajo del día de salida, que es el 19. Lo vio el lodge en la hab 22.
+    #
+    # Puesto en el guardado y no en cada pantalla porque es UNA regla: ver
+    # itinerario.ordenar_filas.
+    filas = itin.ordenar_filas(filas or [])
     if idioma is None:
         prev = conn.execute("SELECT idioma FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
         idioma = dict(prev)["idioma"] if prev else "en"

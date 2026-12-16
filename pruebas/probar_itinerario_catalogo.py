@@ -500,18 +500,30 @@ def el_boton_de_jalar_del_catalogo_esta_conectado(c):
 
     pone = pantalla[pantalla.find("function confirmarJalarItin("):]
     pone = pone[:pone.find("\nfunction quitarFilaItinerario")]
-    c.cierto("filas.push(" in pone, "agregar agrega de verdad una fila")
     c.cierto("redibujarTablaItinerario(filas)" in pone, "y la tabla se vuelve a dibujar")
     c.cierto("window._itin.filas = filas" in pone,
              "guardando lo escrito hasta ahora, para no perder lo que ya habia")
     # LA FILA LLEVA LAS CINCO COLUMNAS que lee leerFilasItinerario: una que falte sale
-    # vacia en el documento sin que nada avise. Se mira dentro del objeto que se empuja,
-    # y se acepta la forma corta de JavaScript (`{ dia }`) tanto como `dia: algo`.
-    empujado = pone[pone.find("filas.push("):]
-    empujado = empujado[:empujado.find("});") + 1]
+    # vacia en el documento sin que nada avise. Se mira dentro del objeto que se arma, y
+    # se acepta la forma corta de JavaScript (`{ dia }`) tanto como `dia: algo`.
+    armado = pone[pone.find("const nueva = {"):]
+    armado = armado[:armado.find("};") + 1]
+    c.cierto(armado, "la fila nueva se arma en un objeto antes de colocarla")
     for campo in ("dia", "actividad", "duracion", "horario", "detalles"):
-        c.cierto(re.search(rf"[{{,]\s*{campo}\s*[,:}}]", empujado),
+        c.cierto(re.search(rf"[{{,]\s*{campo}\s*[,:}}]", armado),
                  f"con «{campo}», como cualquier otra fila")
+
+    # VA EN SU DIA Y NO AL FINAL DE TODO. Lo vio el lodge en la hab 22: una cena privada
+    # del 18 se imprimia DEBAJO del dia de salida, que es el 19. El dia se elige de los
+    # que el itinerario ya tiene, asi que hay donde colocarla y no hay excusa.
+    c.cierto("splice(" in pone,
+             "la fila se inserta en su sitio, no se empuja siempre al final")
+    c.cierto(re.search(r"donde\s*>=\s*0.*splice.*else\s+filas\.push\(", pone, re.S),
+             "y solo cae al final cuando NO se eligio dia: ahi no hay donde ponerla")
+    c.cierto("departure day" in pone.lower(),
+             "se queda delante del dia de salida, que cierra su dia (ver itinerario._tramo)")
+    c.cierto("ordenar_filas" in pone,
+             "y se dice que el servidor es quien manda en el orden al guardar")
 
 
 def el_catalogo_deja_escribir_la_informacion_extra(c):

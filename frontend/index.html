@@ -3193,8 +3193,24 @@ function confirmarJalarItin() {
   if (!x) return;
   const dia = (document.getElementById("jal-dia") || {}).value || "";
   const filas = leerFilasItinerario();
-  filas.push({ dia, actividad: x.nombre || "", duracion: x.duracion || "",
-               horario: x.horario || "", detalles: x.detalles || "" });
+  const nueva = { dia, actividad: x.nombre || "", duracion: x.duracion || "",
+                  horario: x.horario || "", detalles: x.detalles || "" };
+  // VA DENTRO DE SU DÍA, NO AL FINAL DE TODO. El día se eligió de los que el itinerario
+  // ya tiene, así que se busca la última fila de ese mismo día y se mete detrás. Antes se
+  // agregaba al final de la lista y el documento salía con una cena del 18 impresa debajo
+  // del día de salida, el 19.
+  //
+  // DETRÁS DE LA ÚLTIMA DEL DÍA PERO DELANTE DE «DEPARTURE DAY», que cierra su día diga
+  // lo que diga la hora — es la misma regla que aplica el servidor en itinerario._tramo.
+  // Sin día elegido no hay dónde ponerla y va al final, como siempre.
+  //
+  // El servidor reordena igual al guardar (itinerario.ordenar_filas): esto es para que se
+  // vea en su sitio al agregarla, no para decidir el orden.
+  const mismoDia = (f) => (f.dia || "").trim() === dia.trim();
+  const esSalida = (f) => (f.actividad || "").trim().toLowerCase().startsWith("departure day");
+  let donde = -1;
+  if (dia) filas.forEach((f, i) => { if (mismoDia(f) && !esSalida(f)) donde = i; });
+  if (donde >= 0) filas.splice(donde + 1, 0, nueva); else filas.push(nueva);
   window._itin.filas = filas;
   document.getElementById("modal-jalar")?.remove();
   redibujarTablaItinerario(filas);

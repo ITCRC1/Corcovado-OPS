@@ -1019,14 +1019,29 @@ def detectar_faltantes(filas_guardadas, filas_actuales):
     return [f for f in filas_actuales if _identidad(f) not in existentes]
 
 
+def ordenar_filas(filas):
+    """Las filas de un itinerario en el orden en que se imprimen: por fecha, con la
+    llegada abriendo su día y la salida cerrándolo, y por hora dentro del día.
+
+    LAS QUE NO TRAEN UN DÍA RECONOCIBLE VAN AL FINAL, no al principio —que es donde las
+    dejaría ordenar por (mes, día) con el día en cero—. Una fila que recepción escribió
+    con otro formato, «Dec 9» en vez de «December 09», no se puede colocar; al final
+    estorba menos que partiendo el documento en dos.
+
+    ES LA MISMA REGLA PARA TODOS LOS CAMINOS: el tour que aparece en el PDF después de
+    editar, el extra que recepción jala del catálogo y cualquier guardado a mano. Escrita
+    una sola vez a propósito — en este mismo módulo ya pasó lo contrario (ver
+    `_identidad`) y las dos copias terminaron diciendo cosas distintas.
+    """
+    con_fecha = [f for f in filas if not _sin_fecha(f)]
+    sin_fecha = [f for f in filas if _sin_fecha(f)]
+    return _ordenar(con_fecha) + sin_fecha
+
+
 def incorporar_faltantes(filas_guardadas, faltantes):
     """Agrega las filas nuevas al itinerario editado, en su lugar por fecha, sin
     tocar nada de lo que recepción ya había ajustado."""
-    combinadas = list(filas_guardadas) + list(faltantes)
-    # Se ordena por fecha y por hora, dejando al final las filas sin fecha reconocible
-    con_fecha = [f for f in combinadas if not _sin_fecha(f)]
-    sin_fecha = [f for f in combinadas if _sin_fecha(f)]
-    return _ordenar(con_fecha) + sin_fecha
+    return ordenar_filas(list(filas_guardadas) + list(faltantes))
 
 
 def _fecha_en_idioma(texto_dia, idioma):

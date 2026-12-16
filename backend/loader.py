@@ -1509,10 +1509,16 @@ def load_batch(batch, fuente_pdf="Arrivals__Detailed.PDF", marcar_ausentes_como_
                 ajustadas, movidas, faltantes = _itin.reconciliar_itinerario(guardadas, filas)
 
                 if movidas:
+                    # REORDENADAS, porque acaban de cambiarles la fecha. Ajustar el día de
+                    # una fila sin moverla de sitio deja el documento en desorden: un tour
+                    # que pasa del 16 al 18 se sigue imprimiendo entre los del 16. Y esto
+                    # NO lo hace nadie a mano —pasa solo, en cada importación del PDF—,
+                    # así que nadie lo ve hasta que el huésped lee su itinerario.
                     cur.execute(
                         "UPDATE itinerario SET filas_json = ?, actualizado_en = datetime('now') "
                         "WHERE conf_no = ?",
-                        (_json.dumps(ajustadas, ensure_ascii=False), conf_no))
+                        (_json.dumps(_itin.ordenar_filas(ajustadas), ensure_ascii=False),
+                         conf_no))
 
                 avisos_it = []
                 if movidas:
@@ -1553,7 +1559,11 @@ def load_batch(batch, fuente_pdf="Arrivals__Detailed.PDF", marcar_ausentes_como_
                    ON CONFLICT(conf_no) DO UPDATE SET
                      nombre_bienvenida=excluded.nombre_bienvenida,
                      filas_json=excluded.filas_json, actualizado_en=datetime('now')""",
-                (conf_no, datos["nombre_bienvenida"], _json.dumps(filas, ensure_ascii=False)),
+                (conf_no, datos["nombre_bienvenida"],
+                 # Por la misma puerta que todo lo demás. `construir_itinerario` ya las
+                 # devuelve en orden, así que hoy no cambia nada; se pone para que el día
+                 # que eso cambie no haya que acordarse de este sitio.
+                 _json.dumps(_itin.ordenar_filas(filas), ensure_ascii=False)),
             )
         conn.commit()
     except Exception:

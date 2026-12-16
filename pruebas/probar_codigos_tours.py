@@ -730,6 +730,129 @@ def el_fin_de_ano_no_da_vuelta_el_itinerario(c):
             "enero con enero, en su orden")
 
 
+def una_actividad_agregada_despues_cae_en_su_fecha(c):
+    """LO VIO EL LODGE EN LA HAB 22. Le agregaron una cena privada del 18 de diciembre y
+    el documento la imprimio al final de todo: DEBAJO del dia de salida, que es el 19.
+
+    El itinerario se imprime en el orden en que estan guardadas las filas, y agregar una
+    actividad la pegaba al final de la lista. No daba ningun error -- el documento salia
+    completo y bien escrito-- asi que la unica forma de verlo era leer el PDF ya hecho y
+    darse cuenta de que el 18 iba despues del 19. Es el huesped quien lo lee.
+
+    SE ARREGLA EN EL GUARDADO y no en la pantalla que agrega: por ahi pasan los tres
+    caminos --lo que guarda recepcion, regenerar, e incorporar lo que trajo la reserva--
+    y asi es UNA regla. La pantalla tambien la coloca en su sitio, pero solo para que se
+    vea al agregarla; quien manda es el servidor.
+    """
+    import itinerario as itin
+
+    # El itinerario de la hab 22, en el orden en que quedo guardado con el fallo: la cena
+    # del 18 al final, detras del dia de salida.
+    filas = [
+        {"dia": "December 15", "actividad": "Arrival Day",
+         "horario": "Flight: RZ1070\n12:50 p.m."},
+        {"dia": "December 15", "actividad": "Night Walk",
+         "horario": "Be at the guide house at 5:45 p.m.\nDinner will be around 7:30 p.m."},
+        {"dia": "December 16", "actividad": "Bird Watching Tour",
+         "horario": "Be at the guide house at 6:00 a.m."},
+        {"dia": "December 16", "actividad": "Claro del Bosque Experience",
+         "horario": "Be at the guide house at 3:30 p.m"},
+        {"dia": "December 17", "actividad": "Hike in Corcovado National Park San Pedrillo",
+         "horario": "Be at the guide house at 7:00 a.m."},
+        {"dia": "December 18", "actividad": "Snorkeling at Caño Island",
+         "horario": "Be at the dive center at 7:15 a.m."},
+        {"dia": "December 19", "actividad": "Departure Day",
+         "horario": "Luggage pick-up in your room at 7:00 a.m."},
+        {"dia": "December 18", "actividad": "PRIVATE DINNER",
+         "horario": "6:00 P.M. - 7:00 P.M."},
+    ]
+
+    puestas = itin.ordenar_filas(filas)
+    dias = [f["dia"] for f in puestas]
+    c.igual(dias, sorted(dias, key=lambda d: int(d.split()[1])),
+            "los dias quedan en orden: ninguno del 18 despues del 19")
+    nombres = [f["actividad"] for f in puestas]
+    c.igual(nombres.index("PRIVATE DINNER"), nombres.index("Snorkeling at Caño Island") + 1,
+            "la cena del 18 va justo despues del snorkel de ese mismo dia")
+    c.igual(nombres[-1], "Departure Day", "y el dia de salida vuelve a cerrar el documento")
+    c.igual(len(puestas), len(filas), "sin perder ni duplicar ninguna fila")
+
+    # DENTRO DEL DIA, POR HORA. La cena es a las 6 de la tarde y el snorkel a las 7:15 de
+    # la mañana: si la hora en MAYUSCULAS no se leyera, el orden saldria de casualidad.
+    import horas
+    c.igual(horas.primera_en("6:00 P.M. - 7:00 P.M."), 1080,
+            "«6:00 P.M.» se lee igual que «6:00 p.m.»")
+
+    # Y EL CAMINO COMPLETO: guardado de verdad y leido de vuelta de la base. Ordenar en
+    # una funcion que nadie llama al guardar es exactamente el fallo que habia.
+    import json as _json
+    import main
+    conn = comun.base_limpia()
+    conn.execute("INSERT INTO reserva (conf_no, arr_date) VALUES (?,?)",
+                 ("HAB22", "15-12-26"))
+    main._guardar_itinerario(conn, "HAB22", "Kay & Nicoline", filas, editado=1)
+    conn.commit()
+    guardadas = _json.loads(conn.execute(
+        "SELECT filas_json FROM itinerario WHERE conf_no = ?", ("HAB22",)).fetchone()[0])
+    conn.close()
+    c.igual([f["actividad"] for f in guardadas], nombres,
+            "lo que queda guardado ya viene en orden, que es lo que se imprime")
+
+
+def nadie_guarda_un_itinerario_sin_ponerlo_en_orden(c):
+    """EL GUARDIAN DE LA REGLA, para la proxima vez que alguien agregue una puerta.
+
+    El itinerario se imprime EN EL ORDEN EN QUE ESTAN GUARDADAS LAS FILAS. Mientras eso
+    sea asi, cualquier sitio que escriba `filas_json` puede dejar el documento en
+    desorden -- y no da ningun error: el PDF sale completo, bien escrito y con los dias
+    cambiados de sitio. Ya pasaron las dos versiones del mismo fallo:
+
+      · la cena privada que recepcion agrego al itinerario de la hab 22 y se imprimio
+        debajo del dia de salida;
+      · y la peor, que no la hace nadie: al importar el PDF, `reconciliar_itinerario` le
+        corrige el dia a un tour que se movio y lo deja en el sitio del dia viejo.
+
+    Habia una migracion que los reordenaba TODOS en cada arranque, asi que el desorden se
+    curaba solo al reiniciar el servidor. Eso esconde el fallo sin arreglarlo: entre que
+    alguien agrega la actividad y el siguiente despliegue, el huesped ya leyo su
+    itinerario. Por eso el orden va en el guardado y no en el arranque.
+
+    Esta prueba NO comprueba el orden -- de eso se encargan las de arriba--: comprueba
+    que no haya una puerta sin cerrar. Si aparece un sitio nuevo que escriba filas_json,
+    aqui se cae y dice cual es.
+    """
+    import re as _re
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    carpeta = os.path.join(raiz, "backend")
+
+    # Las que ponen las filas en orden. `quitar_duplicadas` entra porque no reordena:
+    # junta filas conservando el sitio, asi que deja el orden como lo encontro.
+    ORDENAN = ("ordenar_filas", "incorporar_faltantes", "quitar_duplicadas")
+    ESCRITURAS = _re.compile(r"UPDATE itinerario SET[^\"']*filas_json|"
+                             r"INSERT INTO itinerario[^\"']*filas_json", _re.S)
+
+    puertas, sin_cerrar = 0, []
+    for nombre in sorted(os.listdir(carpeta)):
+        if not nombre.endswith(".py"):
+            continue
+        with open(os.path.join(carpeta, nombre), encoding="utf-8") as f:
+            texto = f.read()
+        for m in ESCRITURAS.finditer(texto):
+            puertas += 1
+            # El orden puede ponerse en la misma linea o unas lineas antes, que es como
+            # esta en _guardar_itinerario: se mira alrededor de la escritura.
+            ventana = texto[max(0, m.start() - 700):m.end() + 700]
+            if not any(x in ventana for x in ORDENAN):
+                linea = texto[:m.start()].count("\n") + 1
+                sin_cerrar.append(f"{nombre}:{linea}")
+
+    c.cierto(puertas >= 4,
+             f"se encontraron los sitios que guardan itinerarios (hay {puertas})")
+    c.igual(sin_cerrar, [],
+            "todo sitio que guarde filas_json las pone en orden primero; "
+            "si esto falla, agregá ordenar_filas donde dice")
+
+
 def la_hora_se_lee_del_texto_que_ve_el_huesped(c):
     """El orden sale de la hora IMPRESA en la columna de la derecha, no del catalogo:
     asi se puede comprobar leyendo el documento, y asi tambien caen en su sitio las filas
@@ -1251,6 +1374,8 @@ PRUEBAS = [
     la_cita_de_spa_cae_en_su_dia_y_no_al_final,
     la_llegada_abre_y_la_salida_cierra_aunque_la_hora_diga_otra_cosa,
     el_fin_de_ano_no_da_vuelta_el_itinerario,
+    una_actividad_agregada_despues_cae_en_su_fecha,
+    nadie_guarda_un_itinerario_sin_ponerlo_en_orden,
     la_hora_se_lee_del_texto_que_ve_el_huesped,
     los_itinerarios_ya_guardados_tambien_se_ponen_en_hora,
     la_modalidad_no_se_pierde_al_reconocer_por_alias,
