@@ -1529,6 +1529,17 @@ CREATE TABLE IF NOT EXISTS controles_fin_costo_ayb (
     actualizado_en TEXT
 );
 
+-- La categoría corregida a mano de un artículo de A&B (owner, 2026-12-16). La categoría
+-- normal sale de reglas por nombre (costo_ayb.py); acá va solo lo que alguien cambió.
+CREATE TABLE IF NOT EXISTS controles_fin_categoria (
+    tipo TEXT NOT NULL,               -- 'food' | 'bev'
+    articulo TEXT NOT NULL,           -- como lo trae el mayor, en mayúsculas y sin acentos
+    categoria TEXT NOT NULL,
+    actualizado_por TEXT,
+    actualizado_en TEXT,
+    PRIMARY KEY (tipo, articulo)
+);
+
 -- Qué departamentos de FinPlan ve cada usuario en la pantalla. Quien administra
 -- usuarios los ve todos sin estar acá.
 CREATE TABLE IF NOT EXISTS controles_fin_area (

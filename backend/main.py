@@ -10094,6 +10094,61 @@ def controles_fin_costo_ayb(anio: int, mes: int, user: dict = Depends(exige("con
         conn.close()
 
 
+def _solo_ayb(conn, user):
+    import controles_fin as cf
+    if not cf.puede_ver_depto(conn, user, cf.DEPTO_AYB):
+        raise HTTPException(status_code=403, detail="Alimentos y Bebidas no está asignado a tu usuario.")
+
+
+@app.get("/api/controles-fin/ayb/{tipo}")
+def controles_fin_ayb(tipo: str, anio: int, mes: int, user: dict = Depends(exige("controles_fin"))):
+    """Food cost («food») o Beverage cost («bev») del mes: compras día a día y vista principal."""
+    import costo_ayb
+    if tipo not in costo_ayb.TIPOS or not 1 <= mes <= 12 or not 2000 <= anio <= 2100:
+        raise HTTPException(status_code=422, detail="Mes o tipo inválido.")
+    conn = get_connection()
+    try:
+        _solo_ayb(conn, user)
+        try:
+            return costo_ayb.mes_de_costo(conn, anio, mes, tipo)
+        except Exception as e:
+            _cf_error(e)
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/ayb/{tipo}/categoria")
+def controles_fin_ayb_categoria(tipo: str, payload: dict, user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Corrige la categoría de un artículo: vale para todas sus compras."""
+    import costo_ayb
+    conn = get_connection()
+    try:
+        _solo_ayb(conn, user)
+        try:
+            costo_ayb.corregir_categoria(conn, tipo, str(payload.get("articulo") or ""), str(payload.get("categoria") or ""),
+                                         user.get("username") or "")
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/ayb-nota/{fecha}")
+def controles_fin_ayb_nota(fecha: str, payload: dict, user: dict = Depends(exige("controles_fin", escribir=True))):
+    import costo_ayb
+    conn = get_connection()
+    try:
+        _solo_ayb(conn, user)
+        try:
+            costo_ayb.guardar_nota(conn, fecha, str(payload.get("nota") or ""), user.get("username") or "")
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Fecha inválida.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @app.put("/api/controles-fin/costo-ayb/{fecha}")
 def controles_fin_costo_ayb_guardar(fecha: str, payload: dict,
                                     user: dict = Depends(exige("controles_fin", escribir=True))):

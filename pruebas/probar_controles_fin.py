@@ -457,7 +457,123 @@ def los_pedidos_suman_lo_que_la_contabilidad_no_tiene(c):
     conn.close()
 
 
+def _ayb_de_mentira(cf, anio, mes, filas, meses_con_mayor=None):
+    """FinPlan de mentira: el mayor de 5101/5150 y los % del Budget de A&B."""
+    z = [0.0] * 12
+    def lista(v):
+        r = list(z); r[mes - 1] = v; return r
+    def finplan(ruta):
+        if "/cuenta/" in ruta:
+            return {"filas": [dict(f) for f in filas], "total": round(sum(f["monto"] for f in filas), 2),
+                    "meses_con_mayor": [mes] if meses_con_mayor is None else meses_con_mayor, "recortado": False}
+        return {"metricas": [
+            {"nombre": "Food cost %", "costo_presupuesto": lista(280), "ingreso_presupuesto": lista(1000), "costo_real": lista(460), "ingreso_real": lista(1000)},
+            {"nombre": "Beverage cost %", "costo_presupuesto": lista(250), "ingreso_presupuesto": lista(1000), "costo_real": lista(0), "ingreso_real": lista(0)}]}
+    cf.finplan = finplan
+
+
+def _linea(fecha, articulo, monto, detalle="CXP, FACTURA", proveedor="PROV"):
+    return {"fecha": fecha, "articulo": articulo, "monto": monto, "detalle": detalle, "proveedor": proveedor, "documento": "", "asiento": "1"}
+
+
+def _mes_pasado(cf):
+    hoy = cf.reloj.hoy()
+    return (hoy.year, hoy.month - 1) if hoy.month > 1 else (hoy.year - 1, 12)
+
+
+def el_food_cost_sale_del_mayor_dia_a_dia(c):
+    import costo_ayb as ca
+    conn = comun.base_limpia()
+    cf = _preparar()
+    anio, mes = _mes_pasado(cf)
+    f = lambda d: f"{d:02d}/{mes:02d}/{anio % 100:02d}"
+    _ayb_de_mentira(cf, anio, mes, [
+        _linea(f(2), "TOMATE PRIMERA", 100.10), _linea(f(2), "FILETE ROBALO", 200), _linea(f(4), "TOMATE PRIMERA", 50),
+        _linea("15/01/20", "RES LOMITO TENDERIZA", 10),
+        _linea(f(28), "R. Manual", -60, "REGISTRO DE AJUSTES DE CIERRE EN INVENTARIOS")])
+    r = ca.mes_de_costo(conn, anio, mes, "food")
+    c.igual(r["total_compras"], 360.1, "las compras no incluyen el ajuste de inventario")
+    c.igual(r["total_asientos"], -60.0, "el ajuste va aparte")
+    c.igual(r["total_contable"], 300.1, "y juntos dan el total de la cuenta")
+    c.igual(r["dias"][0]["compras"], 10.0, "una factura con fecha vieja cae en el dia 1, no se pierde")
+    d2 = r["dias"][1]
+    c.igual(d2["compras"], 300.1, "las compras del dia 2")
+    c.igual(d2["ingreso"], 1002.0, "contra el ingreso de alimentos del Daily Report")
+    c.igual(d2["pct"], round(300.1 / 1002, 4), "el food cost del dia")
+    c.igual(d2["acum_pct"], round(310.1 / 2003, 4), "y el acumulado")
+    c.igual(d2["acum_var"], round(0.28 - d2["acum_pct"], 4), "variacion = Budget menos food cost, como en el Excel")
+    frutas = next(x for x in r["categorias"] if x["nombre"] == "FRUTAS Y VERDURAS")
+    c.igual((frutas["dias"][1], frutas["dias"][3], frutas["total"]), (100.1, 50.0, 150.1), "la categoria por dia y su total")
+    c.igual(sum(x["total"] for x in r["categorias"]), 360.1, "las categorias suman el total de compras")
+    c.igual(r["pct_contable"], 0.46, "el % de contabilidad es el del Resumen")
+
+
+def la_bebida_usa_su_ingreso_y_su_budget(c):
+    import costo_ayb as ca
+    conn = comun.base_limpia()
+    cf = _preparar()
+    anio, mes = _mes_pasado(cf)
+    _ayb_de_mentira(cf, anio, mes, [_linea(f"01/{mes:02d}/{anio % 100:02d}", "SANDIA", 50)])
+    r = ca.mes_de_costo(conn, anio, mes, "bev")
+    c.igual((r["cuenta"], r["budget"], r["dias"][0]["pct"]), ("5150", 0.25, 0.25), "cuenta 5150, 25% de Budget y 50 / 200 de bebidas")
+    c.igual(r["pct_contable"], None, "sin cifras contables no se inventa un %")
+    _ayb_de_mentira(cf, anio, mes, [], meses_con_mayor=[])
+    r = ca.mes_de_costo(conn, anio, mes, "bev")
+    c.igual((r["con_mayor"], r["pct"], r["corte"]), (False, None, 0), "sin mayor no hay 0%: no hay dato")
+
+
+def en_el_mes_en_curso_el_pct_llega_hasta_la_ultima_compra(c):
+    import costo_ayb as ca
+    conn = comun.base_limpia()
+    cf = _preparar()
+    hoy = cf.reloj.hoy()
+    original = cf.reloj.hoy
+    cf.reloj.hoy = lambda: datetime.date(hoy.year, hoy.month, 20)
+    try:
+        _ayb_de_mentira(cf, hoy.year, hoy.month, [_linea(f"03/{hoy.month:02d}/{hoy.year % 100:02d}", "PULPO", 300)])
+        r = ca.mes_de_costo(conn, hoy.year, hoy.month, "food")
+    finally:
+        cf.reloj.hoy = original
+    c.igual(r["corte"], 3, "el corte es el dia de la ultima compra subida")
+    c.igual(r["dias"][3]["acum_pct"], None, "despues no hay %: el ingreso sigue y el costo todavia no llega")
+    c.igual(r["pct"], round(300 / (1001 + 1002 + 1003), 4), "el % del mes usa el ingreso hasta el corte")
+
+
+def la_categoria_se_corrige_y_se_recuerda(c):
+    import costo_ayb as ca
+    conn = comun.base_limpia()
+    _preparar()
+    for articulo, tipo, espera in (("REPOLLO MORADO", "food", "FRUTAS Y VERDURAS"), ("SALSA PESCADO UD 25", "food", "ABARROTES"),
+                                   ("HONGO OSTRA", "food", "FRUTAS Y VERDURAS"), ("LENTEJA SECA DON PAN", "food", "GRANOS Y CEREALES"),
+                                   ("Piña", "bev", "FRUTAS Y HIERBAS"), ("ARTICULO RARO", "food", ca.REVISAR)):
+        c.igual(ca.categoria_de(articulo, tipo), espera, f"{articulo} en {tipo}")
+    ca.corregir_categoria(conn, "food", "Artículo raro", "ABARROTES", "chef")
+    c.igual(ca.categoria_de("ARTICULO RARO", "food", ca.categorias_corregidas(conn, "food")), "ABARROTES", "la correccion manda")
+    c.igual(ca.categorias_corregidas(conn, "bev"), {}, "y no toca las bebidas")
+    ca.corregir_categoria(conn, "food", "ARTICULO RARO", ca.REVISAR, "chef")
+    c.igual(ca.categorias_corregidas(conn, "food"), {}, "volver a lo que dice la regla borra la correccion")
+    try:
+        ca.corregir_categoria(conn, "food", "X", "NO EXISTE", "chef"); c.cierto(False, "una categoria inventada se rechaza")
+    except ValueError:
+        c.cierto(True, "una categoria inventada se rechaza")
+
+
+def la_nota_del_dia_no_borra_el_costo_anotado(c):
+    import costo_ayb as ca
+    conn = comun.base_limpia()
+    cf = _preparar()
+    cf.guardar_costo_ayb(conn, "2026-11-02", "301.50", "50", "", "chef")
+    ca.guardar_nota(conn, "2026-11-02", "boda", "chef")
+    f = conn.execute("SELECT costo_food, costo_bev, nota FROM controles_fin_costo_ayb WHERE fecha = '2026-11-02'").fetchone()
+    c.igual((f["costo_food"], f["costo_bev"], f["nota"]), (30150, 5000, "boda"), "la nota se guarda y los costos quedan")
+
+
 PRUEBAS = [
+    _cierra(el_food_cost_sale_del_mayor_dia_a_dia),
+    _cierra(la_bebida_usa_su_ingreso_y_su_budget),
+    _cierra(en_el_mes_en_curso_el_pct_llega_hasta_la_ultima_compra),
+    _cierra(la_categoria_se_corrige_y_se_recuerda),
+    _cierra(la_nota_del_dia_no_borra_el_costo_anotado),
     _cierra(cada_gerente_ve_solo_su_departamento),
     _cierra(el_resumen_se_filtra_por_departamento),
     _cierra(el_porcentaje_acumulado_usa_solo_los_dias_con_costo),
