@@ -1540,6 +1540,16 @@ CREATE TABLE IF NOT EXISTS controles_fin_categoria (
     PRIMARY KEY (tipo, articulo)
 );
 
+-- La nota de un día en la comida de empleados (tipo 'emp'). La de A&B vive con su costo.
+CREATE TABLE IF NOT EXISTS controles_fin_nota_dia (
+    tipo TEXT NOT NULL,
+    fecha TEXT NOT NULL,
+    nota TEXT,
+    actualizado_por TEXT,
+    actualizado_en TEXT,
+    PRIMARY KEY (tipo, fecha)
+);
+
 -- Qué departamentos de FinPlan ve cada usuario en la pantalla. Quien administra
 -- usuarios los ve todos sin estar acá.
 CREATE TABLE IF NOT EXISTS controles_fin_area (

@@ -568,7 +568,39 @@ def la_nota_del_dia_no_borra_el_costo_anotado(c):
     c.igual((f["costo_food"], f["costo_bev"], f["nota"]), (30150, 5000, "boda"), "la nota se guarda y los costos quedan")
 
 
+def la_comida_de_empleados_va_en_plata_y_sin_pct(c):
+    import costo_ayb as ca
+    conn = comun.base_limpia()
+    cf = _preparar()
+    anio, mes = _mes_pasado(cf)
+    f = f"05/{mes:02d}/{anio % 100:02d}"
+    def lista(v):
+        r = [0.0] * 12; r[mes - 1] = v; return r
+    filas = [_linea(f, "RES BISTEC EL ARREO", 300), _linea(f, "AXION LIMON 850 G", 20), _linea(f, "R.manual", -90, "TRASLADO ALIMENTACION CAPEX")]
+    def finplan(ruta):
+        if "/cuenta/" in ruta:
+            c.cierto("/dept/0220/cuenta/5420/" in ruta, "las compras son las de la 5420 de la Cafeteria")
+            return {"filas": filas, "total": 230.0, "meses_con_mayor": [mes], "recortado": False}
+        if "/dept/" in ruta:
+            return {"cuentas": [{"cuenta": "5420", "presupuesto": lista(0), "forecast": lista(0), "gastado": lista(230)},
+                                {"cuenta": "5700", "presupuesto": lista(1000), "forecast": lista(900), "gastado": lista(0)},
+                                {"cuenta": "7065", "presupuesto": lista(555), "forecast": lista(555), "gastado": lista(555)}]}
+        return {"departamentos": [{"dept": "0220", "headcount_presupuesto": lista(10), "personas_sdg": 20}], "sdg": {"conectado": True, "sin_departamento": []}}
+    cf.finplan = finplan
+    r = ca.mes_de_costo(conn, anio, mes, "emp")
+    c.igual(len(LLAMADAS), 0, "no le pregunta nada al Daily Report")
+    c.igual((r["con_pct"], r["pct"], r["dias"][4]["pct"]), (False, None, None), "sin porcentajes")
+    c.igual((r["total_compras"], r["total_asientos"]), (320.0, -90.0), "solo compras: el traslado a Capex va aparte")
+    c.igual((r["budget_usd"], r["forecast_usd"]), (1000.0, 900.0), "Budget y Forecast suman las 5xxx (el Budget esta en la 5700), no el OPEX")
+    c.igual((r["teorico"], r["gente"], r["gente_aprox"]), (100.0, 20, True), "teorico = Budget / FTE del Budget; la gente sale de SDG si no hay FTE real")
+    c.igual({x["nombre"] for x in r["categorias"]}, {"CARNES ROJAS", "LIMPIEZA Y SUMINISTROS"}, "el lavaplatos de limon no es fruta")
+    ca.guardar_nota(conn, f"{anio}-{mes:02d}-05", "fiesta", "chef", "emp")
+    c.igual(ca.mes_de_costo(conn, anio, mes, "emp")["dias"][4]["nota"], "fiesta", "la nota es propia de empleados")
+    c.igual(conn.execute("SELECT COUNT(*) AS n FROM controles_fin_costo_ayb").fetchone()["n"], 0, "y no se mezcla con la de A&B")
+
+
 PRUEBAS = [
+    _cierra(la_comida_de_empleados_va_en_plata_y_sin_pct),
     _cierra(el_food_cost_sale_del_mayor_dia_a_dia),
     _cierra(la_bebida_usa_su_ingreso_y_su_budget),
     _cierra(en_el_mes_en_curso_el_pct_llega_hasta_la_ultima_compra),

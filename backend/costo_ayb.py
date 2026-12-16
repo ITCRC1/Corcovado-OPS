@@ -31,7 +31,15 @@ REVISAR = "POR REVISAR"
 TIPOS = {
     "food": {"cuenta": "5101", "metrica": "food", "ingreso": "ingreso_food", "manual": "costo_food"},
     "bev": {"cuenta": "5150", "metrica": "beverage", "ingreso": "ingreso_bev", "manual": "costo_bev"},
+    # Owner, 2026-12-16: «usá este mismo formato para el food cost de empleados, pero sin %».
+    # La comida del personal no tiene ingreso contra qué dividir: se compara en plata.
+    "emp": {"cuenta": "5420"},
 }
+
+
+def depto_de(tipo: str) -> str:
+    return "0220" if tipo == "emp" else cf.DEPTO_AYB
+
 
 # La primera regla que calza gana: el orden importa («SALSA PESCADO» no es pescado,
 # «HONGO OSTRA» no es marisco, «PASTA CURRY» no es pasta).
@@ -79,6 +87,20 @@ REGLAS = {
         ("FRUTAS Y HIERBAS", _PRODUCE),
     ],
 }
+# La comida de empleados: primero lo que NO es comida y las bebidas y snacks («AXION LIMON»
+# no es fruta, «REF FANTA NARANJA» tampoco), y después las mismas reglas de la cocina.
+REGLAS["emp"] = [
+    ("LIMPIEZA Y SUMINISTROS", _MATERIALES + r"|LAVAPLATO|\bAXION|JABON|DETERGEN|\bPANOS?\b|SCOTCH|\bBALDE|LAVAR|CREMERA|\bBOLSA"),
+    ("BEBIDAS", r"^CAFE |JAMAICA|^REF |REFRESCO|^FRES |^BEB |DEL VALLE|^AGUA |HIELO|SIROPE|\bJUGO"),
+    ("SNACKS Y GALLETAS", r"SNACK|GALLETA|GALLITO|POZUELO|QUEQUE"),
+    ("CARNES ROJAS", r"CHULETA"),
+    ("ABARROTES", r"HELLMANN|\bCHIA\b"),
+    ("ACEITES Y CONDIMENTOS", r"SAZONADOR"),
+    ("LACTEOS", r"YOGUSRT"),
+    ("HARINAS Y PASTAS", r"EMPANIZADOR|^TORT |WRAPS"),
+    ("GRANOS Y CEREALES", r"AVENA EN HOJ|AVENA MR|^FRIJOLES|GALLO PINTO"),
+    ("FRUTAS Y VERDURAS", r"^PAPAS X KILO"),
+] + [x for x in REGLAS["food"] if x[0] not in ("OTROS MATERIALES Y SUMINISTROS", "PRODUCTOS DE PASTELERIA")]
 _REGLAS = {t: [(c, re.compile(r)) for c, r in rs] for t, rs in REGLAS.items()}
 CATEGORIAS = {t: sorted({c for c, _ in rs}) + [REVISAR] for t, rs in REGLAS.items()}
 
@@ -116,9 +138,17 @@ def corregir_categoria(conn, tipo: str, articulo: str, categoria: str, quien: st
     conn.commit()
 
 
-def guardar_nota(conn, fecha: str, nota: str, quien: str) -> None:
-    """Solo la nota del día: los costos que se hayan anotado a mano no se tocan."""
+def guardar_nota(conn, fecha: str, nota: str, quien: str, tipo: str = "food") -> None:
+    """Solo la nota del día: los costos que se hayan anotado a mano no se tocan.
+
+    Food y Beverage comparten la nota (es el mismo día del restaurante); la comida de
+    empleados lleva la suya."""
     date.fromisoformat(fecha)
+    if tipo == "emp":
+        conn.execute("INSERT OR REPLACE INTO controles_fin_nota_dia (tipo, fecha, nota, actualizado_por, actualizado_en) "
+                     "VALUES (?, ?, ?, ?, datetime('now'))", (tipo, fecha, (nota or "").strip()[:300], quien))
+        conn.commit()
+        return
     conn.execute(
         "INSERT INTO controles_fin_costo_ayb (fecha, nota, actualizado_por, actualizado_en) VALUES (?, ?, ?, datetime('now')) "
         "ON CONFLICT(fecha) DO UPDATE SET nota = excluded.nota, actualizado_por = excluded.actualizado_por, "
@@ -142,11 +172,25 @@ def _div(a, b):
     return round(a / b, 4) if b and b > 0.005 else None
 
 
+def _dias_sin_ingreso(conn, anio: int, mes: int, tipo: str) -> dict:
+    """Los días de un mes que no se divide por ningún ingreso (la comida de empleados)."""
+    notas = {f["fecha"]: f["nota"] for f in conn.execute(
+        "SELECT fecha, nota FROM controles_fin_nota_dia WHERE tipo = ?", (tipo,))}
+    hoy = reloj.hoy()
+    dias = [date(anio, mes, d + 1) for d in range(calendar.monthrange(anio, mes)[1])]
+    return {"daily_ops_caido": False, "dias": [
+        {"fecha": d.isoformat(), "futuro": d > hoy, "cargado": True, "comps_hab": 0, "nota": notas.get(d.isoformat()) or ""} for d in dias]}
+
+
 def mes_de_costo(conn, anio: int, mes: int, tipo: str) -> dict:
-    """Todo el mes de Food cost («food») o Beverage cost («bev»): compras y vista principal."""
+    """Todo el mes de Food cost («food»), Beverage cost («bev») o la comida de empleados
+    («emp»): compras y vista principal."""
     t = TIPOS[tipo]
-    base = cf.costos_ayb(conn, anio, mes)        # el ingreso de cada día, del Daily Report
-    g = cf.gasto_de_cuenta(anio, cf.DEPTO_AYB, t["cuenta"], mes, mes)
+    dept = depto_de(tipo)
+    con_pct = "ingreso" in t
+    # el ingreso de cada día, del Daily Report
+    base = cf.costos_ayb(conn, anio, mes) if con_pct else _dias_sin_ingreso(conn, anio, mes, tipo)
+    g = cf.gasto_de_cuenta(anio, dept, t["cuenta"], mes, mes)
     corregidas = categorias_corregidas(conn, tipo)
     nd = len(base["dias"])
 
@@ -176,19 +220,34 @@ def mes_de_costo(conn, anio: int, mes: int, tipo: str) -> dict:
     corte = (max((c["dia"] for c in compras), default=0) if en_curso else nd) if compras else 0
 
     i = mes - 1
-    detalle = cf.finplan(f"/control-budget-servicio/{anio}/dept/{cf.DEPTO_AYB}/")
-    met = next((m for m in detalle.get("metricas") or [] if str(m.get("nombre", "")).lower().startswith(t["metrica"])), None)
+    detalle = cf.finplan(f"/control-budget-servicio/{anio}/dept/{dept}/")
+    met = next((m for m in detalle.get("metricas") or [] if str(m.get("nombre", "")).lower().startswith(t["metrica"])), None) if con_pct else None
     budget = _div(met["costo_presupuesto"][i], met["ingreso_presupuesto"][i]) if met else None
     # El % oficial, el mismo del Resumen: costo e ingreso del Pre-Cierre (o del mes cerrado).
     # No sale igual que el de las compras: lleva los ajustes, y el ingreso contable no es
     # exactamente el del Daily Report.
     costo_cont = (met["costo_real"][i] if met else 0) or 0
     ingreso_cont = (met["ingreso_real"][i] if met else 0) or 0
+    plata = {}
+    if not con_pct:
+        # En plata y con TODO el costo de ventas del departamento: el Budget de la cafetería
+        # está en la 5700 y lo real, desde setiembre, en la 5420. Solo la 5420 daría Budget 0.
+        costo = [c for c in detalle.get("cuentas") or [] if str(c.get("cuenta", ""))[:1] == "5"]
+        mes_de = lambda campo: round(sum((c.get(campo) or [0] * 12)[i] or 0 for c in costo), 2)
+        costo_cont = mes_de("gastado")
+        pl = cf.plantilla_hotel(anio)
+        fte_b, fte_r = pl["fte_budget"][i], pl["fte_real"][i]
+        gente = fte_r if fte_r is not None else pl["sdg_activos"]
+        bud = mes_de("presupuesto")
+        # Owner, 2026-12-16: «un valor teórico de costo por empleado» = lo que el Budget
+        # prevé por persona. Por la gente que hay, es lo que debería costar el mes.
+        plata = {"budget_usd": bud, "forecast_usd": mes_de("forecast"), "fte_budget": fte_b, "gente": gente,
+                 "gente_aprox": fte_r is None, "teorico": round(bud / fte_b, 2) if fte_b and bud > 0.005 else None}
 
     dias, ac, ai = [], 0.0, 0.0
     for k, b in enumerate(base["dias"]):
         comprado = round(sum(v[k] for v in por_cat.values()), 2)
-        ingreso = b[t["ingreso"]]
+        ingreso = b[t["ingreso"]] if con_pct else 0
         ac += comprado
         ai += ingreso
         con = k + 1 <= corte
@@ -199,12 +258,13 @@ def mes_de_costo(conn, anio: int, mes: int, tipo: str) -> dict:
             "pct": pct, "acum_pct": acum_pct,
             "var": round(budget - pct, 4) if budget is not None and pct is not None else None,
             "acum_var": round(budget - acum_pct, 4) if budget is not None and acum_pct is not None else None,
-            "comps_hab": b["comps_hab"], "nota": b["nota"], "manual": b[t["manual"]],
+            "comps_hab": b["comps_hab"], "nota": b["nota"], "manual": b[t["manual"]] if con_pct else None,
         })
     ult = dias[corte - 1] if corte else None
     ajustes = round(sum(a["monto"] for a in asientos), 2)
     ingreso_mes = dias[-1]["acum_ingreso"] if dias else 0
     return {
+        **plata, "con_pct": con_pct,
         "anio": anio, "mes": mes, "tipo": tipo, "cuenta": t["cuenta"], "con_mayor": mes in (g.get("meses_con_mayor") or []),
         "recortado": bool(g.get("recortado")), "daily_ops_caido": base["daily_ops_caido"],
         "corte": corte, "en_curso": en_curso, "budget": budget, "dias": dias, "categorias": categorias,
