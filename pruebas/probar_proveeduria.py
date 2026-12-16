@@ -1014,6 +1014,41 @@ def las_lineas_a_medio_camino_se_limpian_sin_tocar_el_inventario(c):
     conn.close()
 
 
+def la_vista_previa_no_esconde_lo_que_NO_va_a_borrar(c):
+    """LO TRAJO UNA FOTO DEL LODGE: «siguen apareciendo las ordenes de compra viejas».
+
+    La vista previa contaba SOLO lo que iba a borrar. Como las ordenes de la hoja no se
+    tocan sin marcar la casilla, con cientos de ordenes viejas detras la pantalla
+    contestaba «ninguna anterior a esa fecha» — y «ninguna» se lee como «ya esta limpio»,
+    que es justo lo contrario de lo que pasa.
+
+    Es el mismo error que el guion del itinerario del huesped: una respuesta en blanco
+    que parece contestada. Lo que no se va a hacer hay que decirlo, no omitirlo."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    manana = (HOY + datetime.timedelta(days=1)).isoformat()
+
+    sin_hoja = pv.limpieza_previa(conn, manana)
+    c.igual(sin_hoja["ordenes"]["total"], 0,
+            "sin marcar la casilla no se borraria ninguna")
+    # Y AUN ASI SE DICE QUE LAS HAY. Esto es todo el arreglo.
+    c.cierto(sin_hoja["ordenes"]["hay_en_total"] > 0,
+             "pero la pantalla sabe que SI hay ordenes viejas ahi")
+    c.igual(sin_hoja["ordenes"]["fuera_por_la_hoja"],
+            sin_hoja["ordenes"]["hay_en_total"],
+            "y que todas quedan fuera por venir de la hoja")
+
+    con_hoja = pv.limpieza_previa(conn, manana, incluir_hoja=True)
+    c.igual(con_hoja["ordenes"]["total"], sin_hoja["ordenes"]["hay_en_total"],
+            "marcando la casilla, esas mismas son las que se irian")
+    c.igual(con_hoja["ordenes"]["fuera_por_la_hoja"], 0, "y ya no queda ninguna fuera")
+
+    # MIRAR NO BORRA, las dos veces.
+    c.igual(pv.limpieza_previa(conn, manana, incluir_hoja=True)["ordenes"]["hay_en_total"],
+            con_hoja["ordenes"]["hay_en_total"], "y mirar no cambio nada")
+    conn.close()
+
+
 def borrar_ordenes_viejas_no_suelta_sus_frenos_solo(c):
     """BORRAR ORDENES ES OTRA COSA que limpiar lineas, y por eso tiene sus propios frenos.
 
@@ -1038,6 +1073,8 @@ def borrar_ordenes_viejas_no_suelta_sus_frenos_solo(c):
 
     previa = pv.limpieza_previa(conn, corte)
     c.igual(previa["ordenes"]["total"], 2, "la vista previa ve las dos")
+    c.igual(previa["ordenes"]["fuera_por_la_hoja"], 0,
+            "y no hay ninguna de la hoja en ese corte")
     c.igual(previa["ordenes"]["con_recibidas"], 1,
             "y dice cual de ellas ya habia entrado al inventario")
     c.cierto(previa["ordenes"]["valor_recibido"] > 0,
@@ -1074,6 +1111,7 @@ def borrar_ordenes_viejas_no_suelta_sus_frenos_solo(c):
             c.cierto(False, f"«{malo}» como fecha tiene que dar error")
         except ValueError:
             c.cierto(True, "sin fecha de corte no se borra nada")
+
     conn.close()
 
     # LA PANTALLA: que se llegue a esto, que se mire ANTES, y que las dos acciones esten
@@ -1100,6 +1138,16 @@ def borrar_ordenes_viejas_no_suelta_sus_frenos_solo(c):
     cuerpo = cuerpo[:cuerpo.find("\nasync function")]
     c.cierto("BAJAR" in cuerpo and "conteo" in cuerpo,
              "y dice que el stock baja y que hay que cargar el conteo")
+    # Y QUE LO QUE QUEDA FUERA SE PINTE, no solo que el servidor lo devuelva.
+    c.cierto("fuera_por_la_hoja" in pantalla and "hay_en_total" in pantalla,
+             "la pantalla enseña las que quedan fuera por venir de la hoja")
+    # SE LLEGA DESDE LA LISTA DE ORDENES, que es donde se ve el problema. Vivia solo al
+    # pie de Existencias, que es otra pantalla: quien miraba esta lista y veia ordenes de
+    # hace tres meses no tenia como saber que el boton existia.
+    lista = pantalla[pantalla.find("function pintarComprasPv("):]
+    lista = lista[:lista.find("\nfunction ", 10)]
+    c.cierto("abrirLimpiezaPv()" in lista,
+             "y se llega a la limpieza desde la propia lista de ordenes")
 
 
 def una_orden_de_compra_no_se_arma_con_cualquier_cosa(c):
@@ -4916,6 +4964,7 @@ PRUEBAS = [
     la_orden_guarda_el_precio_que_se_pidio,
     el_precio_se_puede_corregir_al_recibir,
     las_lineas_a_medio_camino_se_limpian_sin_tocar_el_inventario,
+    la_vista_previa_no_esconde_lo_que_NO_va_a_borrar,
     borrar_ordenes_viejas_no_suelta_sus_frenos_solo,
     una_orden_de_compra_no_se_arma_con_cualquier_cosa,
     el_PDF_de_la_orden_lleva_la_direccion_de_ENTREGA,

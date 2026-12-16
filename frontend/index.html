@@ -10167,9 +10167,20 @@ async function verLimpiezaPv() {
     <div style="border:1px solid var(--border);border-radius:8px;padding:11px 13px;">
       <p style="font-weight:600;margin:0 0 5px;font-size:calc(var(--t-sm) * var(--escala));">
         Órdenes de compra enteras</p>
+      <!-- LO QUE QUEDA FUERA SE DICE PRIMERO Y EN GRANDE. Antes esta caja contaba solo
+           lo que iba a borrar, así que con la casilla de la hoja sin marcar decía
+           «ninguna» habiendo cientos detrás — y «ninguna» se lee como «ya está limpio».
+           Es el mismo error que el guión del itinerario: una respuesta en blanco que
+           parece contestada. -->
+      ${o.fuera_por_la_hoja ? `
+        <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);margin:0 0 7px;">
+          Hay <strong>${o.hay_en_total}</strong> orden(es) anteriores al
+          ${escaparHTML(d.hasta)}, y <strong>${o.fuera_por_la_hoja}</strong> de ellas
+          vinieron de la hoja: con la casilla de arriba sin marcar NO se van a tocar.
+          Si las querés fuera, marcá «incluir las que vinieron de la hoja».</p>` : ""}
       ${o.total ? `
         <p style="margin:0 0 6px;font-size:calc(var(--t-sm) * var(--escala));">
-          <strong>${o.total}</strong> orden(es) anteriores al ${escaparHTML(d.hasta)}
+          <strong>${o.total}</strong> orden(es) se borrarían
           <span style="${chico}">· ${o.app} de la aplicación${
             o.hoja ? `, ${o.hoja} de la hoja` : ""}</span></p>
         ${o.con_recibidas ? `
@@ -10187,11 +10198,13 @@ async function verLimpiezaPv() {
           ${o.con_recibidas ? `<button class="btn" style="color:var(--warn-text);"
             onclick="borrarOrdenesViejasPv(true)">Borrar las ${o.total}, recibidas incluidas</button>` : ""}
         </p>`
-      : `<p style="${chico}margin:0;">Ninguna anterior a esa fecha${
-          d.incluye_hoja ? "" : " registrada en la aplicación"}.</p>`}
-      ${!d.incluye_hoja ? `<p style="${chico}margin:7px 0 0;">Las de la hoja no se cuentan
-        aquí: al importar el Excel, la carga ya borra todo lo suyo y lo vuelve a traer del
-        archivo. Si el archivo nuevo ya no las tiene, desaparecen solas.</p>` : ""}
+      : `<p style="${chico}margin:0;">${o.hay_en_total
+            ? "Ninguna de las que se borrarían con esta casilla."
+            : "Ninguna anterior a esa fecha."}</p>`}
+      ${!d.incluye_hoja ? `<p style="${chico}margin:7px 0 0;">Lo de la hoja además se
+        rehace en cada importación: la carga del Excel borra todo lo suyo y lo vuelve a
+        traer del archivo. Si el archivo nuevo ya no las trae, desaparecen solas — y si
+        las borrás aquí pero el archivo sí las trae, vuelven.</p>` : ""}
     </div>`;
 }
 
@@ -11607,7 +11620,14 @@ function pintarComprasPv() {
     <p style="font-weight:600;margin:0 0 2px;display:flex;gap:8px;align-items:center;
               flex-wrap:wrap;">Órdenes de compra
       ${puede ? `<button class="btn btn-primary" style="padding:2px 10px;font-size:calc(var(--t-sm) * var(--escala));"
-         onclick="abrirNuevaCompraPv()">Nueva orden</button>` : ""}</p>
+         onclick="abrirNuevaCompraPv()">Nueva orden</button>` : ""}
+      <!-- LA LIMPIEZA, DONDE SE VE EL PROBLEMA. Vivía solo al pie de Existencias, que es
+           otra pantalla: quien mira esta lista y ve órdenes de hace tres meses no tiene
+           cómo saber que existe. Un botón que resuelve lo que estás mirando tiene que
+           estar donde estás mirando. -->
+      ${puede ? `<button class="btn" style="padding:2px 10px;font-size:calc(var(--t-sm) * var(--escala));"
+         title="Quitar los arrastres de órdenes viejas antes de arrancar un período"
+         onclick="abrirLimpiezaPv()">Limpieza de arranque</button>` : ""}</p>
     <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 8px;">
       Una orden NO suma al inventario hasta que se recibe. Se puede recibir a medias:
       el bote trae lo que cabe y el resto queda para el viaje siguiente.</p>

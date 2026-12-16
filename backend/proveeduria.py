@@ -2344,7 +2344,13 @@ def limpieza_previa(conn, hasta, incluir_hoja=False):
     regla que la pantalla del conteo, que enseña ficha por ficha qué cambiaría.
     """
     hasta = _corte(hasta)
-    ordenes = _anteriores(conn, hasta, incluir_hoja)
+    # SE CUENTAN LAS DOS SIEMPRE, aunque la casilla de la hoja esté sin marcar, y después
+    # se filtra. Contando solo lo que se va a borrar, la pantalla decía «ninguna anterior
+    # a esa fecha» con 184 esperando detrás — y «ninguna» se lee como «ya está limpio»,
+    # que es justo lo contrario de lo que pasa. Es el mismo error que el guión del
+    # itinerario: una respuesta en blanco que parece contestada.
+    todas = _anteriores(conn, hasta, True)
+    ordenes = [o for o in todas if incluir_hoja or o["origen"] == ORIGEN_APP]
     con_recibidas = [o for o in ordenes if o["recibidas"]]
     pendientes = [dict(x) for x in conn.execute(
         """SELECT COALESCE(NULLIF(TRIM(COALESCE(m.departamento, d.departamento)), ''),
@@ -2364,6 +2370,12 @@ def limpieza_previa(conn, hasta, incluir_hoja=False):
             "con_recibidas": len(con_recibidas),
             "valor_recibido": sum(o["valor_recibido"] or 0 for o in con_recibidas),
             "lista": ordenes[:300],
+            # CUÁNTAS HAY ANTES DE FILTRAR, y cuántas se quedan fuera por venir de la
+            # hoja. Sin estas dos, la pantalla no tiene cómo distinguir «no hay nada
+            # viejo» de «hay 184 y ninguna se va a tocar», que es la diferencia entre
+            # dar el trabajo por hecho y saber que falta marcar una casilla.
+            "hay_en_total": len(todas),
+            "fuera_por_la_hoja": len(todas) - len(ordenes),
         },
         # LAS LÍNEAS A MEDIO CAMINO VAN APARTE porque son otra decisión: borrarlas no
         # toca el inventario, borrar la orden entera sí puede.
