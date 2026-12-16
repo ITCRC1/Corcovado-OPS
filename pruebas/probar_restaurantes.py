@@ -1485,6 +1485,91 @@ def a_tortuga_solo_se_le_asignan_almuerzos(c):
              "y al devolver a alguien se vuelve a la lista de Tortuga, no a otra")
 
 
+def el_almuerzo_en_tortuga_sale_en_el_itinerario_del_huesped(c):
+    """LO VIO EL LODGE: en la tabla «Your restaurants» de la habitacion 22, un dia traia
+    la cena puesta y el almuerzo en GUION.
+
+    No era que le faltara el almuerzo: lo tenia, en Tortuga. La tabla del codigo QR
+    miraba solo dos cajones del reparto -Terra Kitchen y Bar el Bosque- y cuando Tortuga
+    entro al almuerzo nadie volvio a esa funcion. Lo que no estaba en esos dos cajones
+    se imprimia como un guion, que el huesped lee como «ese dia no tengo almuerzo».
+
+    El guion es el peor final posible para este error: no es una pantalla rota que
+    alguien reporta, es una respuesta en blanco que parece contestada."""
+    import publicador as pub
+    import qr_huesped as qr
+
+    conn = comun.base_limpia()
+    cargar(_grupo(2))
+    cn = _quien_es(conn)[0]
+    quien = {"conf_no": cn,
+             "arr_date": ddmmyy(HOY - datetime.timedelta(days=1)),
+             "dep_date": ddmmyy(HOY + datetime.timedelta(days=3))}
+
+    def dia_de_hoy(comidas):
+        import traducciones as tr
+        hoy = tr.formatear_fecha(HOY.isoformat(), "en")
+        return [f for f in (comidas or []) if f["dia"] == hoy][0]
+
+    # Antes de moverlo ya almuerza en uno de los dos principales.
+    antes = dia_de_hoy(pub.comidas_de(conn, quien, "en"))
+    c.cierto(antes["almuerzo"] in (rest.TERRA, rest.BOSQUE),
+             "de salida almuerza en uno de los dos que reparte el sistema")
+
+    # Recepcion lo manda a Tortuga, que es la UNICA forma de llegar ahi.
+    rest.mover_grupo(conn, HOY, cn, "ALMUERZO", rest.TORTUGA, solo_esta=True)
+    conn.commit()
+
+    hoy = dia_de_hoy(pub.comidas_de(conn, quien, "en"))
+    c.igual(hoy["almuerzo"], rest.TORTUGA, "y su itinerario dice Tortuga, no un guion")
+    # LA CENA NO SE TOCA: el almuerzo y la cena van por separado, y si moverlo a Tortuga
+    # le borrara la cena el huesped perderia el dato que SI estaba bien.
+    c.cierto(hoy["cena"] in (rest.TERRA, rest.BOSQUE),
+             "y la cena de ese dia sigue en su restaurante")
+
+    # EL CAMINO COMPLETO, hasta el HTML que abre el celular: que la funcion devuelva el
+    # dato no sirve de nada si la casilla que se imprime es otra.
+    html = qr.pagina_huesped_html(
+        quien, [], "Test", [], "+506 0000 0000", room_no="22", idioma="en",
+        comidas=pub.comidas_de(conn, quien, "en"))
+    c.cierto(f"Lunch</span>{rest.TORTUGA}</td>" in html,
+             "Tortuga se imprime en la casilla de ALMUERZO de la tabla del huesped")
+    c.cierto("Lunch</span>—</td>" not in html,
+             "y ningun dia de la estadia queda con el almuerzo en guion")
+
+    # QUE NO SE VUELVA A QUEDAR ATRAS. Las dos listas son la misma regla vista de dos
+    # lados: a donde se puede mandar a alguien, y en que cajon aparece despues. Si
+    # manana alguien agrega un cuarto restaurante y solo toca una, esto se cae aqui y no
+    # en el itinerario de un huesped.
+    for comida, destinos in rest.DESTINOS_POR_COMIDA.items():
+        c.igual(sorted(n for n, _ in rest.CAJONES_POR_COMIDA[comida]), sorted(destinos),
+                f"{comida}: a donde se puede mandar y donde aparece dicen lo mismo")
+
+    # Y QUE EL CAJON EXISTA DE VERDAD: un nombre mal escrito no da error, devuelve
+    # vacio -- que es exactamente como se veia este bug.
+    d = rest.distribuir(conn, HOY)
+    for comida, clave in (("CENA", "cena"), ("ALMUERZO", "almuerzo")):
+        for nombre, cajon in rest.CAJONES_POR_COMIDA[comida]:
+            c.cierto(cajon in d[clave], f"{nombre} tiene su cajon en el {clave}")
+
+    # Y QUE LA PAGINA DEL HUESPED NO SE VUELVA A ESCRIBIR LA LISTA POR SU CUENTA: la
+    # copia suelta de los cajones es lo que la dejo atras la primera vez.
+    import inspect
+    fuente = inspect.getsource(pub.comidas_de)
+    c.cierto("donde_come" in fuente,
+             "la pagina del huesped pregunta donde come, no recorre cajones a mano")
+    c.cierto("terra_kitchen" not in fuente and "bar_el_bosque" not in fuente,
+             "y no tiene su propia copia de la lista de restaurantes")
+
+    # EL COMEDOR DE TRABAJADORES NO SE LE ANUNCIA AL HUESPED. Es donde come el lodge, no
+    # una mesa que se ofrezca en un itinerario; ese guion es a proposito.
+    rest.mover_grupo(conn, HOY, cn, "ALMUERZO", rest.STAFF, solo_esta=True)
+    conn.commit()
+    c.igual(dia_de_hoy(pub.comidas_de(conn, quien, "en"))["almuerzo"], None,
+            "al comedor de trabajadores no se le pone nombre en la pagina del huesped")
+    conn.close()
+
+
 def la_alergia_sale_en_restaurantes_y_NO_en_amenidades(c):
     """Lo pidio el lodge: «elimina las restricciones alimenticias de la hoja de
     amenidades y que solo se reflejen en la parte de alergias del modulo de restaurante».
@@ -2327,6 +2412,7 @@ PRUEBAS = [
     a_quien_tiene_cena_privada_no_se_la_lleva_el_grupo,
     la_cena_privada_se_puede_mover_y_cuenta_donde_quede,
     a_tortuga_solo_se_le_asignan_almuerzos,
+    el_almuerzo_en_tortuga_sale_en_el_itinerario_del_huesped,
     el_que_ya_se_fue_no_se_mueve,
     mover_dos_veces_no_duplica_filas,
     un_movimiento_manual_no_mueve_a_nadie_mas,

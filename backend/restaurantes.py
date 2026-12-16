@@ -107,6 +107,43 @@ def destino_valido(restaurante, comida):
     """Si a ese restaurante se le puede mandar esa comida."""
     return restaurante in DESTINOS_POR_COMIDA.get((comida or "CENA").upper(), ())
 
+
+# Y DÓNDE QUEDA CADA DESTINO dentro de lo que devuelve `distribuir`. El par
+# (nombre, cajón) andaba copiado a mano en cada sitio que lee el reparto, y así es como
+# la página del huésped se quedó atrás: cuando Tortuga entró al almuerzo, esa tabla
+# siguió mirando solo dos cajones, y a quien almorzaba ahí le salía un GUIÓN en su
+# itinerario. No «Tortuga», ni un error que alguien pudiera ver: un guión, que el
+# huésped lee como «ese día no tengo almuerzo».
+#
+# Vive pegada a DESTINOS_POR_COMIDA porque son la misma regla vista de dos lados —a
+# dónde se puede mandar a alguien, y dónde aparece después—, para que agregar un cuarto
+# restaurante sea cambiar dos líneas juntas y no salir a buscar quién más miraba.
+CAJONES_POR_COMIDA = {
+    "CENA": ((TERRA, "terra_kitchen"), (BOSQUE, "bar_el_bosque"),
+             (STAFF, "comedor_staff")),
+    "ALMUERZO": ((TERRA, "terra_kitchen"), (BOSQUE, "bar_el_bosque"),
+                 (STAFF, "comedor_staff"), (TORTUGA, "tortuga")),
+}
+
+
+def donde_come(bloque, conf_no, comida, solo=None):
+    """En qué restaurante quedó esa reserva ese día, y a qué hora.
+
+    `bloque` es `distribuir(...)["almuerzo"]` o `["cena"]`. Devuelve `(None, None)` si
+    esa reserva no come ahí ese día.
+
+    `solo` limita QUÉ SE ENSEÑA, no dónde se busca: la página del huésped no le anuncia
+    a nadie el comedor de trabajadores. Sin él se miran todos los destinos de la comida,
+    que es lo que hay que hacer siempre que la pregunta sea «¿dónde come?».
+    """
+    for restaurante, cajon in CAJONES_POR_COMIDA.get((comida or "CENA").upper(), ()):
+        if solo is not None and restaurante not in solo:
+            continue
+        for x in bloque.get(cajon) or []:
+            if x["conf_no"] == conf_no:
+                return restaurante, x.get("hora")
+    return None, None
+
 CAP_CENA_TK = 30
 CAP_CENA_BOSQUE = 45
 CAP_ALMUERZO_TK = 35

@@ -270,15 +270,18 @@ def comidas_de(conn, reserva, idioma="en"):
         except Exception:
             break
 
-        def buscar(bloque):
-            for restaurante, clave in ((rest.TERRA, "terra_kitchen"), (rest.BOSQUE, "bar_el_bosque")):
-                for x in bloque[clave]:
-                    if x["conf_no"] == cn:
-                        return restaurante, x.get("hora")
-            return None, None
-
-        alm, _ = buscar(dist["almuerzo"])
-        cena, hora = buscar(dist["cena"])
+        # LOS TRES SITIOS DE HUÉSPED. Tortuga también: es almuerzo y se asigna a mano,
+        # pero quien está ahí es porque recepción lo mandó, y el huésped necesita leer a
+        # dónde va igual que si fuera cualquiera de los otros dos. Antes esta tabla
+        # miraba solo Terra Kitchen y Bar el Bosque, así que un almuerzo en Tortuga se
+        # imprimía como un guión — y un guión no dice «Tortuga», dice «nada».
+        #
+        # El comedor de trabajadores NO: es dónde come el lodge, no una mesa que se le
+        # ofrezca a nadie en su itinerario. Quien esté ahí sigue viendo el guión, a
+        # propósito.
+        visibles = (rest.TERRA, rest.BOSQUE, rest.TORTUGA)
+        alm, _ = rest.donde_come(dist["almuerzo"], cn, "ALMUERZO", solo=visibles)
+        cena, hora = rest.donde_come(dist["cena"], cn, "CENA", solo=visibles)
         if alm or cena:
             salida.append({"dia": tr.formatear_fecha(d.isoformat(), idioma),
                            "almuerzo": alm, "cena": cena, "hora": hora})
