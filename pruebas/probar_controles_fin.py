@@ -599,7 +599,28 @@ def la_comida_de_empleados_va_en_plata_y_sin_pct(c):
     c.igual(conn.execute("SELECT COUNT(*) AS n FROM controles_fin_costo_ayb").fetchone()["n"], 0, "y no se mezcla con la de A&B")
 
 
+def actualizar_vuelve_a_leer_finplan(c):
+    import importlib
+    import controles_fin
+    importlib.reload(controles_fin)          # las otras pruebas cambian cf.finplan por uno de mentira
+    conn = comun.base_limpia()
+    cf = _preparar()
+    pedidos = []
+    cf.FINPLAN_URL, cf.FINPLAN_KEY = "http://finplan.prueba", "x"
+    cf._pedir = lambda url, headers=None, timeout=120: pedidos.append(url) or {"n": len(pedidos)}
+    c.igual((cf.finplan("/a"), cf.finplan("/a")), ({"n": 1}, {"n": 1}), "seguido sale de la memoria")
+    hoy = cf.reloj.hoy()
+    for dias in (1, 20):
+        conn.execute("INSERT INTO controles_fin_ingreso_dia (fecha, ingreso_food, cargado, leido_en) VALUES (?, 5000, 1, datetime('now'))",
+                     ((hoy - datetime.timedelta(days=dias)).isoformat(),))
+    cf.refrescar(conn)
+    c.igual(cf.finplan("/a"), {"n": 2}, "despues de Actualizar se le pregunta de nuevo a FinPlan")
+    f = conn.execute("SELECT ingreso_food, leido_en < datetime('now', '-1 hour') AS viejo FROM controles_fin_ingreso_dia ORDER BY fecha DESC").fetchall()
+    c.igual([(x["ingreso_food"], x["viejo"]) for x in f], [(5000, 1), (5000, 0)], "el ingreso reciente se vuelve a pedir y ninguno se borra")
+
+
 PRUEBAS = [
+    _cierra(actualizar_vuelve_a_leer_finplan),
     _cierra(la_comida_de_empleados_va_en_plata_y_sin_pct),
     _cierra(el_food_cost_sale_del_mayor_dia_a_dia),
     _cierra(la_bebida_usa_su_ingreso_y_su_budget),

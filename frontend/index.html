@@ -8465,6 +8465,7 @@ async function loadControlesFin() {
     pintarControlesFin();
     try {
       s.res = await cfPedir(`${API}/api/controles-fin/resumen?anio=${s.anio}`);
+      s.leido = new Date();
       // El mes elegido se respeta; solo la primera vez se propone el último con dato real.
       const reales = s.res.meses_reales || [];
       if (!s.mesElegido) s.mes = reales.length ? reales[reales.length - 1] : new Date().getMonth() + 1;
@@ -8473,6 +8474,23 @@ async function loadControlesFin() {
     s.cargando = false;
   }
   await cfCargarDepto();
+}
+
+// El botón Actualizar (owner, 2026-12-16): después de subir gastos en FinPlan, trae lo
+// nuevo sin recargar la página y sin perder el departamento, el mes ni la pestaña.
+async function cfRefrescar() {
+  const s = window._cf;
+  if (s.cargando || s.refrescando) return;
+  s.refrescando = true; pintarControlesFin();
+  try {
+    const r = await fetchAuth(`${API}/api/controles-fin/refrescar`, { method: "POST" });
+    if (!r.ok) throw new Error("No se pudo actualizar");
+    s.mesElegido = true; s.error = "";
+    s.res = null; s.hor = null; s.ind = null; s.gasto = {};
+    await loadControlesFin();
+    if (!s.error) avisar("Datos actualizados desde FinPlan");
+  } catch (e) { avisar(e.message, true); }
+  s.refrescando = false; pintarControlesFin();
 }
 
 async function cfCargarDepto() {
@@ -8573,6 +8591,8 @@ function pintarControlesFin() {
         <select onchange="cfCambiar('anio', this.value)">${[hoy.getFullYear() - 1, hoy.getFullYear(), hoy.getFullYear() + 1].map(a => `<option ${a === s.anio ? "selected" : ""}>${a}</option>`).join("")}</select>
         <select onchange="cfCambiar('dept', this.value)" style="min-width:220px;">${(r ? r.departamentos : []).map(x => `<option value="${escaparAtributo(x.dept)}" ${x.dept === s.dept ? "selected" : ""}>${escaparHTML(x.dept)} · ${escaparHTML(x.nombre)}</option>`).join("")}</select>
         <select onchange="cfCambiar('mes', this.value)">${CF_MESES_L.map((m, i) => `<option value="${i + 1}" ${i + 1 === s.mes ? "selected" : ""}>${m}${CF_ORIGEN[cfOrigenMes(r, i + 1)]}</option>`).join("")}</select>
+        <button class="btn" onclick="cfRefrescar()" ${s.refrescando || s.cargando ? "disabled" : ""} title="Vuelve a leer FinPlan y el Daily Report ahora">${s.refrescando ? "Actualizando…" : "↻ Actualizar"}</button>
+        ${s.leido && !s.refrescando ? `<span class="subtitle" style="align-self:center;">leído a las ${s.leido.toLocaleTimeString("es-CR", { hour: "numeric", minute: "2-digit" })}</span>` : ""}
       </div>
       <div class="filterbar" style="margin:0 0 14px;">
         ${subs.map(([k, t]) => `<button class="btn${s.sub === k ? " btn-primary" : ""}" onclick="cfCambiar('sub','${k}')">${t}</button>`).join("")}

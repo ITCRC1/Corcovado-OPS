@@ -9994,6 +9994,18 @@ def _cf_error(e):
     raise e
 
 
+@app.post("/api/controles-fin/refrescar")
+def controles_fin_refrescar(user: dict = Depends(exige("controles_fin"))):
+    """El botón Actualizar: lo próximo que se pida sale de FinPlan, no de la memoria."""
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        cf.refrescar(conn)
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @app.get("/api/controles-fin/resumen")
 def controles_fin_resumen(anio: int, user: dict = Depends(exige("controles_fin"))):
     import controles_fin as cf
