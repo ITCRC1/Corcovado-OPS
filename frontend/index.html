@@ -10895,6 +10895,14 @@ function pintarInicialPv() {
   const chico = "font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);";
   const habia = vista.filter(v => v.habia_productos);
   const sinFicha = vista.reduce((n, v) => n + (v.sin_ficha_total || 0), 0);
+  // LOS CÓDIGOS REPETIDOS DENTRO DE UNA MISMA BODEGA. Pasa porque la hoja trae 94
+  // repetidos y porque la bodega la dice la columna de cada fila, no la pestaña: un
+  // producto que esté en INV_COCINA y en INV_RESTAURANTE, las dos diciendo «F&B», llega
+  // dos veces a F&B. Los que repiten el mismo número se cargan una sola vez; los que
+  // traen números distintos no se cargan, y son los únicos que hay que arreglar.
+  const repes = vista.reduce((n, v) => n + (v.repetidos_total || 0), 0);
+  const choques = vista.flatMap(v => (v.en_conflicto || [])
+    .map(r => Object.assign({ bodega: v.bodega }, r)));
   const fondo = document.createElement("div");
   fondo.className = "modal-fondo"; fondo.id = "modal-pv-inicial";
   fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
@@ -10922,6 +10930,17 @@ function pintarInicialPv() {
           (${habia.map(v => escaparHTML(v.bodega) + ": " + v.habia_unidades).join(" · ")}).
           El stock va a quedar igual en lo que dice el archivo, pero si esperabas que
           estuvieran en cero, la limpieza de arranque no se hizo o quedó a medias.</p>` : ""}
+
+      ${repes ? `
+        <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);margin:0 0 9px;">
+          ${repes} código(s) vienen <strong>más de una vez</strong> en la misma bodega.
+          Los que repiten el mismo número se cargan una sola vez.
+          ${choques.length ? `<strong>${choques.length}</strong> traen números distintos
+            y esos <strong>NO se cargan</strong>: no hay forma de saber cuál es el estante
+            <span style="${chico}">(${choques.slice(0, 6).map(r =>
+              escaparHTML(r.bodega) + " " + escaparHTML(r.codigo) + ": "
+              + r.valores.join(" / ")).join(" · ")}${choques.length > 6 ? "…" : ""})</span>.
+            Arreglalos en la hoja y volvé a subirla.` : ""}</p>` : ""}
 
       ${sinFicha ? `
         <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);margin:0 0 9px;">
@@ -10981,12 +11000,26 @@ async function aplicarInicialPv() {
   document.getElementById("modal-pv-inicial")?.remove();
   avisar(`${r.bodegas.length} bodega(s) cargadas · ${r.niveles} nivel(es) puestos`
        + ((r.sin_catalogo || []).length
-          ? ` · se saltaron códigos sin ficha en ${r.sin_catalogo.length} bodega(s)` : ""));
+          ? ` · se saltaron códigos sin ficha en ${r.sin_catalogo.length} bodega(s)` : "")
+       + (r.negativos_total ? ` · quedan ${r.negativos_total} línea(s) en negativo` : ""));
   // LO QUE NO ENTRÓ SE DICE DESPUÉS TAMBIÉN, no solo antes: cuando alguien se pregunte
   // por qué un producto no aparece en la bodega, la respuesta tiene que estar a mano.
-  if ((r.fallos || []).length) {
-    avisarDeLaBodegaPv(r.fallos.map(f => `${f.bodega}: ${f.motivo}`));
+  // Y LO QUE QUEDÓ EN ROJO VA AQUÍ, no en Revisiones y nada más: este archivo no arregla
+  // un producto que no trae, así que una línea negativa puede sobrevivir a la carga. Sin
+  // decirlo al terminar, la carga parece que dejó el inventario limpio.
+  const pendientes = [];
+  (r.fallos || []).forEach(f => pendientes.push(`${f.bodega}: ${f.motivo}`));
+  if (r.en_conflicto_total) {
+    pendientes.push(`${r.en_conflicto_total} código(s) venían repetidos con números distintos `
+                  + `y NO se cargaron: siguen como estaban. Arreglalos en la hoja.`);
   }
+  if (r.negativos_total) {
+    pendientes.push(`Quedan ${r.negativos_total} línea(s) en negativo `
+      + `(${(r.negativos || []).slice(0, 5).map(n => `${n.codigo} ${n.stock}`).join(", ")}`
+      + `${r.negativos_total > 5 ? "…" : ""}). Son productos que este archivo no trae, `
+      + `así que nada les fijó el stock: están en «Lo que hay que revisar».`);
+  }
+  if (pendientes.length) avisarDeLaBodegaPv(pendientes);
   await loadProveeduria();
 }
 

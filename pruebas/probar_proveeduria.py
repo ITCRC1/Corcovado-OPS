@@ -1104,6 +1104,114 @@ def _producto_existe(conn, codigo):
                              (codigo,)).fetchone())
 
 
+def un_codigo_repetido_en_el_archivo_no_hunde_el_stock(c):
+    """ESTO PASO DE VERDAD, cargando el inventario real del lodge: quedaron lineas en
+    negativo con un archivo donde no habia ni un numero negativo.
+
+    La causa estaba en `registrar`, que leia el stock de la bodega UNA SOLA VEZ antes de
+    recorrer las lineas. Con un codigo repetido, las dos filas calculaban su diferencia
+    contra el mismo punto de partida y las dos se escribian: bodega en 100, archivo
+    diciendo 10, la primera sacaba 90 y la segunda sacaba otros 90. El producto acababa
+    en -80. Y no saltaba ningun aviso, porque cada linea por separado cuadraba.
+
+    Un codigo repetido NO es un caso raro aqui: la hoja del lodge trae 94 repetidos, y
+    ademas la bodega la dice la COLUMNA de cada fila y no la pestaña, asi que un producto
+    que este en «INV_COCINA» y en «INV_RESTAURANTE» diciendo las dos «F&B» llega dos
+    veces a la misma bodega."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+
+    def archivo(lineas, bodega="F&B"):
+        return [{"bodega": bodega, "hoja": "INV_COCINA",
+                 "lineas": [{"bodega": bodega, "codigo": cod, "stock": st,
+                             "minimo": None, "maximo": None} for cod, st in lineas]}]
+
+    def stock(bodega, codigo):
+        return _stock(pv.existencias(conn, departamento=bodega)).get(codigo, 0)
+
+    # LA BODEGA NO ESTA VACIA: es el caso que hundia el stock, y es el normal cuando la
+    # limpieza de arranque no se hizo o quedo a medias.
+    pv.registrar(conn, "AJUSTE INVENTARIO", "F&B", [{"codigo": "ARSU", "contado": 100}])
+    c.igual(stock("F&B", "ARSU"), 100, "la bodega arranca con 100")
+
+    r = pv.aplicar_inventario_inicial(conn, archivo([("ARSU", 10), ("ARSU", 10)]),
+                                      usuario="pruebas")
+    c.igual(stock("F&B", "ARSU"), 10,
+            "el codigo repetido deja la bodega en lo que dice el archivo, no en -80")
+    c.cierto(any(x["codigo"] == "ARSU" and x["veces"] == 2 for x in r["repetidos"]),
+             "y se dice que venia repetido, en vez de callarlo")
+
+    # CON LA BODEGA VACIA el mismo fallo sumaba en vez de restar: 10 y 10 daban 20.
+    pv.registrar(conn, "AJUSTE INVENTARIO", "F&B", [{"codigo": "KALE", "contado": 0}])
+    pv.aplicar_inventario_inicial(conn, archivo([("KALE", 7), ("KALE", 7)]),
+                                  usuario="pruebas")
+    c.igual(stock("F&B", "KALE"), 7, "repetido sobre bodega vacia tampoco suma dos veces")
+
+    # DOS NUMEROS DISTINTOS NO SE RESUELVEN SOLOS. Elegir uno seria inventar inventario,
+    # asi que ese producto se queda como estaba y se nombra.
+    antes = stock("F&B", "MIXTO")
+    r2 = pv.aplicar_inventario_inicial(conn, archivo([("MIXTO", 3), ("MIXTO", 8)]),
+                                       usuario="pruebas")
+    c.igual(stock("F&B", "MIXTO"), antes,
+            "un repetido con numeros distintos NO se carga: no se adivina cual es")
+    c.igual(r2["en_conflicto_total"], 1,
+            "y se cuenta aparte, que es lo que hay que arreglar")
+    # LOS MISMOS NOMBRES Y TIPOS QUE LA VISTA PREVIA: la pantalla pinta las dos cosas.
+    c.cierto(isinstance(r2["en_conflicto"], list),
+             "«en_conflicto» es una lista en los dos sitios, no una lista y un numero")
+    c.cierto(any(x["codigo"] == "MIXTO" and x["stock"] is None
+                 and x["valores"] == [3, 8] for x in r2["repetidos"]),
+             "con los dos numeros que traia, para poder mirarlos en la hoja")
+
+    # LA VISTA PREVIA CUENTA LO QUE VA A QUEDAR, no las filas del archivo: con un codigo
+    # repetido las dos cifras no coinciden, y la pantalla prometeria un numero de
+    # productos y de unidades que no es el que va a tener la bodega.
+    vista = pv.vista_del_inventario_inicial(
+        conn, archivo([("ARSU", 10), ("ARSU", 10), ("KALE", 5)]))
+    c.igual(vista[0]["productos"], 2, "la vista previa cuenta codigos, no filas")
+    c.igual(vista[0]["unidades"], 15, "y las unidades que de verdad van a quedar")
+    c.igual(vista[0]["repetidos_total"], 1, "diciendo cual venia repetido")
+
+    # Y SE PUEDE VOLVER A CARGAR. Con el fallo, repetir el archivo lo empeoraba cada vez:
+    # 20, despues 0, despues -20. Es la promesa que este modulo hace por escrito.
+    for _ in range(2):
+        pv.aplicar_inventario_inicial(conn, archivo([("ARSU", 10), ("ARSU", 10)]),
+                                      usuario="pruebas")
+        c.igual(stock("F&B", "ARSU"), 10, "cargar el mismo archivo otra vez da lo mismo")
+
+    # EL MISMO FALLO ESTABA EN LAS SALIDAS DEL DIA A DIA, que es lo que lo hacia caro: dos
+    # lineas del mismo producto en una orden interna sacaban las dos contra el stock de
+    # antes de empezar, asi que la bodega podia quedar en negativo SIN avisar.
+    pv.registrar(conn, "AJUSTE INVENTARIO", "F&B", [{"codigo": "ARSU", "contado": 100}])
+    doc, avisos = pv.registrar(conn, "ORDEN INTERNA", "F&B",
+                               [{"codigo": "ARSU", "cantidad": 60},
+                                {"codigo": "ARSU", "cantidad": 60}])
+    c.igual(stock("F&B", "ARSU"), -20, "las dos salidas se restan de verdad")
+    c.cierto(any("-20" in a for a in avisos),
+             "y la segunda avisa que la bodega queda en negativo, que antes no pasaba")
+
+    # EL ARCHIVO NO ARREGLA LO QUE NO TRAE, y eso tambien se dice al terminar: un producto
+    # con salidas viejas que la pestaña no menciona se queda en el rojo que ya tenia.
+    r3 = pv.aplicar_inventario_inicial(conn, archivo([("KALE", 7)]), usuario="pruebas")
+    c.cierto(r3["negativos_total"] >= 1,
+             "al cargar se dice cuantas lineas quedan en negativo")
+    c.cierto(any(n["codigo"] == "ARSU" for n in r3["negativos"]),
+             "nombrando cual, para no tener que ir a buscarlo")
+
+    # Y SE REPARA RECARGANDO EL MISMO ARCHIVO. Es lo que hace que el destrozo del lodge
+    # se arregle subiendo la hoja otra vez, en vez de producto por producto: el
+    # inventario inicial fija el stock en lo contado SALGA DE DONDE SALGA, incluido el
+    # -80 que dejo el fallo. Sin esta comprobacion, el arreglo serviria para la proxima
+    # carga pero no para la que ya se hizo mal, que es justo la que hay que reparar.
+    pv.registrar(conn, "AJUSTE INVENTARIO", "F&B", [{"codigo": "ARSU", "quitar": 60}])
+    c.igual(stock("F&B", "ARSU"), -80, "la bodega arranca hundida, como quedo de verdad")
+    pv.aplicar_inventario_inicial(conn, archivo([("ARSU", 10), ("ARSU", 10)]),
+                                  usuario="pruebas")
+    c.igual(stock("F&B", "ARSU"), 10,
+            "volver a subir el archivo saca la bodega del negativo y la deja en su numero")
+    conn.close()
+
+
 def una_pestaña_sin_valores_calculados_no_vacia_la_bodega(c):
     """«Stock Actual» ES UNA FORMULA. Un archivo guardado por algo que no es Excel no trae
     el valor calculado, y openpyxl devuelve vacio en TODAS las filas.
@@ -5103,6 +5211,7 @@ PRUEBAS = [
     el_precio_se_puede_corregir_al_recibir,
     las_lineas_a_medio_camino_se_limpian_sin_tocar_el_inventario,
     el_inventario_inicial_queda_TAL_CUAL_lo_dice_el_archivo,
+    un_codigo_repetido_en_el_archivo_no_hunde_el_stock,
     una_pestaña_sin_valores_calculados_no_vacia_la_bodega,
     la_vista_previa_no_esconde_lo_que_NO_va_a_borrar,
     borrar_ordenes_viejas_no_suelta_sus_frenos_solo,

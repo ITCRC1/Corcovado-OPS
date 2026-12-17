@@ -863,6 +863,7 @@ def registrar(conn, tipo, departamento, lineas, fecha=None, observaciones="",
               for f in existencias(conn, departamento=departamento)}
 
     preparadas, avisos = [], []
+    veces = {}
     for linea in lineas:
         codigo = normalizar_codigo(linea.get("codigo"))
         if not codigo:
@@ -875,6 +876,7 @@ def registrar(conn, tipo, departamento, lineas, fecha=None, observaciones="",
             raise ValueError(
                 f"El código «{codigo}» no está en el catálogo. Revisalo, o agregá el "
                 "producto antes de moverlo.")
+        veces[codigo] = veces.get(codigo, 0) + 1
         if es_ajuste:
             diferencia = _diferencia_de_ajuste(linea, codigo, actual.get(codigo) or 0)
             if not diferencia:
@@ -900,11 +902,30 @@ def registrar(conn, tipo, departamento, lineas, fecha=None, observaciones="",
                     f"{prod['descripcion']} ({codigo}): quedan {actual.get(codigo) or 0} "
                     f"en {departamento} y salen {cantidad:g}. La bodega queda en "
                     f"{queda:g}. Falta registrar un ingreso, o la salida está de más.")
+        # EL STOCK AVANZA CON LAS LÍNEAS. Sin esto, dos líneas del mismo código calculan
+        # las dos su diferencia contra el stock de ANTES de empezar, y las dos se
+        # escriben. Con la bodega en 100 y un conteo que dice 10 repetido, la primera
+        # línea saca 90 y la segunda saca otros 90: el producto acaba en -80, por un
+        # archivo donde no había ni un número negativo. Y no salta ningún aviso, porque
+        # cada línea por separado cuadra (100 - 90 = 10). Pasó de verdad al cargar el
+        # inventario inicial del lodge, cuya hoja trae 94 códigos repetidos.
+        actual[codigo] = queda
         preparadas.append((codigo, prod["descripcion"], cantidad, signo))
 
+    # Y SE DICE QUE VENÍAN REPETIDOS. Ya no hacen daño —la cuenta de arriba los encadena—
+    # pero un código dos veces en el mismo documento casi nunca es a propósito, y quien
+    # lo mandó es el único que puede decidir si sobra una línea o si son dos estantes.
+    repetidos = sorted(c for c, n in veces.items() if n > 1)
+    if repetidos:
+        avisos.append(
+            f"{len(repetidos)} código(s) venían más de una vez en el mismo documento "
+            f"({', '.join(repetidos[:8])}{'…' if len(repetidos) > 8 else ''}). Se "
+            "aplicaron en orden, uno después de otro: revisá que sea lo que querías.")
+
     if not preparadas:
-        return None, ["Lo contado coincide con lo que dice el sistema: no hay nada que "
-                      "ajustar."]
+        return None, (avisos
+                      + ["Lo contado coincide con lo que dice el sistema: no hay nada "
+                         "que ajustar."])
 
     numero = siguiente_numero(conn)
     cur = conn.execute(
@@ -2310,6 +2331,59 @@ def _borrar_documento(conn, doc_id):
 # El inventario inicial: dejar el stock exactamente en lo que dice el archivo
 # ---------------------------------------------------------------------------
 
+def contados_del_archivo(bodega):
+    """Lo que una pestaña dice que hay, UNA SOLA LÍNEA POR CÓDIGO.
+
+    Devuelve `(lineas, repetidos)`: las líneas listas para `registrar` y la lista de los
+    códigos que venían más de una vez, con los valores que traían.
+
+    POR QUÉ HAY QUE JUNTARLOS ANTES. Un código repetido no es raro en esta hoja: trae 94
+    repetidos en el catálogo, y además la bodega la dice la COLUMNA de cada fila, no la
+    pestaña — así que un producto que esté en «INV_COCINA» y en «INV_RESTAURANTE»
+    diciendo las dos «F&B» llega aquí dos veces en la misma bodega. Mandadas tal cual,
+    son dos líneas que fijan el mismo stock y la segunda deshace a la primera.
+
+    DOS VECES EL MISMO NÚMERO ES UN DATO REPETIDO, NO DOS ESTANTES, y por eso se queda en
+    uno en vez de sumarse. En la hoja el «Stock Actual» de cada fila es un SUMIFS sobre el
+    historial de esa bodega: dos filas del mismo producto y la misma bodega calculan
+    forzosamente lo mismo. Sumándolas, el inventario arrancaría al doble.
+
+    DOS NÚMEROS DISTINTOS NO SE RESUELVEN SOLOS. No hay forma de saber cuál de los dos es
+    el estante, y elegir uno sería inventar inventario; así que ese producto se deja
+    fuera —se queda como estaba— y se nombra, que es lo que se puede arreglar en la hoja.
+    Es la misma regla que el resto del módulo: lo que no se sabe se señala, no se adivina.
+    """
+    por_codigo, orden = {}, []
+    for l in (bodega.get("lineas") or []):
+        codigo = normalizar_codigo(l.get("codigo"))
+        if not codigo:
+            continue
+        # Una celda vacía no es un cero: es una fila que la pestaña todavía no cuenta.
+        # Un número que no se entiende tampoco, y por lo mismo se trata igual.
+        try:
+            contado = round(float(str(l.get("stock")).replace(",", ".").strip()), 3)
+        except (TypeError, ValueError):
+            continue
+        if codigo not in por_codigo:
+            por_codigo[codigo] = []
+            orden.append(codigo)
+        por_codigo[codigo].append(contado)
+
+    lineas, repetidos = [], []
+    for codigo in orden:
+        valores = por_codigo[codigo]
+        distintos = sorted(set(valores))
+        if len(valores) > 1:
+            repetidos.append({
+                "codigo": codigo, "veces": len(valores), "valores": distintos,
+                # None cuando no coinciden: es la marca de que ese NO se cargó.
+                "stock": distintos[0] if len(distintos) == 1 else None})
+        if len(distintos) > 1:
+            continue
+        lineas.append({"codigo": codigo, "contado": distintos[0]})
+    return lineas, repetidos
+
+
 def aplicar_inventario_inicial(conn, bodegas, fecha=None, usuario=None,
                                observaciones="", solo=None):
     """Deja cada bodega EXACTAMENTE en el stock que trae el archivo, y pone sus niveles.
@@ -2333,21 +2407,23 @@ def aplicar_inventario_inicial(conn, bodegas, fecha=None, usuario=None,
     `solo` limita a ciertas bodegas, para poder cargarlas de a una.
     """
     hechas, avisos, fallos, sin_catalogo = [], [], [], []
+    repetidos = []
     for b in bodegas or []:
         nombre = normalizar_texto(b.get("bodega")).upper()
         if solo is not None and nombre not in solo:
             continue
-        # SOLO LO QUE TRAE NÚMERO. Una fila sin «Stock Actual» no es un cero: es una fila
-        # que la pestaña todavía no cuenta, y meterla como cero vaciaría ese producto.
-        con_numero = [l for l in (b.get("lineas") or []) if l.get("stock") is not None]
+        # UNA SOLA LÍNEA POR CÓDIGO, y solo las que traen número. El porqué de las dos
+        # cosas está en `contados_del_archivo`.
+        con_numero, repes = contados_del_archivo(b)
+        for r in repes:
+            repetidos.append(dict(r, bodega=nombre))
         # Y SOLO LO QUE TIENE FICHA. `registrar` se niega a mover un código que no está en
         # el catálogo —con razón: casi siempre es un código mal escrito, y creándolo solo
         # se fabrica un producto fantasma que a partir de ahí parece legítimo—. Pero aquí
         # eso tiraría la bodega ENTERA por un código viejo, y con 1.400 productos esperando
         # eso es no poder arrancar. Se apartan, se cuentan y se cargan los demás; la vista
         # previa ya los había nombrado uno por uno, que es cuando se pueden arreglar.
-        lineas = [{"codigo": l["codigo"], "contado": l["stock"]}
-                  for l in con_numero if _producto(conn, l["codigo"])]
+        lineas = [l for l in con_numero if _producto(conn, l["codigo"])]
         saltadas = [l["codigo"] for l in con_numero if not _producto(conn, l["codigo"])]
         if saltadas:
             sin_catalogo.append({"bodega": nombre, "codigos": sorted(set(saltadas))[:50],
@@ -2394,12 +2470,39 @@ def aplicar_inventario_inicial(conn, bodegas, fecha=None, usuario=None,
             except ValueError as e:
                 sin_ficha.append({"codigo": l["codigo"], "bodega": nombre,
                                   "motivo": str(e)})
+
+    # CÓMO QUEDARON LAS BODEGAS QUE SE TOCARON, y en concreto cuántas líneas quedan en
+    # rojo. No todas las arregla este archivo: un producto con salidas viejas que la
+    # pestaña no trae —o que trae con la celda de stock vacía— no se toca, a propósito,
+    # y se queda en el negativo que ya tenía. Contándolas aquí, eso se sabe al terminar
+    # de cargar y no el día que alguien vaya a buscar el producto; calladas, la carga
+    # parece que dejó el inventario limpio cuando no es verdad.
+    negativos = []
+    for h in hechas:
+        for f in existencias(conn, departamento=h["bodega"]):
+            if f["stock"] < 0:
+                negativos.append({"bodega": h["bodega"], "codigo": f["codigo"],
+                                  "descripcion": f["descripcion"],
+                                  "stock": f["stock"]})
+    negativos.sort(key=lambda n: n["stock"])
+
     return {"bodegas": hechas, "niveles": niveles, "avisos": avisos,
+            "negativos": negativos[:200], "negativos_total": len(negativos),
             "fallos": fallos, "niveles_sin_poner": sin_ficha[:200],
             # LOS QUE NO SE CARGARON POR NO TENER FICHA. Van en el resultado y no solo en
             # la vista previa: lo que se saltó hay que poder leerlo DESPUÉS de aplicar,
             # cuando alguien se pregunte por qué un producto no aparece en la bodega.
-            "sin_catalogo": sin_catalogo}
+            "sin_catalogo": sin_catalogo,
+            # LOS REPETIDOS, por lo mismo. Los que traían el mismo número se cargaron una
+            # vez; los que traían números distintos NO se cargaron, y esos son los que
+            # hay que arreglar en la hoja para que la próxima carga los deje puestos.
+            # Los mismos nombres y los mismos tipos que en la vista previa: la pantalla
+            # pinta las dos cosas, y un campo que es una lista antes y un número después
+            # es exactamente el fallo que este módulo lleva cuatro arreglos persiguiendo.
+            "repetidos": repetidos[:200],
+            "repetidos_total": len(repetidos),
+            "en_conflicto": [r for r in repetidos if r["stock"] is None][:200],
+            "en_conflicto_total": len([r for r in repetidos if r["stock"] is None])}
 
 
 def vista_del_inventario_inicial(conn, bodegas):
@@ -2414,13 +2517,16 @@ def vista_del_inventario_inicial(conn, bodegas):
     for b in bodegas or []:
         nombre = normalizar_texto(b.get("bodega")).upper()
         hay = {f["codigo"]: f["stock"] for f in existencias(conn, departamento=nombre)}
-        lineas = [l for l in (b.get("lineas") or []) if l.get("stock") is not None]
+        # LAS MISMAS LÍNEAS QUE SE VAN A CARGAR, no las filas del archivo: con un código
+        # repetido las dos cifras no coinciden, y la pantalla estaría prometiendo un
+        # número de productos y de unidades que no es el que va a quedar en la bodega.
+        lineas, repetidos = contados_del_archivo(b)
         en_catalogo = {l["codigo"] for l in lineas if _producto(conn, l["codigo"])}
         salida.append({
             "bodega": nombre,
             "hoja": b.get("hoja"),
             "productos": len(lineas),
-            "unidades": round(sum(l["stock"] or 0 for l in lineas), 3),
+            "unidades": round(sum(l["contado"] for l in lineas), 3),
             "niveles": sum(1 for l in (b.get("lineas") or [])
                            if l.get("minimo") is not None or l.get("maximo") is not None),
             # LO QUE YA HABÍA. Si esto no es cero, la limpieza no se hizo (o se hizo a
@@ -2434,6 +2540,14 @@ def vista_del_inventario_inicial(conn, bodegas):
                                  if l["codigo"] not in en_catalogo})[:50],
             "sin_ficha_total": len([l for l in lineas
                                     if l["codigo"] not in en_catalogo]),
+            # LOS CÓDIGOS REPETIDOS, ANTES DE APRETAR. Los que traen el mismo número se
+            # cargan una sola vez y no hacen daño; los que traen números distintos NO se
+            # cargan, porque no hay forma de saber cuál es el estante. Aquí es cuando se
+            # pueden arreglar en la hoja — después hay que volver a subirla entera.
+            "repetidos": repetidos[:50],
+            "repetidos_total": len(repetidos),
+            "en_conflicto": [r for r in repetidos if r["stock"] is None][:50],
+            "en_conflicto_total": len([r for r in repetidos if r["stock"] is None]),
         })
     return salida
 
