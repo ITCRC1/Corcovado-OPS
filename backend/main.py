@@ -10000,6 +10000,18 @@ def _cf_error(e):
     raise e
 
 
+@app.post("/api/controles-fin/refrescar")
+def controles_fin_refrescar(user: dict = Depends(exige("controles_fin"))):
+    """El botón Actualizar: lo próximo que se pida sale de FinPlan, no de la memoria."""
+    import controles_fin as cf
+    conn = get_connection()
+    try:
+        cf.refrescar(conn)
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @app.get("/api/controles-fin/resumen")
 def controles_fin_resumen(anio: int, user: dict = Depends(exige("controles_fin"))):
     import controles_fin as cf
@@ -10096,6 +10108,66 @@ def controles_fin_costo_ayb(anio: int, mes: int, user: dict = Depends(exige("con
         if not cf.puede_ver_depto(conn, user, cf.DEPTO_AYB):
             raise HTTPException(status_code=403, detail="Alimentos y Bebidas no está asignado a tu usuario.")
         return cf.costos_ayb(conn, anio, mes)
+    finally:
+        conn.close()
+
+
+def _ve_costo(conn, user, tipo):
+    """Food y Beverage son de A&B (0120); la comida de empleados, de la Cafetería (0220)."""
+    import controles_fin as cf
+    import costo_ayb
+    if tipo not in costo_ayb.TIPOS:
+        raise HTTPException(status_code=422, detail="Tipo de costo inválido.")
+    if not cf.puede_ver_depto(conn, user, costo_ayb.depto_de(tipo)):
+        raise HTTPException(status_code=403, detail="Ese departamento no está asignado a tu usuario.")
+
+
+@app.get("/api/controles-fin/ayb/{tipo}")
+def controles_fin_ayb(tipo: str, anio: int, mes: int, user: dict = Depends(exige("controles_fin"))):
+    """Food cost («food»), Beverage cost («bev») o comida de empleados («emp») del mes: compras día a día y vista principal."""
+    import costo_ayb
+    if tipo not in costo_ayb.TIPOS or not 1 <= mes <= 12 or not 2000 <= anio <= 2100:
+        raise HTTPException(status_code=422, detail="Mes o tipo inválido.")
+    conn = get_connection()
+    try:
+        _ve_costo(conn, user, tipo)
+        try:
+            return costo_ayb.mes_de_costo(conn, anio, mes, tipo)
+        except Exception as e:
+            _cf_error(e)
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/ayb/{tipo}/categoria")
+def controles_fin_ayb_categoria(tipo: str, payload: dict, user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Corrige la categoría de un artículo: vale para todas sus compras."""
+    import costo_ayb
+    conn = get_connection()
+    try:
+        _ve_costo(conn, user, tipo)
+        try:
+            costo_ayb.corregir_categoria(conn, tipo, str(payload.get("articulo") or ""), str(payload.get("categoria") or ""),
+                                         user.get("username") or "")
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@app.put("/api/controles-fin/ayb-nota/{fecha}")
+def controles_fin_ayb_nota(fecha: str, payload: dict, user: dict = Depends(exige("controles_fin", escribir=True))):
+    import costo_ayb
+    conn = get_connection()
+    try:
+        tipo = str(payload.get("tipo") or "food")
+        _ve_costo(conn, user, tipo)
+        try:
+            costo_ayb.guardar_nota(conn, fecha, str(payload.get("nota") or ""), user.get("username") or "", tipo)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Fecha inválida.")
+        return {"ok": True}
     finally:
         conn.close()
 

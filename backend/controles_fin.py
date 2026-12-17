@@ -84,6 +84,21 @@ def _con_cache(clave: str, segundos: int, fn):
     return valor
 
 
+def refrescar(conn) -> None:
+    """Olvida lo leído de FinPlan y del Daily Report: lo próximo se vuelve a pedir.
+
+    Owner, 2026-12-16: «al actualizar los gastos en FinPlan… debes darme un botón para
+    darle refresh». Solo lee de nuevo; no toca nada en las otras apps. Los ingresos
+    guardados no se borran (sirven si el Daily Report no contesta): los de los últimos
+    días se marcan como viejos para que se vuelvan a pedir.
+    """
+    with _CACHE_LOCK:
+        _CACHE.clear()
+    conn.execute("UPDATE controles_fin_ingreso_dia SET leido_en = datetime('now', '-1 day') WHERE fecha >= ?",
+                 ((reloj.hoy() - timedelta(days=3)).isoformat(),))
+    conn.commit()
+
+
 def finplan(ruta: str):
     if not FINPLAN_URL or not FINPLAN_KEY:
         raise FuenteError("Falta conectar FinPlan: configurar FINPLAN_API_URL y FINPLAN_API_KEY en Railway.")
