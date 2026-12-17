@@ -8537,6 +8537,11 @@ window._cf = window._cf || (() => {
     mesElegido: !!g.mes,
     dept: g.dept || "", sub: g.sub === "ayb" ? "food" : g.sub || "resumen", abiertas: [],
     res: null, det: null, sem: null, ayb: null, areas: null, error: "", cargando: false,
+    // Los vouchers de servicios externos. El rango arranca en el MES CORRIENTE —el
+    // servidor lo pone si no se le manda nada— porque es la unidad en que contabilidad
+    // cierra; el filtro se puede mover a cualquier otro.
+    vou: { desde: "", hasta: "", proveedor: "", datos: null, ficha: null,
+           viendo: null, reporte: null, guardando: false },
   };
 })();
 
@@ -8678,6 +8683,7 @@ async function cfCargarDepto() {
   if (s.sub === "asignar" && !s.areas) {
     try { s.areas = (await cfPedir(`${API}/api/controles-fin/areas`)).usuarios; } catch (e) { s.error = e.message; }
   }
+  if (s.sub === "vouchers" && !(s.vou && s.vou.datos)) await cfCargarVouchers();
   pintarControlesFin();
 }
 
@@ -8712,7 +8718,12 @@ function pintarControlesFin() {
   if (cfPuedeAyb("emp")) plata.push(["emp", "Employee food cost"]);
   if (CF_IND[s.dept]) plata.push(["ind", CF_IND[s.dept].titulo]);
   const grupos = [[["resumen", "Resumen"], ["semanas", "Semanas (pace)"]], plata,
-    [["headcount", "Headcount"], ["horario", "Labour schedule"]], [["ocupacion", "Ocupación del mes"]]];
+    [["headcount", "Headcount"], ["horario", "Labour schedule"]], [["ocupacion", "Ocupación del mes"]],
+    // Los vouchers de servicios externos van en su propio grupo: no son un reporte de
+    // FinPlan como los de la izquierda, son papeles que genera el lodge. El número entre
+    // paréntesis es lo pendiente, para que no haya que entrar a ver si hay trabajo.
+    [["vouchers", "Vouchers externos" + (s.vou && s.vou.datos && s.vou.datos.pendientes.length
+        ? ` (${s.vou.datos.pendientes.length})` : "")]]];
   if (r && r.es_admin) grupos.push([["asignar", "Asignar departamentos"]]);
   const subs = grupos.flat();
   // Una sub-pestaña recordada que este usuario no tiene (p. ej. otra persona en el mismo
@@ -8721,6 +8732,10 @@ function pintarControlesFin() {
 
   let cuerpo = "";
   if (s.cargando) cuerpo = `<p class="subtitle">Cargando de FinPlan… la primera vez del día puede tardar unos segundos.</p>`;
+  // Los vouchers NO dependen de tener un departamento asignado ni de que FinPlan haya
+  // contestado: son datos del propio lodge. Si entraran en esta cadena, quien no tiene
+  // departamento vería el cartel de «pedile a gerencia» en vez de su pantalla.
+  else if (s.sub === "vouchers") cuerpo = cfVouchers();
   else if (r && !r.departamentos.length && s.sub !== "asignar")
     cuerpo = cfCaja("amarillo", "Tu usuario todavía no tiene un departamento asignado. Pedile a gerencia que te lo asigne en «Asignar departamentos».");
   else if (r) {
@@ -8785,6 +8800,403 @@ function cfEstadoDatos(r) {
           ${up ? `<span>Pre-Cierre de ${CF_MESES_L[up.mes - 1]}${up.subido ? ` subido el ${new Date(up.subido).toLocaleDateString("es-CR", { weekday: "long", day: "numeric", month: "long" })}` : ""}${up.estado !== "pasado_a_final" ? " · el mes está a medias hasta el cierre" : ""}</span>` : ""}
           <details><summary>¿Contra qué se compara?</summary><p class="subtitle" style="margin:4px 0 0;">${r && r.presupuesto ? `Contra el Budget ${r.presupuesto.anio} · ${escaparHTML(r.presupuesto.version || "")}. ` : ""}La plata que se controla acá es OPEX (7xxx): lo que puede gastar = la parte fija del Budget + la parte variable ajustada por la ocupación. La planilla se controla por headcount y el costo de ventas por su food/beverage cost.</p></details>
         </div>`;
+}
+
+// ═══════════ Vouchers de servicios externos ═══════════
+//
+// LO PIDIÓ EL LODGE: «llevar registros del uso de botes externos solicitados, guías
+// externos solicitados, transportes terrestres externos solicitados, llenando una ficha
+// (voucher con número de consecutivo) que posteriormente será transformado en PDF y
+// verificado por contabilidad contra facturas».
+//
+// EL PENDIENTE NO SE CREA, SE DERIVA. Nadie tiene que acordarse de abrir un voucher: en
+// cuanto alguien elige EXTERNO en una casilla de Transporte o de la Agenda, ese servicio
+// aparece arriba en amarillo. Ver vouchers.py, donde está escrito por qué.
+//
+// VIVE BAJO CONTROLES FINANCIEROS porque el destinatario es contabilidad, no el muelle:
+// estos papeles existen para cruzarse contra facturas.
+
+async function cfCargarVouchers(forzar) {
+  const s = window._cf, v = s.vou;
+  if (v.cargando && !forzar) return;
+  v.cargando = true;
+  const p = new URLSearchParams();
+  if (v.desde) p.set("desde", v.desde);
+  if (v.hasta) p.set("hasta", v.hasta);
+  if (v.proveedor) p.set("proveedor", v.proveedor);
+  try {
+    v.datos = await cfPedir(`${API}/api/vouchers?${p}`);
+    // El servidor decide el rango por defecto —el mes corriente— así que las cajas de
+    // fecha se ponen con lo que contestó. Dejándolas vacías, el primer clic en «Ver»
+    // mandaría un rango distinto del que se está mirando.
+    v.desde = v.datos.desde; v.hasta = v.datos.hasta;
+    s.error = "";
+  } catch (e) { s.error = e.message; }
+  v.cargando = false;
+}
+
+async function cfVouFiltrar() {
+  const v = window._cf.vou;
+  v.desde = document.getElementById("vou-desde").value;
+  v.hasta = document.getElementById("vou-hasta").value;
+  v.proveedor = document.getElementById("vou-prov").value;
+  v.reporte = null; v.viendo = null; cfVouSoltarPdf();
+  await cfCargarVouchers(true);
+  pintarControlesFin();
+}
+
+// La ficha en blanco de un servicio pendiente. La FECHA se pone sola —la de hoy, el día
+// de la solicitud, como lo pidió el lodge— y el PAX viene de la reserva: ya se sabe
+// cuánta gente viaja y volver a escribirlo es una oportunidad de equivocarse.
+function cfVouNuevo(i) {
+  const v = window._cf.vou, p = (v.datos.pendientes || [])[i];
+  if (!p) return;
+  v.ficha = {
+    id: null, origen: p.origen, clave: p.clave, recurso: p.recurso, nombre: p.nombre,
+    fecha_uso: p.fecha_uso, detalle: p.detalle,
+    proveedor: "", precio: "", moneda: "CRC",
+    motivo: "", descripcion: p.actividad || "", pax: p.pax || "", notas: "",
+    titulo: `Voucher nuevo · N° ${v.datos.siguiente_numero}`,
+  };
+  v.viendo = null;
+  pintarControlesFin();
+  const c = document.getElementById("vou-ficha");
+  if (c) c.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function cfVouEditar(id) {
+  const v = window._cf.vou;
+  const x = (v.datos.vouchers || []).find(z => z.id === id);
+  if (!x) return;
+  v.ficha = {
+    id: x.id, recurso: x.recurso, nombre: x.nombre,
+    fecha_uso: x.fecha_uso, detalle: x.detalle,
+    proveedor: x.proveedor || "", precio: x.precio == null ? "" : x.precio,
+    moneda: x.moneda || "CRC", motivo: x.motivo || "",
+    descripcion: x.descripcion || "", pax: x.pax == null ? "" : x.pax,
+    notas: x.notas || "",
+    titulo: `Voucher N° ${x.numero}`,
+  };
+  v.viendo = null;
+  pintarControlesFin();
+}
+
+function cfVouCerrarFicha() { window._cf.vou.ficha = null; pintarControlesFin(); }
+
+async function cfVouGuardar() {
+  const v = window._cf.vou, f = v.ficha;
+  if (!f || v.guardando) return;
+  const leer = id => (document.getElementById(id) || {}).value || "";
+  const cuerpo = {
+    proveedor: leer("vou-proveedor"), precio: leer("vou-precio"),
+    moneda: leer("vou-moneda"), motivo: leer("vou-motivo"),
+    descripcion: leer("vou-descripcion"), pax: leer("vou-pax"),
+    notas: leer("vou-notas"),
+  };
+  if (!f.id) Object.assign(cuerpo, {
+    origen: f.origen, clave: f.clave, recurso: f.recurso, nombre: f.nombre,
+    fecha_uso: f.fecha_uso, detalle: f.detalle,
+  });
+  v.guardando = true; pintarControlesFin();
+  const res = await fetchAuth(`${API}/api/vouchers${f.id ? "/" + f.id : ""}`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(cuerpo),
+  });
+  v.guardando = false;
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo guardar", true);
+    pintarControlesFin();
+    return;
+  }
+  const d = await res.json();
+  v.ficha = null;
+  await cfCargarVouchers(true);
+  avisar(`Voucher N° ${d.voucher.numero} guardado`);
+  // SE ABRE LA VISTA PREVIA del que se acaba de hacer. Es lo siguiente que se quiere:
+  // revisarlo antes de mandárselo al proveedor.
+  v.viendo = null;
+  await cfVouVer(d.voucher.id);
+}
+
+async function cfVouBorrar(id) {
+  const v = window._cf.vou;
+  const x = (v.datos.vouchers || []).find(z => z.id === id);
+  if (!x) return;
+  // SE PREGUNTA, y se dice qué número se va. Ese consecutivo puede estar ya en manos del
+  // proveedor, y el número no se reutiliza nunca: el siguiente voucher sigue al mayor.
+  if (!confirm(`¿Borrar el voucher N° ${x.numero} de ${x.proveedor || "—"}?\n\n`
+             + `El servicio vuelve a quedar pendiente. El número ${x.numero} no se `
+             + `vuelve a usar: si ya se lo mandaste al proveedor, avisale.`)) return;
+  const res = await fetchAuth(`${API}/api/vouchers/${id}`, { method: "DELETE" });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo borrar", true);
+    return;
+  }
+  if (v.viendo === id) { v.viendo = null; cfVouSoltarPdf(); }
+  await cfCargarVouchers(true);
+  pintarControlesFin();
+  avisar(`Voucher N° ${x.numero} borrado`);
+}
+
+// EL PDF VIAJA POR fetchAuth, NO POR UN ENLACE. La sesión va en la cabecera
+// Authorization, no en una cookie, así que un <a href> o un <iframe src> apuntando al
+// endpoint devolverían 401: el navegador no manda esa cabecera por su cuenta. Se pide el
+// archivo con la sesión puesta y se usa su blob, que es lo que ya hace la vista previa
+// de la hoja del día.
+//
+// La url del blob se GUARDA y se SUELTA al cambiar de voucher: sin revocarla, cada
+// vistazo deja un archivo en la memoria del navegador hasta que se recargue la página.
+async function cfVouPdf(id) {
+  const res = await fetchAuth(`${API}/api/vouchers/${id}/pdf?descargar=0`);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail
+                               || `Error ${res.status}`);
+  return URL.createObjectURL(await res.blob());
+}
+
+function cfVouSoltarPdf() {
+  const v = window._cf.vou;
+  if (v.url) { URL.revokeObjectURL(v.url); v.url = null; }
+}
+
+async function cfVouVer(id) {
+  const v = window._cf.vou;
+  cfVouSoltarPdf();
+  if (v.viendo === id) {                      // el botón alterna
+    v.viendo = null; pintarControlesFin(); return;
+  }
+  v.ficha = null;
+  try { v.url = await cfVouPdf(id); }
+  catch (e) { avisar("No se pudo preparar el PDF: " + e.message, true); return; }
+  v.viendo = id;
+  pintarControlesFin();
+}
+
+async function cfVouDescargar(id) {
+  const v = window._cf.vou;
+  const x = (v.datos.vouchers || []).find(z => z.id === id) || {};
+  let url;
+  try { url = await cfVouPdf(id); }
+  catch (e) { avisar("No se pudo generar el PDF: " + e.message, true); return; }
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `Voucher_${x.numero || id}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function cfVouReporte() {
+  const v = window._cf.vou;
+  if (v.reporte) { v.reporte = null; pintarControlesFin(); return; }
+  const p = new URLSearchParams({ desde: v.desde, hasta: v.hasta });
+  if (v.proveedor) p.set("proveedor", v.proveedor);
+  try { v.reporte = await cfPedir(`${API}/api/vouchers/reporte?${p}`); }
+  catch (e) { avisar(e.message, true); return; }
+  pintarControlesFin();
+}
+
+const CF_VOU_ICONO = { bote: "⛵", guia: "🧭", terrestre: "🚐" };
+
+function cfVouPlata(x) {
+  if (x.precio == null) return `<span style="color:var(--muted);">sin precio</span>`;
+  const signo = x.moneda === "USD" ? "$" : "₡";
+  return signo + Number(x.precio).toLocaleString("es-CR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function cfVouTotales(t) {
+  const partes = Object.keys(t || {}).sort().map(m =>
+    (m === "USD" ? "$" : "₡") + (t[m] / 100).toLocaleString("es-CR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  return partes.length ? partes.join(" + ") : "—";
+}
+
+function cfVouchers() {
+  const s = window._cf, v = s.vou, d = v.datos;
+  if (!d) return `<p class="subtitle">Cargando los vouchers…</p>`;
+  const puedo = d.puede_escribir;
+  const pend = d.pendientes || [];
+  const lista = d.vouchers || [];
+
+  const filtros = `
+    <div class="filterbar" style="margin:0 0 12px;">
+      <span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">Fecha del servicio, del</span>
+      <input type="date" id="vou-desde" value="${escaparAtributo(v.desde)}">
+      <input type="date" id="vou-hasta" value="${escaparAtributo(v.hasta)}">
+      <select id="vou-prov">
+        <option value="">Todos los proveedores</option>
+        ${(d.proveedores || []).map(p => `<option value="${escaparAtributo(p)}"${p === v.proveedor ? " selected" : ""}>${escaparHTML(p)}</option>`).join("")}
+      </select>
+      <button class="btn btn-primary" onclick="cfVouFiltrar()">Ver</button>
+      <button class="btn" onclick="cfVouReporte()">${v.reporte ? "✕ Cerrar reporte" : "📊 Reporte para contabilidad"}</button>
+    </div>`;
+
+  // --- LO PENDIENTE, arriba y en amarillo ---
+  //
+  // Es la alerta que pidió el lodge. Va primero porque es lo único que exige hacer algo:
+  // la lista de abajo es historia, esto es trabajo. Si no hay nada pendiente se dice que
+  // está al día, en vez de no enseñar nada — una sección que desaparece es
+  // indistinguible de una que se rompió.
+  const pendientes = pend.length ? `
+    <div style="background:var(--warn-bg);color:var(--warn-text);border-radius:var(--r-sm, 8px);padding:12px 14px;margin-bottom:14px;">
+      <p style="margin:0 0 2px;font-weight:600;font-size:calc(var(--t-md) * var(--escala));">
+        ⚠ ${pend.length} servicio${pend.length === 1 ? "" : "s"} externo${pend.length === 1 ? "" : "s"} sin voucher</p>
+      <p style="margin:0 0 8px;font-size:calc(var(--t-xs) * var(--escala));opacity:.85;">
+        Aparecen solos al elegir un bote, un guía o un transporte terrestre EXTERNO en
+        Transporte o en la Agenda. Dejan de aparecer en cuanto se les hace el voucher.</p>
+      <table style="font-size:calc(var(--t-sm) * var(--escala));background:var(--card, #fff);border-radius:6px;">
+        <tr><th style="width:92px;">Fecha</th><th style="width:150px;">Servicio</th>
+            <th>Cuál</th><th style="width:120px;">Habitaciones</th>
+            <th style="width:50px;text-align:right;">Pax</th>
+            <th style="width:120px;"></th></tr>
+        ${pend.map((p, i) => `<tr>
+          <td>${escaparHTML(p.fecha_uso)}</td>
+          <td>${CF_VOU_ICONO[p.recurso] || ""} ${escaparHTML(p.recurso === "guia" ? "Guía" : p.recurso === "bote" ? "Bote" : "Terrestre")}
+            <br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${escaparHTML(p.nombre)}</span></td>
+          <td>${escaparHTML(p.detalle || "—")}</td>
+          <td style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${escaparHTML(p.habitaciones || "—")}</td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;">${p.pax || "—"}</td>
+          <td>${puedo ? `<button class="btn btn-primary" style="padding:3px 10px;font-size:calc(var(--t-sm) * var(--escala));"
+                  onclick="cfVouNuevo(${i})">Hacer voucher</button>` : ""}</td>
+        </tr>`).join("")}
+      </table>
+    </div>`
+    : `<div style="background:var(--ok-bg, #E6F0E4);color:var(--ok-text, #2C4A3E);border-radius:var(--r-sm, 8px);padding:10px 14px;margin-bottom:14px;font-size:calc(var(--t-sm) * var(--escala));">
+        ✓ Todos los servicios externos de este período tienen su voucher.</div>`;
+
+  const ficha = v.ficha ? cfVouFicha(v.ficha) : "";
+  const reporte = v.reporte ? cfVouReporteHtml(v.reporte) : "";
+
+  // --- La lista ---
+  const tabla = lista.length ? `
+    <table style="font-size:calc(var(--t-sm) * var(--escala));">
+      <tr><th style="width:62px;">N°</th><th style="width:92px;">Servicio del</th>
+          <th style="width:150px;">Qué</th><th>Proveedor</th>
+          <th style="width:50px;text-align:right;">Pax</th>
+          <th style="width:110px;text-align:right;">Monto</th>
+          <th style="width:190px;"></th></tr>
+      ${lista.map(x => `<tr${v.viendo === x.id ? ` style="background:var(--sand, #EFEADD);"` : ""}>
+        <td><strong>${x.numero}</strong></td>
+        <td>${escaparHTML(x.fecha_uso)}
+          ${x.sigue_asignado === false ? `<br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);"
+               title="Ese bote, guía o transporte ya no está asignado a ese servicio. El voucher queda: el viaje se pidió y puede llegar la factura igual.">ya no asignado</span>` : ""}</td>
+        <td>${CF_VOU_ICONO[x.recurso] || ""} ${escaparHTML(x.recurso_nombre || x.recurso)}
+          <br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${escaparHTML(x.detalle || "—")}</span></td>
+        <td>${escaparHTML(x.proveedor || "—")}
+          ${x.motivo ? `<br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${escaparHTML(x.motivo.slice(0, 70))}${x.motivo.length > 70 ? "…" : ""}</span>` : ""}</td>
+        <td style="text-align:right;font-variant-numeric:tabular-nums;">${x.pax == null ? "—" : x.pax}</td>
+        <td style="text-align:right;font-variant-numeric:tabular-nums;">${cfVouPlata(x)}</td>
+        <td>
+          <button class="btn" style="padding:2px 8px;font-size:calc(var(--t-xs) * var(--escala));" onclick="cfVouVer(${x.id})">${v.viendo === x.id ? "✕ Cerrar" : "👁 Ver"}</button>
+          <button class="btn" style="padding:2px 8px;font-size:calc(var(--t-xs) * var(--escala));" onclick="cfVouDescargar(${x.id})">⬇ PDF</button>
+          ${puedo ? `<button class="btn" style="padding:2px 8px;font-size:calc(var(--t-xs) * var(--escala));"
+              title="Corregir la ficha de este voucher" onclick="cfVouEditar(${x.id})">✎</button>
+          <button class="btn" style="padding:2px 8px;font-size:calc(var(--t-xs) * var(--escala));"
+              title="Borrar el voucher. El servicio vuelve a quedar pendiente." onclick="cfVouBorrar(${x.id})">🗑</button>` : ""}
+        </td>
+      </tr>`).join("")}
+    </table>`
+    : `<p class="empty" style="padding:14px 12px;">No hay vouchers en este período.<small>Los que se hagan desde la lista de arriba aparecen acá.</small></p>`;
+
+  // --- La vista previa: EL PDF DE VERDAD, no un dibujo parecido ---
+  //
+  // Es el mismo archivo que se descarga y que se le manda al proveedor, servido en línea.
+  // Una vista previa hecha en HTML podría mentir justo en lo que se va a enviar. Es la
+  // misma razón por la que la hoja del día se previsualiza con su propio PDF.
+  const previa = (v.viendo && v.url) ? `
+    <div class="detail-panel" style="margin-top:14px;">
+      <p style="margin:0 0 6px;font-weight:600;font-size:calc(var(--t-sm) * var(--escala));">
+        Vista previa del voucher N° ${(lista.find(z => z.id === v.viendo) || {}).numero || ""}
+        <span style="font-weight:400;color:var(--muted);">· es el mismo PDF que se descarga y que se le manda al proveedor</span></p>
+      <iframe src="${escaparAtributo(v.url)}" title="Voucher en PDF"
+              style="width:100%;height:560px;border:1px solid var(--border);border-radius:6px;background:#fff;"></iframe>
+    </div>` : "";
+
+  return `${filtros}${pendientes}${ficha}${reporte}${tabla}${previa}`;
+}
+
+// LA FICHA. Los campos son los que pidió el lodge y en ese orden. Lo de arriba —el
+// servicio y la fecha— NO se puede escribir: sale de lo ya asignado, y dejar escribirlo
+// permitiría hacer un voucher de un viaje que no existe.
+function cfVouFicha(f) {
+  const v = window._cf.vou;
+  const campo = (id, rotulo, valor, extra = "") => `
+    <label style="display:flex;flex-direction:column;gap:3px;">
+      <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${rotulo}</span>
+      <input id="${id}" value="${escaparAtributo(valor)}" ${extra}
+             style="padding:5px 7px;font-size:calc(var(--t-sm) * var(--escala));">
+    </label>`;
+  const area = (id, rotulo, valor) => `
+    <label style="display:flex;flex-direction:column;gap:3px;grid-column:1 / -1;">
+      <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${rotulo}</span>
+      <textarea id="${id}" rows="2"
+        style="padding:5px 7px;font-size:calc(var(--t-sm) * var(--escala));resize:vertical;">${escaparHTML(valor)}</textarea>
+    </label>`;
+
+  return `
+    <div class="detail-panel" id="vou-ficha" style="margin-bottom:14px;">
+      <p style="margin:0 0 2px;font-weight:600;font-size:calc(var(--t-md) * var(--escala));">${escaparHTML(f.titulo)}</p>
+      <p style="margin:0 0 10px;font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);">
+        ${CF_VOU_ICONO[f.recurso] || ""} ${escaparHTML(f.recurso === "guia" ? "Guía" : f.recurso === "bote" ? "Bote" : "Transporte terrestre")}
+        ${escaparHTML(f.nombre)} · ${escaparHTML(f.detalle || "")} · servicio del ${escaparHTML(f.fecha_uso)}
+      </p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;">
+        ${campo("vou-proveedor", "Proveedor", f.proveedor, `list="vou-provs" placeholder="A quién se le pide"`)}
+        <datalist id="vou-provs">${((v.datos || {}).proveedores || []).map(p => `<option value="${escaparAtributo(p)}">`).join("")}</datalist>
+        <label style="display:flex;flex-direction:column;gap:3px;">
+          <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">Precio</span>
+          <span style="display:flex;gap:4px;">
+            <select id="vou-moneda" style="padding:5px 4px;font-size:calc(var(--t-sm) * var(--escala));">
+              <option value="CRC"${f.moneda !== "USD" ? " selected" : ""}>₡</option>
+              <option value="USD"${f.moneda === "USD" ? " selected" : ""}>$</option>
+            </select>
+            <input id="vou-precio" value="${escaparAtributo(f.precio)}" inputmode="decimal"
+                   placeholder="se puede acordar después"
+                   style="flex:1;padding:5px 7px;font-size:calc(var(--t-sm) * var(--escala));">
+          </span>
+        </label>
+        ${campo("vou-pax", "Cantidad de pax", f.pax, `inputmode="numeric"`)}
+        ${campo("vou-motivo", "Motivo de la solicitud", f.motivo, `placeholder="Por qué no lo cubrió el lodge"`)}
+        ${area("vou-descripcion", "Descripción de la actividad", f.descripcion)}
+        ${area("vou-notas", "Notas especiales", f.notas)}
+      </div>
+      <p style="margin:10px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-primary" onclick="cfVouGuardar()" ${v.guardando ? "disabled" : ""}>
+          ${v.guardando ? "Guardando…" : (f.id ? "Guardar cambios" : "Generar voucher y PDF")}</button>
+        <button class="btn" onclick="cfVouCerrarFicha()">Cancelar</button>
+        <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">
+          La fecha de solicitud se pone sola. Lo único obligatorio es el proveedor:
+          es a quien se le manda el voucher.</span>
+      </p>
+    </div>`;
+}
+
+// EL REPORTE PARA CONTABILIDAD: por proveedor, con su total. Dice lo que NO suma —un
+// voucher abierto sin precio— en vez de callarlo: un total que parece completo y no lo
+// está es peor que uno que avisa.
+function cfVouReporteHtml(r) {
+  return `
+    <div class="detail-panel" style="margin-bottom:14px;">
+      <p style="margin:0 0 2px;font-weight:600;font-size:calc(var(--t-md) * var(--escala));">
+        📊 Servicios externos del ${escaparHTML(r.desde)} al ${escaparHTML(r.hasta)}
+        ${r.proveedor ? ` · ${escaparHTML(r.proveedor)}` : ""}</p>
+      <p style="margin:0 0 10px;font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);">
+        ${r.vouchers} voucher${r.vouchers === 1 ? "" : "s"} · total ${cfVouTotales(r.totales)}
+        ${r.sin_precio ? `<span style="color:var(--warn-text);"> · ${r.sin_precio} sin precio, que NO están en ese total</span>` : ""}
+      </p>
+      ${r.proveedores.length ? `<table style="font-size:calc(var(--t-sm) * var(--escala));">
+        <tr><th>Proveedor</th><th style="width:80px;text-align:right;">Vouchers</th>
+            <th style="width:60px;text-align:right;">Pax</th>
+            <th style="width:150px;text-align:right;">Total</th><th>N° de voucher</th></tr>
+        ${r.proveedores.map(p => `<tr>
+          <td><strong>${escaparHTML(p.proveedor)}</strong></td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;">${p.vouchers}</td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;">${p.pax || "—"}</td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;">${cfVouTotales(p.totales)}
+            ${p.sin_precio ? `<br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);">${p.sin_precio} sin precio</span>` : ""}</td>
+          <td style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${p.numeros.join(", ")}</td>
+        </tr>`).join("")}
+      </table>` : `<p class="empty" style="padding:12px;">Sin vouchers en este período.</p>`}
+    </div>`;
 }
 
 // ─────────── Resumen ───────────

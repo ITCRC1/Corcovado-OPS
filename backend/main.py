@@ -10012,6 +10012,133 @@ def controles_fin_refrescar(user: dict = Depends(exige("controles_fin"))):
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# Vouchers de servicios externos
+# ---------------------------------------------------------------------------
+# Viven bajo Controles financieros porque el destinatario es contabilidad: estos papeles
+# existen para cruzarse contra facturas. Ver vouchers.py, que explica por qué el
+# PENDIENTE se deriva de lo asignado y no se guarda.
+
+def _vouchers_rango(desde, hasta):
+    """El período que se está mirando. Por defecto, el mes corriente: es la unidad en
+    que contabilidad cierra, y es lo que alguien quiere ver al abrir la pantalla."""
+    hoy = reloj.hoy()
+    return (desde or hoy.replace(day=1).isoformat(),
+            hasta or (hoy.replace(day=28) + datetime.timedelta(days=4)
+                      ).replace(day=1).isoformat())
+
+
+@app.get("/api/vouchers")
+def vouchers_listar(desde: str = None, hasta: str = None, proveedor: str = None,
+                    user: dict = Depends(exige("controles_fin"))):
+    """Los vouchers del período, lo que todavía está pendiente, y con qué llenar los
+    filtros. Todo en una respuesta: es una sola pantalla."""
+    import vouchers as vo
+    desde, hasta = _vouchers_rango(desde, hasta)
+    conn = get_connection()
+    try:
+        return {
+            "desde": desde, "hasta": hasta, "proveedor": proveedor or "",
+            "vouchers": vo.listar(conn, desde, hasta, proveedor),
+            "pendientes": vo.pendientes(conn, desde, hasta),
+            "proveedores": vo.proveedores(conn),
+            "siguiente_numero": vo.siguiente_numero(conn),
+            "puede_escribir": bool(auth.puede(user, "controles_fin", escribir=True)),
+        }
+    finally:
+        conn.close()
+
+
+@app.get("/api/vouchers/reporte")
+def vouchers_reporte(desde: str = None, hasta: str = None, proveedor: str = None,
+                     user: dict = Depends(exige("controles_fin"))):
+    """Lo que se le entrega a contabilidad: por proveedor, con su total."""
+    import vouchers as vo
+    desde, hasta = _vouchers_rango(desde, hasta)
+    conn = get_connection()
+    try:
+        return vo.reporte(conn, desde, hasta, proveedor)
+    finally:
+        conn.close()
+
+
+@app.post("/api/vouchers")
+async def vouchers_crear(payload: dict,
+                         user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Abre el voucher de un servicio pendiente."""
+    import vouchers as vo
+    conn = get_connection()
+    try:
+        return {"status": "ok",
+                "voucher": vo.crear(conn, payload, usuario=user.get("usuario"))}
+    except vo.VoucherInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/vouchers/{voucher_id}")
+async def vouchers_editar(voucher_id: int, payload: dict,
+                          user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Corrige un voucher. El número y el servicio no se tocan: ver vouchers.actualizar."""
+    import vouchers as vo
+    conn = get_connection()
+    try:
+        return {"status": "ok",
+                "voucher": vo.actualizar(conn, voucher_id, payload,
+                                         usuario=user.get("usuario"))}
+    except vo.VoucherInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.delete("/api/vouchers/{voucher_id}")
+def vouchers_borrar(voucher_id: int,
+                    user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Borra un voucher. El servicio vuelve a salir como pendiente y el número NO se
+    reutiliza: ese consecutivo ya viajó en un PDF."""
+    import vouchers as vo
+    conn = get_connection()
+    try:
+        return {"status": "ok", "borrado": vo.borrar(conn, voucher_id)}
+    except vo.VoucherInvalido as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/vouchers/{voucher_id}/pdf")
+def vouchers_pdf_(voucher_id: int, descargar: int = 1,
+                  user: dict = Depends(exige("controles_fin"))):
+    """El voucher en PDF, para mandárselo al proveedor.
+
+    `descargar=0` lo sirve EN LÍNEA, que es lo que necesita la vista previa: con
+    `attachment` el navegador lo baja en vez de enseñarlo dentro del marco, y revisar
+    cinco vouchers sería bajar cinco archivos.
+
+    SE GENERA CADA VEZ y no se guarda: el día que se corrigiera el precio, un PDF
+    guardado seguiría diciendo el de antes. Es lo mismo que hace la boleta de
+    combustible.
+    """
+    import proveeduria as pv
+    import vouchers as vo
+    import vouchers_pdf as vpdf
+    conn = get_connection()
+    try:
+        d = vo.voucher(conn, voucher_id)
+        if not d:
+            raise HTTPException(status_code=404, detail="Ese voucher no existe")
+        # La razón social sale de la configuración de proveeduría, que es donde ya vive.
+        buf = vpdf.generar(d, pv.cargar_config())
+    finally:
+        conn.close()
+    como = "attachment" if descargar else "inline"
+    return Response(
+        content=buf.getvalue(), media_type="application/pdf",
+        headers={"Content-Disposition": f'{como}; filename="Voucher_{d["numero"]}.pdf"'})
+
+
 @app.get("/api/controles-fin/resumen")
 def controles_fin_resumen(anio: int, user: dict = Depends(exige("controles_fin"))):
     import controles_fin as cf

@@ -117,6 +117,68 @@ CREATE TABLE IF NOT EXISTS transporte_terrestre (
     activo INTEGER NOT NULL DEFAULT 1
 );
 
+-- El voucher de lo que se le contrata a alguien de fuera: bote, guía o terrestre.
+--
+-- Lo acordaba un teléfono y lo cobraba una factura semanas después, sin nada escrito en
+-- medio: lo único que quedaba era la palabra «EXTERNO» en una casilla de Transporte.
+-- Este es el papel que faltaba, con su consecutivo, y es lo que contabilidad pone al
+-- lado de la factura cuando llega. Ver vouchers.py.
+--
+-- SOLO SE GUARDA EL VOUCHER. El USO —qué corrida, qué tour— se deriva de lo asignado
+-- cada vez que se pregunta, igual que las corridas en 'traslado': así el pendiente
+-- aparece solo al elegir un externo y desaparece solo si alguien cambia de opinión.
+--
+-- (origen, clave, recurso) es la identidad del servicio que cubre, y es UNIQUE: en una
+-- misma corrida puede haber bote externo Y guía externo —dos proveedores, dos facturas—
+-- pero el mismo recurso del mismo servicio no puede tener dos vouchers.
+--
+-- NI EL NÚMERO NI LA FILA SE REUSAN. Ese consecutivo viaja en un PDF que el proveedor ya
+-- tiene en la mano.
+CREATE TABLE IF NOT EXISTS voucher_externo (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    numero INTEGER NOT NULL UNIQUE,   -- el consecutivo que ve el proveedor
+
+    -- QUÉ SERVICIO CUBRE
+    recurso TEXT NOT NULL,            -- 'bote' | 'guia' | 'terrestre'
+    nombre TEXT NOT NULL,             -- como se llama en el catálogo ('EXTERNO')
+    origen TEXT NOT NULL,             -- 'traslado' | 'tour'
+    clave TEXT NOT NULL,              -- la misma con que Transporte identifica el uso
+    fecha_uso TEXT NOT NULL,          -- ISO, el día del servicio
+    detalle TEXT,                     -- cómo se lee ese uso: «Salida por Drake · 09:00»
+
+    -- LA FICHA, tal como la pidió el lodge
+    fecha TEXT NOT NULL,              -- el día de la SOLICITUD; se pone sola
+    proveedor TEXT,
+    -- En céntimos enteros, igual que proveeduría: con decimales flotantes la suma de
+    -- cien vouchers no cuadra con la suma a mano, y es justo el número que contabilidad
+    -- compara contra las facturas. La moneda va aparte porque sumar colones con dólares
+    -- da un número que no existe.
+    precio_centavos INTEGER,
+    moneda TEXT NOT NULL DEFAULT 'CRC',
+    motivo TEXT,
+    descripcion TEXT,
+    pax INTEGER,
+    notas TEXT,
+
+    creado_por TEXT,
+    creado_en TEXT DEFAULT (datetime('now')),
+    editado_por TEXT,
+    editado_en TEXT,
+    UNIQUE(origen, clave, recurso)
+);
+CREATE INDEX IF NOT EXISTS idx_voucher_fecha_uso ON voucher_externo(fecha_uso);
+
+-- El consecutivo de los vouchers, en su propia tabla y no derivado de la anterior.
+--
+-- NO PUEDE SALIR DE MAX(numero). Al borrar el último voucher el máximo baja, y el
+-- siguiente repetiría un número que ya viajó en un PDF que el proveedor tiene en la
+-- mano: dos papeles distintos diciendo ser el mismo, y contabilidad cruzando una factura
+-- contra el voucher equivocado. Aquí el número solo sube, se borre lo que se borre.
+CREATE TABLE IF NOT EXISTS voucher_consecutivo (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    ultimo INTEGER NOT NULL DEFAULT 0
+);
+
 -- Catálogo de amenidades y su tarea automática asociada
 CREATE TABLE IF NOT EXISTS amenidad_catalogo (
     nombre TEXT PRIMARY KEY,

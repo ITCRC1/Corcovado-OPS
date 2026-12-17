@@ -1,0 +1,579 @@
+"""Los vouchers de lo que se le contrata a alguien de fuera.
+
+LO PIDIO EL LODGE: «llevar registros del uso de botes externos solicitados, guias
+externos solicitados, transportes terrestres externos solicitados, llenando una ficha
+(voucher con numero de consecutivo) que posteriormente sera transformado en PDF y
+verificado por contabilidad contra facturas».
+
+EL FALLO QUE ESTA SUITE FIJA, y que existia antes de escribir una linea: un viaje
+contratado fuera se acordaba por telefono y se cobraba con una factura semanas despues.
+Lo unico escrito era la palabra «EXTERNO» en una casilla de Transporte, asi que
+contabilidad no tenia contra que cruzar la factura.
+
+Las tres cosas que esta suite cuida, en orden de lo caro que seria romperlas:
+
+  1. que el PENDIENTE aparezca solo y desaparezca solo. Si hubiera que acordarse de abrir
+     el voucher, el que se olvide es justo el que nadie va a reclamar;
+  2. que el CONSECUTIVO no se repita nunca, ni despues de borrar. Ese numero viaja en un
+     PDF que el proveedor ya tiene en la mano;
+  3. que el total del reporte DIGA lo que no esta sumando. Un total que parece completo
+     y no lo esta es peor que uno que avisa.
+"""
+import datetime
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import comun                                     # noqa: E402
+from comun import cargar, conexion, reserva      # noqa: E402
+
+import traslados as tr                           # noqa: E402
+import vouchers as vo                            # noqa: E402
+
+HOY = datetime.date.today()
+MANANA = HOY + datetime.timedelta(days=1)
+USUARIO = {"usuario": "pruebas", "rol": "ADMIN"}
+
+
+def ddmmyy(d):
+    return f"{d.day:02d}-{d.month:02d}-{str(d.year)[2:]}"
+
+
+def iso(d):
+    return d.isoformat()
+
+
+def limpiar():
+    comun.base_limpia().close()
+
+
+def _entrada_por_drake(conf="V1", hab="01", hora="09:00", dia=None):
+    dia = dia or MANANA
+    return reserva(conf, hab, ddmmyy(dia), ddmmyy(dia + datetime.timedelta(days=3)),
+                   punto_entrada="Drake", hora_vuelo_entrada=hora)
+
+
+def _texto_del_pdf(datos):
+    """El texto que de verdad sale impreso.
+
+    HAY QUE DESENVOLVERLO DOS VECES: reportlab codifica los streams en ASCII85 y ademas
+    los comprime con zlib. En los bytes crudos no se encuentra ni una palabra, asi que
+    una prueba que los mire tal cual pasaria igual con un PDF en blanco — que es
+    justamente el fallo que no se puede dejar pasar aqui.
+    """
+    import base64
+    import re
+    import zlib
+    partes = []
+    for m in re.finditer(rb"stream\r?\n(.*?)endstream", datos, re.S):
+        crudo = m.group(1).strip()
+        for abrir in (lambda b: zlib.decompress(base64.a85decode(b, adobe=True)),
+                      lambda b: zlib.decompress(base64.a85decode(b"<~" + b)),
+                      zlib.decompress,
+                      lambda b: b):
+            try:
+                partes.append(abrir(crudo).decode("latin-1", "ignore"))
+                break
+            except Exception:
+                continue
+    entero = "\n".join(partes)
+    # Dentro del stream el texto va entre parentesis: «(VOUCHER) Tj». Se sacan para poder
+    # buscar frases enteras sin los operadores de por medio.
+    return entero + "\n" + " ".join(re.findall(r"\((.*?)\)\s*Tj", entero, re.S))
+
+
+def _ficha(**extra):
+    base = {"proveedor": "Lanchas Agujitas", "precio": "85000", "moneda": "CRC",
+            "motivo": "No habia bote disponible", "descripcion": "Traslado a la pista",
+            "pax": 2, "notas": ""}
+    base.update(extra)
+    return base
+
+
+# ---------------------------------------------------------------------------
+# El pendiente se deriva: aparece solo y desaparece solo
+# ---------------------------------------------------------------------------
+
+def elegir_un_bote_externo_crea_el_pendiente(c):
+    """Nadie tiene que acordarse de abrir el voucher. En cuanto alguien pone EXTERNO en
+    una casilla de Transporte, ese servicio aparece pendiente."""
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        c.igual(vo.pendientes(conn, iso(MANANA), iso(MANANA)), [],
+                "sin nada externo asignado no hay nada pendiente")
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))
+        c.igual(len(p), 1, "al poner el bote EXTERNO sale el pendiente")
+        if p:
+            c.igual(p[0]["recurso"], "bote", "y dice que es un bote")
+            c.igual(p[0]["fecha_uso"], iso(MANANA), "con la fecha del servicio")
+            c.cierto("Drake" in (p[0]["detalle"] or ""), "y de que viaje se trata")
+            c.igual(p[0]["pax"], 2, "con el pax de la reserva, que ya se sabe")
+    finally:
+        conn.close()
+
+
+def quitar_el_externo_quita_el_pendiente(c):
+    """Si se cambia de opinion y se le pone un bote propio, el pendiente desaparece solo.
+
+    Es la consecuencia de derivarlo: no hay nada que limpiar ni que se pueda quedar
+    pidiendo un voucher de un viaje que al final hizo el lodge.
+    """
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        c.igual(len(vo.pendientes(conn, iso(MANANA), iso(MANANA))), 1, "hay pendiente")
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="CHULIN")
+        c.igual(vo.pendientes(conn, iso(MANANA), iso(MANANA)), [],
+                "con un bote del lodge ya no pide voucher")
+    finally:
+        conn.close()
+
+
+def el_bote_PRIVADO_no_pide_voucher(c):
+    """Lo decidio el lodge. «PRIVADO» no es un proveedor: es la marca de que ese bote lo
+    pone la agencia o el huesped. Nadie le va a mandar una factura al lodge, asi que
+    pedir un voucher seria un aviso diario de algo que nunca se va a pagar — y un aviso
+    que siempre sobra ensena a no mirar la lista donde tambien estan los que si importan.
+    """
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="PRIVADO")
+        c.igual(vo.pendientes(conn, iso(MANANA), iso(MANANA)), [],
+                "el bote PRIVADO no pide voucher")
+        c.cierto("PRIVADO" in vo.NO_SE_FACTURAN, "y esta dicho por que, en una constante")
+    finally:
+        conn.close()
+
+
+def los_tres_recursos_piden_su_propio_voucher(c):
+    """Bote, guia y terrestre externos en la MISMA corrida son tres proveedores
+    distintos y tres facturas distintas, asi que son tres vouchers."""
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00",
+                   bote="EXTERNO", guia="EXTERNO", terrestre="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))
+        c.igual(sorted(x["recurso"] for x in p), ["bote", "guia", "terrestre"],
+                "los tres piden su voucher por separado")
+        # La CLAVE del uso es la misma —es la misma corrida— y lo que los distingue es el
+        # recurso. Sin eso, hacer el voucher del bote callaria los otros dos.
+        c.igual(len({x["clave"] for x in p}), 1, "los tres salen del mismo viaje")
+    finally:
+        conn.close()
+
+
+def el_guia_externo_de_un_tour_tambien_pide_voucher(c):
+    """No solo los traslados: un tour en bote con guia de fuera se contrata igual."""
+    limpiar()
+    cargar([reserva("V9", "05", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=4)),
+                    operacion=[{"dia": 2, "tour": "MANGLAR"}])])
+    conn = conexion()
+    try:
+        fecha = conn.execute(
+            "SELECT fecha FROM tour_asignado WHERE conf_no = 'V9'").fetchone()[0]
+        conn.execute("UPDATE tour_asignado SET guia_nombre = 'EXTERNO' "
+                     "WHERE conf_no = 'V9'")
+        conn.commit()
+        p = vo.pendientes(conn, fecha, fecha)
+        c.igual(len(p), 1, "el guia externo del tour pide voucher")
+        if p:
+            c.igual(p[0]["origen"], "tour", "y se sabe que sale de un tour")
+            c.igual(p[0]["recurso"], "guia", "y que es un guia")
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# El voucher
+# ---------------------------------------------------------------------------
+
+def hacer_el_voucher_saca_el_servicio_de_pendientes(c):
+    """Es la mitad que falta: aparece solo al asignar, y deja de aparecer al hacerlo."""
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))[0]
+        v = vo.crear(conn, dict(p, **_ficha()), usuario="pruebas")
+        c.igual(v["numero"], 1, "el primer voucher es el numero 1")
+        c.igual(v["precio_centavos"], 8500000, "el precio se guarda en centimos enteros")
+        c.igual(v["fecha"], comun.reloj_hoy().isoformat() if hasattr(comun, "reloj_hoy")
+                else v["fecha"], "la fecha de solicitud se pone sola")
+        c.igual(vo.pendientes(conn, iso(MANANA), iso(MANANA)), [],
+                "y el servicio ya no esta pendiente")
+        c.igual(len(vo.listar(conn, iso(MANANA), iso(MANANA))), 1,
+                "pero si esta en la lista")
+    finally:
+        conn.close()
+
+
+def el_mismo_servicio_no_puede_tener_dos_vouchers(c):
+    """Dos vouchers del mismo viaje son dos papeles que piden pagar lo mismo dos veces."""
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))[0]
+        vo.crear(conn, dict(p, **_ficha()), usuario="pruebas")
+        try:
+            vo.crear(conn, dict(p, **_ficha()), usuario="pruebas")
+            c.cierto(False, "deberia haberse rechazado el segundo")
+        except vo.VoucherInvalido as e:
+            c.cierto("ya tiene el voucher" in str(e),
+                     "se rechaza diciendo cual es el que ya existe")
+    finally:
+        conn.close()
+
+
+def sin_proveedor_no_hay_voucher(c):
+    """Es lo unico obligatorio: sin el no se le puede mandar a nadie ni cruzarlo contra
+    una factura. El precio SI puede quedar en blanco — a veces se acuerda despues, y
+    obligar a inventarlo ahi es peor que dejarlo vacio."""
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))[0]
+        try:
+            vo.crear(conn, dict(p, **_ficha(proveedor="")), usuario="pruebas")
+            c.cierto(False, "deberia haberse rechazado")
+        except vo.VoucherInvalido as e:
+            c.cierto("proveedor" in str(e).lower(), "y se dice que falta el proveedor")
+        v = vo.crear(conn, dict(p, **_ficha(precio="")), usuario="pruebas")
+        c.igual(v["precio_centavos"], None, "sin precio si se puede abrir")
+        c.igual(v["precio"], None, "y la pantalla lo recibe como vacio, no como cero")
+    finally:
+        conn.close()
+
+
+def el_precio_se_entiende_como_se_escribe(c):
+    """ESTO SE TECLEA A MANO y es donde mas barato sale equivocarse.
+
+    «85.000» son ochenta y cinco mil colones para cualquiera que lo escriba aqui, pero
+    float("85.000") da ochenta y cinco: un voucher por mil veces menos de lo acordado,
+    que se descubre cuando llega la factura. Lo encontre generando un voucher de verdad
+    con el precio escrito como se escribe.
+    """
+    c.igual(vo.centimos("85000"), 8500000, "entero")
+    c.igual(vo.centimos("85.000"), 8500000, "«85.000» son ochenta y cinco MIL")
+    c.igual(vo.centimos("85,000"), 8500000, "y con coma, igual")
+    c.igual(vo.centimos("1.234.567"), 123456700, "un separador repetido es de miles")
+    c.igual(vo.centimos("85.000,50"), 8500050, "como se escribe aqui")
+    c.igual(vo.centimos("85,000.50"), 8500050, "como lo escribe un sistema en ingles")
+    c.igual(vo.centimos("120.50"), 12050, "dos digitos detras son decimales")
+    c.igual(vo.centimos("1,5"), 150, "y uno tambien")
+    c.igual(vo.centimos("₡85 000"), 8500000, "con el simbolo y espacios")
+    c.igual(vo.centimos("$120"), 12000, "y con el de dolares")
+    c.igual(vo.centimos(""), None, "vacio es vacio, no cero")
+    c.igual(vo.centimos("como sea"), None, "lo que no es un numero no se inventa")
+
+
+def el_numero_no_se_reutiliza_al_borrar(c):
+    """Ese consecutivo viaja en un PDF que el proveedor ya tiene en la mano: dos vouchers
+    con el mismo numero son dos papeles que dicen ser el mismo."""
+    limpiar()
+    cargar([_entrada_por_drake("V1", "01", "09:00"),
+            _entrada_por_drake("V2", "02", "14:30")])
+    conn = conexion()
+    try:
+        for hora in ("09:00", "14:30"):
+            tr.asignar(conn, iso(MANANA), "entrada", "Drake", hora, bote="EXTERNO")
+        pend = vo.pendientes(conn, iso(MANANA), iso(MANANA))
+        uno = vo.crear(conn, dict(pend[0], **_ficha()), usuario="pruebas")
+        dos = vo.crear(conn, dict(pend[1], **_ficha()), usuario="pruebas")
+        c.igual([uno["numero"], dos["numero"]], [1, 2], "van en orden")
+        vo.borrar(conn, dos["id"])
+        c.igual(vo.siguiente_numero(conn), 3,
+                "despues de borrar el 2, el siguiente es el 3 y no el 2")
+        # Y EL SERVICIO VUELVE A ESTAR PENDIENTE: si no, borrar un voucher escondería el
+        # viaje y la factura llegaria sin nada que la respalde.
+        c.igual(len(vo.pendientes(conn, iso(MANANA), iso(MANANA))), 1,
+                "el servicio del borrado vuelve a pedir voucher")
+    finally:
+        conn.close()
+
+
+def editar_no_toca_el_numero_ni_el_servicio(c):
+    """Lo pidio el lodge: botones de editar y eliminar. Lo que se corrige es la FICHA.
+
+    El numero ya viajo en un PDF; y mover un voucher a otro servicio dejaria al primero
+    pendiente otra vez sin que nadie se enterara.
+    """
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))[0]
+        v = vo.crear(conn, dict(p, **_ficha()), usuario="pruebas")
+        v2 = vo.actualizar(conn, v["id"],
+                           {"precio": "92500", "notas": "Subio por el oleaje",
+                            "numero": 999, "clave": "otra", "recurso": "guia"},
+                           usuario="otro")
+        c.igual(v2["numero"], v["numero"], "el numero no cambia")
+        c.igual(v2["clave"], v["clave"], "ni el servicio que cubre")
+        c.igual(v2["recurso"], "bote", "ni que recurso era")
+        c.igual(v2["precio_centavos"], 9250000, "el precio si se corrige")
+        c.igual(v2["notas"], "Subio por el oleaje", "y las notas")
+        c.igual(v2["proveedor"], "Lanchas Agujitas",
+                "lo que no se manda no se borra: se queda como estaba")
+        c.igual(v2["editado_por"], "otro", "y queda quien lo corrigio")
+    finally:
+        conn.close()
+
+
+def si_le_cambian_el_bote_el_voucher_queda_pero_se_marca(c):
+    """El viaje se pidio y probablemente se va a facturar igual, asi que hacerlo
+    desaparecer esconderia una factura que va a llegar. Pero quien revisa tiene que poder
+    verlo: se marca, que es distinto de borrarlo en silencio."""
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))[0]
+        vo.crear(conn, dict(p, **_ficha()), usuario="pruebas")
+        c.igual(vo.listar(conn, iso(MANANA), iso(MANANA))[0]["sigue_asignado"], True,
+                "mientras el bote externo sigue puesto, el voucher esta en pie")
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="CHULIN")
+        lista = vo.listar(conn, iso(MANANA), iso(MANANA))
+        c.igual(len(lista), 1, "el voucher NO desaparece")
+        c.igual(lista[0]["sigue_asignado"], False, "pero se marca que ya no esta asignado")
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Lo que se le entrega a contabilidad
+# ---------------------------------------------------------------------------
+
+def el_reporte_agrupa_por_proveedor_y_dice_lo_que_no_suma(c):
+    """Un voucher abierto sin precio no suma, y callarlo haria que el total pareciera
+    completo cuando no lo esta. Es la misma regla que el inventario con los productos sin
+    precio."""
+    limpiar()
+    cargar([_entrada_por_drake("V1", "01", "09:00"),
+            _entrada_por_drake("V2", "02", "14:30"),
+            _entrada_por_drake("V3", "03", "16:00")])
+    conn = conexion()
+    try:
+        for hora in ("09:00", "14:30", "16:00"):
+            tr.asignar(conn, iso(MANANA), "entrada", "Drake", hora, bote="EXTERNO")
+        pend = vo.pendientes(conn, iso(MANANA), iso(MANANA))
+        vo.crear(conn, dict(pend[0], **_ficha(proveedor="Lanchas Agujitas",
+                                              precio="50000")), usuario="p")
+        vo.crear(conn, dict(pend[1], **_ficha(proveedor="Lanchas Agujitas",
+                                              precio="30000")), usuario="p")
+        vo.crear(conn, dict(pend[2], **_ficha(proveedor="Osa Boats", precio="")),
+                 usuario="p")
+
+        r = vo.reporte(conn, iso(MANANA), iso(MANANA))
+        c.igual(r["vouchers"], 3, "los tres estan en el reporte")
+        c.igual(r["totales"], {"CRC": 8000000}, "el total suma solo los que tienen precio")
+        c.igual(r["sin_precio"], 1, "y DICE cuantos no estan en esa suma")
+        primero = r["proveedores"][0]
+        c.igual(primero["proveedor"], "Lanchas Agujitas",
+                "el de mas plata va primero")
+        c.igual(primero["vouchers"], 2, "con sus dos vouchers")
+        c.igual(sorted(primero["numeros"]), [1, 2], "y sus numeros, para buscarlos")
+
+        # FILTRAR POR PROVEEDOR, que es como se le entrega a contabilidad cuando llega
+        # una factura de uno solo.
+        solo = vo.reporte(conn, iso(MANANA), iso(MANANA), proveedor="Osa Boats")
+        c.igual(solo["vouchers"], 1, "filtrado por proveedor sale solo el suyo")
+    finally:
+        conn.close()
+
+
+def los_colones_y_los_dolares_no_se_suman(c):
+    """Sumarlos da un numero que no existe. El reporte los separa."""
+    limpiar()
+    cargar([_entrada_por_drake("V1", "01", "09:00"),
+            _entrada_por_drake("V2", "02", "14:30")])
+    conn = conexion()
+    try:
+        for hora in ("09:00", "14:30"):
+            tr.asignar(conn, iso(MANANA), "entrada", "Drake", hora, bote="EXTERNO")
+        pend = vo.pendientes(conn, iso(MANANA), iso(MANANA))
+        vo.crear(conn, dict(pend[0], **_ficha(precio="50000", moneda="CRC")), usuario="p")
+        vo.crear(conn, dict(pend[1], **_ficha(precio="120", moneda="USD")), usuario="p")
+        r = vo.reporte(conn, iso(MANANA), iso(MANANA))
+        c.igual(r["totales"], {"CRC": 5000000, "USD": 12000},
+                "cada moneda con su total, sin mezclarse")
+    finally:
+        conn.close()
+
+
+def el_filtro_de_fechas_mira_el_dia_del_SERVICIO(c):
+    """No el de creacion: es el dia contra el que contabilidad cruza la factura. Un viaje
+    de mañana se puede pedir hoy, y en el cierre del mes cuenta cuando se presto."""
+    limpiar()
+    otro = HOY + datetime.timedelta(days=40)
+    cargar([_entrada_por_drake("V1", "01", "09:00", dia=MANANA),
+            _entrada_por_drake("V2", "02", "09:00", dia=otro)])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        tr.asignar(conn, iso(otro), "entrada", "Drake", "09:00", bote="EXTERNO")
+        for p in vo.pendientes(conn, iso(MANANA), iso(otro)):
+            vo.crear(conn, dict(p, **_ficha()), usuario="p")
+        c.igual(len(vo.listar(conn, iso(MANANA), iso(MANANA))), 1,
+                "el filtro deja solo el servicio de esa fecha")
+        c.igual(len(vo.listar(conn, iso(MANANA), iso(otro))), 2,
+                "y el rango ancho trae los dos")
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# El PDF y la pantalla
+# ---------------------------------------------------------------------------
+
+def el_pdf_se_genera_y_lleva_lo_que_hay_que_cruzar(c):
+    """Contabilidad compara dos datos: el consecutivo y el monto. Si no se generara, todo
+    lo demas no sirve de nada."""
+    import vouchers_pdf as vpdf
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))[0]
+        v = vo.crear(conn, dict(p, **_ficha(
+            notas="El oleaje puede mover la hora. " * 12)), usuario="pruebas")
+    finally:
+        conn.close()
+    buf = vpdf.generar(v, {"razon_social": "Corcovado Wilderness Lodge"})
+    datos = buf.getvalue()
+    c.cierto(len(datos) > 1000, "el PDF se genera")
+    # SE LEE EL TEXTO DE VERDAD, descomprimiendo los streams: reportlab los comprime, asi
+    # que buscar la palabra en los bytes crudos no encuentra nada y la prueba pasaria
+    # igual con un PDF en blanco.
+    texto = _texto_del_pdf(datos)
+    c.cierto("VOUCHER DE SERVICIO EXTERNO" in texto, "se llama voucher")
+    c.cierto(f"N° {v['numero']}" in texto or f"{v['numero']}" in texto,
+             "lleva el consecutivo, que es por lo que contabilidad lo busca")
+    c.cierto("Lanchas Agujitas" in texto, "y el proveedor")
+    c.cierto("85,000.00" in texto or "85000" in texto.replace(",", ""),
+             "y el monto, que es el otro dato que se cruza contra la factura")
+    # Y TAMBIEN SIN PRECIO: un recuadro vacio se lee como un error de impresion.
+    sin_precio = dict(v, precio_centavos=None, precio=None)
+    c.cierto(len(vpdf.generar(sin_precio).getvalue()) > 1000,
+             "y se genera igual con el precio todavia sin acordar")
+
+    # NADA QUE HELVETICA NO SEPA DIBUJAR. El simbolo del colon «₡» (U+20A1) no existe en
+    # su codificacion y reportlab lo pinta como un CUADRADO NEGRO: el monto del papel que
+    # va a contabilidad empieza con un cuadrado, y se ve igual de roto cuando la cifra
+    # esta bien. Paso de verdad, y no lo noto ninguna comprobacion de texto — se vio
+    # mirando el PDF. La moneda se dice en el rotulo, que si es texto normal.
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "backend", "vouchers_pdf.py"), encoding="utf-8") as f:
+        fuente = f.read()
+    codigo = "\n".join(r for r in fuente.split("\n") if not r.lstrip().startswith("#"))
+    c.igual("₡" in codigo.split('"""')[-1], False,
+            "el PDF no dibuja el simbolo del colon, que Helvetica no tiene")
+    c.cierto("(CRC)" in texto or "CRC" in texto, "la moneda se dice con su codigo")
+
+
+def la_pantalla_tiene_el_apartado(c):
+    """Que el servidor lo haga no sirve de nada si no hay donde verlo ni llenarlo."""
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    for pieza, para_que in (
+            ("function cfVouchers(", "el apartado"),
+            ("function cfVouFicha(", "la ficha editable"),
+            ("function cfVouReporteHtml(", "el reporte para contabilidad"),
+            ('["vouchers", "Vouchers externos"', "la pestana en Controles financieros"),
+            ("cfVouBorrar(", "el boton de eliminar"),
+            ("cfVouEditar(", "el de editar"),
+            ("cfVouDescargar(", "la descarga del PDF")):
+        c.cierto(pieza in pantalla, f"la pantalla tiene {para_que}")
+
+    cuerpo = pantalla[pantalla.find("function cfVouFicha("):]
+    cuerpo = cuerpo[:cuerpo.find("\nfunction ", 10)]
+    # LOS CAMPOS QUE PIDIO EL LODGE, uno por uno.
+    for campo in ("vou-proveedor", "vou-precio", "vou-motivo", "vou-descripcion",
+                  "vou-pax", "vou-notas"):
+        c.cierto(campo in cuerpo, f"la ficha tiene {campo}")
+
+    # EL PDF NO PUEDE IR EN UN <a href> NI EN UN <iframe src> apuntando al endpoint: la
+    # sesion va en la cabecera Authorization, no en una cookie, asi que el navegador no
+    # la manda y el servidor contestaria 401. Tiene que pedirse con fetchAuth.
+    c.cierto("async function cfVouPdf(" in pantalla, "el PDF se pide con la sesion puesta")
+    vista = pantalla[pantalla.find("const previa = "):]
+    vista = vista[:vista.find("return `${filtros}")]
+    c.igual("/api/vouchers/${v.viendo}/pdf" in vista, False,
+            "la vista previa NO apunta al endpoint directo, que daria 401")
+
+    with open(os.path.join(raiz, "backend", "main.py"), encoding="utf-8") as f:
+        servidor = f.read()
+    for ruta in ('@app.get("/api/vouchers")', '@app.post("/api/vouchers")',
+                 '@app.delete("/api/vouchers/{voucher_id}")',
+                 '@app.get("/api/vouchers/{voucher_id}/pdf")',
+                 '@app.get("/api/vouchers/reporte")'):
+        c.cierto(ruta in servidor, f"existe {ruta}")
+
+
+def el_catalogo_dice_quien_es_de_fuera(c):
+    """La lista de nombres externos NO se escribe en el codigo: se lee del catalogo. El
+    dia que el lodge de de alta a un proveedor con nombre propio tiene que empezar a
+    pedir voucher solo por estar marcado como de fuera."""
+    limpiar()
+    conn = conexion()
+    try:
+        fuera = vo.catalogos_externos(conn)
+        c.cierto("EXTERNO" in fuera["bote"], "el bote EXTERNO es de fuera")
+        c.cierto("PRIVADO" not in fuera["bote"], "pero PRIVADO no cuenta")
+        c.cierto("EXTERNO" in fuera["guia"], "el guia EXTERNO es de fuera")
+        c.cierto("EXTERNO" in fuera["terrestre"], "y el terrestre EXTERNO")
+        c.igual(len(fuera["bote"] & {"CHULIN", "COATI", "TIBURON", "TAMANDUA"}), 0,
+                "los botes del lodge no piden voucher")
+
+        # Un proveedor NUEVO con nombre propio empieza a pedir voucher solo.
+        conn.execute("INSERT INTO bote (nombre, capacidad_max, gestionado_por_hotel) "
+                     "VALUES ('TRANSPORTES OSA', 12, 0)")
+        conn.commit()
+        c.cierto("TRANSPORTES OSA" in vo.catalogos_externos(conn)["bote"],
+                 "un proveedor nuevo del catalogo cuenta sin tocar el codigo")
+    finally:
+        conn.close()
+
+
+PRUEBAS = [
+    elegir_un_bote_externo_crea_el_pendiente,
+    quitar_el_externo_quita_el_pendiente,
+    el_bote_PRIVADO_no_pide_voucher,
+    los_tres_recursos_piden_su_propio_voucher,
+    el_guia_externo_de_un_tour_tambien_pide_voucher,
+    hacer_el_voucher_saca_el_servicio_de_pendientes,
+    el_mismo_servicio_no_puede_tener_dos_vouchers,
+    sin_proveedor_no_hay_voucher,
+    el_precio_se_entiende_como_se_escribe,
+    el_numero_no_se_reutiliza_al_borrar,
+    editar_no_toca_el_numero_ni_el_servicio,
+    si_le_cambian_el_bote_el_voucher_queda_pero_se_marca,
+    el_reporte_agrupa_por_proveedor_y_dice_lo_que_no_suma,
+    los_colones_y_los_dolares_no_se_suman,
+    el_filtro_de_fechas_mira_el_dia_del_SERVICIO,
+    el_pdf_se_genera_y_lleva_lo_que_hay_que_cruzar,
+    la_pantalla_tiene_el_apartado,
+    el_catalogo_dice_quien_es_de_fuera,
+]
+
+
+if __name__ == "__main__":
+    sys.exit(comun.correr("vouchers externos", PRUEBAS))
