@@ -257,6 +257,13 @@
     position: sticky; top: 0; background: var(--card); z-index: 2; }
   td { padding: 10px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
   tbody tr:hover, table tr:hover { background: #FCFBF7; }
+  /* Los totales de la hoja de costo, grandes y con color (owner, 2026-12-16: «que se vea
+     grande y coloreado para que resalte»). Con !important: cada celda trae su propio style=. */
+  tr.cf-total, tr.cf-total td { background: var(--forest) !important; color: #fff !important; }
+  tr.cf-acum, tr.cf-acum td { background: #CFE0D6 !important; color: var(--forest-dark) !important; }
+  tr.cf-total td, tr.cf-acum td { font-size: calc(var(--t-sm) * 1.12 * var(--escala)); font-weight: 700 !important;
+    padding-top: 10px !important; padding-bottom: 10px !important; }
+  tr.cf-total td span, tr.cf-acum td span, tr.cf-total td::before { color: inherit !important; }
   .badge { font-size: 11px; padding: 2px 8px; border-radius: 6px; }
   .badge-ok { background: var(--ok-bg); color: var(--ok-text); }
   .badge-warn { background: var(--warn-bg); color: var(--warn-text); }
@@ -9278,7 +9285,7 @@ function cfEmpTarjetas(a, mes, hasta) {
 function cfAybPrincipal(a, t) {
   const ds = a.dias, FIJA = "position:sticky;left:0;z-index:1;background:var(--sand);";
   const num = v => Math.abs(v) < 0.005 ? `<span style="color:var(--muted);">–</span>` : cfUsd(v);
-  const fila = (nombre, celda, total, extra = "") => `<tr style="border-top:1px solid var(--border);${extra}"><td style="${CF_TDL}${FIJA}white-space:nowrap;">${nombre}</td>
+  const fila = (nombre, celda, total, extra = "", clase = "") => `<tr${clase ? ` class="${clase}"` : ""} style="border-top:1px solid var(--border);${extra}"><td style="${CF_TDL}${FIJA}white-space:nowrap;">${nombre}</td>
       ${ds.map(d => celda(d)).join("")}<td style="${CF_TD}font-weight:700;">${total}</td></tr>`;
   // cf-vacio: en el celular la fila es una ficha y los días sin dato solo estorban.
   const td = (v, n = "") => `<td${/^(–|)$|>–</.test(v) ? ` class="cf-vacio"` : ""} style="${CF_TD}${n ? cfTono(n) : ""}">${v}</td>`;
@@ -9293,8 +9300,8 @@ function cfAybPrincipal(a, t) {
       <tr><th style="${CF_THL}${FIJA}z-index:3;background:var(--card);">Categoría</th>${ds.map((d, k) => `<th style="${CF_TH}cursor:pointer;" title="Ver las compras de este día" onclick="cfAybCambiar('diaAyb', ${k + 1})">${cfDiaSem(d.fecha)}<br>${d.fecha.slice(8)}/${d.fecha.slice(5, 7)}${d.nota ? " *" : ""}</th>`).join("")}<th style="${CF_TH}">Total</th></tr>
       ${a.categorias.map(c => fila(`${escaparHTML(c.nombre)}${a.con_pct ? ` <span class="subtitle">${cfPct1(c.pct)}</span>` : ""}`,
         d => { const k = Number(d.fecha.slice(8)); return `<td${Math.abs(c.dias[k - 1]) >= 0.005 ? "" : ` class="cf-vacio"`} style="${CF_TD}${Math.abs(c.dias[k - 1]) >= 0.005 ? "cursor:pointer;" : ""}" onclick="cfAybCambiar('diaAyb', ${k})">${num(c.dias[k - 1])}</td>`; }, cfUsd(c.total))).join("")}
-      ${fila("Total compras", d => td(num(d.compras)), cfUsd(a.total_compras), N + "border-top-width:2px;")}
-      ${fila("Compras acumuladas", d => td(d.con_costo ? cfUsd(d.acum_compras) : "–"), cfUsd(a.total_compras))}
+      ${fila("Total compras", d => td(num(d.compras)), cfUsd(a.total_compras), N + "border-top-width:2px;", "cf-total")}
+      ${fila("Compras acumuladas", d => td(d.con_costo ? cfUsd(d.acum_compras) : "–"), cfUsd(a.total_compras), "", "cf-acum")}
       ${a.con_pct ? `${a.asientos.length ? fila("Ajustes contables (inventario y otros)", () => td(""), cfUsd(a.total_asientos)) + fila(`Total en la cuenta ${a.cuenta}`, () => td(""), cfUsd(a.total_contable)) : ""}
       ${sep}
       ${fila(`Ingreso diario · ${t.ingreso}`, d => td(d.futuro ? "–" : num(d.ingreso)), cfUsd(a.ingreso_mes), N)}
