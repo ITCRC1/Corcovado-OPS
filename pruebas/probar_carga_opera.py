@@ -545,6 +545,36 @@ def el_grupo_toma_el_itinerario_de_la_nota_de_su_PM(c):
     c.igual([o["tour"] for o in propia["operacion"]], ["SNORKEL"],
             "y conserva SUS tours, no los del grupo")
 
+    # EL ROOMING DE LA PM NO SE LE PONE A NADIE. Casi todo lo del grupo si es de cada
+    # habitacion —el itinerario, el punto, el regimen son los mismos para todos— pero la
+    # lista de nombres es del GRUPO ENTERO: copiarla dejaria a cada cuarto diciendo que
+    # duermen en el los cinco. Comprobado: con cinco nombres en la nota de la PM, las
+    # habitaciones 12, 13 y 17 acababan las tres con los mismos cinco, y encima pisando
+    # el rooming propio, que era el bueno. Quien duerme en que cuarto no esta en la nota.
+    CON_ROOMING = (NOTA_PM.replace("OPERACION:", "ROOMING:\n\n"
+                                   "Lawrence Portnoy 111111111\n"
+                                   "Alex Portnoy 222222222\n"
+                                   "Jennifer Gibbens 333333333\n\n"
+                                   "OPERACION:"))
+    import pdf_parser
+    c.igual(len(pdf_parser.leer_texto_de_reserva(CON_ROOMING).get("rooming") or []), 3,
+            "la nota de prueba SI trae tres nombres (si no, esto no probaria nada)")
+
+    suya = {"conf_no": "599046364", "room_no": "12", "block_code": "835457",
+            "arr_date": "11-11-26",
+            "rooming": [{"nombre": "Portnoy/Alex", "pasaporte": None}]}
+    om.aplicar_nota_del_bloque(suya, CON_ROOMING)
+    c.igual([g["nombre"] for g in suya["rooming"]], ["Portnoy/Alex"],
+            "la habitacion conserva SU rooming, no el de todo el grupo")
+    c.cierto(suya.get("itinerario_leido"),
+             "y aun asi recibe el itinerario del grupo, que si es suyo")
+
+    sin_nada = {"conf_no": "599046365", "room_no": "17", "block_code": "835457",
+                "arr_date": "11-11-26"}
+    om.aplicar_nota_del_bloque(sin_nada, CON_ROOMING)
+    c.igual(sin_nada.get("rooming"), None,
+            "y a la que no trae ninguno no se le inventan los del grupo")
+
 
 # ---------------------------------------------------------------------------
 # Los dos relojes: la pasada corta y el recorrido profundo

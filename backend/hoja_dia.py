@@ -17,6 +17,8 @@ a la vez.
 """
 import datetime
 import io
+import re
+import unicodedata
 
 import notas as _notas
 import notas_hoja as _mano
@@ -289,25 +291,78 @@ def columna_del_punto(nombre):
     return None
 
 
+SIN_NOMBRE = "(sin nombre"      # el marcador que pone el mapeo cuando Opera no lo trae
+
+
+def _persona(bruto):
+    """«Johnson/Derek» -> «Derek Johnson». Lo que no trae barra se deja como está.
+
+    SE APLICA A TODOS LOS NOMBRES, no solo al titular. Antes esta vuelta estaba metida
+    en la rama del titular, así que un acompañante que venía de Opera —que los entrega
+    como «Portnoy/Alex»— se imprimía con la barra puesta: «PORTNOY/ALEX» en la hoja que
+    se lee en el muelle.
+    """
+    texto = " ".join(str(bruto or "").split())
+    if "/" in texto:
+        apellido, nombre = texto.split("/", 1)
+        texto = f"{nombre.strip()} {apellido.strip()}".strip()
+    return texto
+
+
+def _llave_de_persona(nombre):
+    """Una llave para no escribir dos veces al mismo huésped.
+
+    No basta comparar el texto: el mismo huésped llega escrito de dos formas según la
+    fuente —«Johnson/Derek» de Opera y «Derek Johnson» del rooming del PDF—, y comparando
+    tal cual saldría dos veces en su propio renglón. Se compara el conjunto de palabras,
+    sin acentos ni mayúsculas, así que el orden deja de importar.
+    """
+    base = unicodedata.normalize("NFKD", str(nombre or "").upper())
+    base = "".join(c for c in base if not unicodedata.combining(c))
+    return tuple(sorted(p for p in re.split(r"[^A-Z0-9]+", base) if p))
+
+
 def _nombre_legible(acompanantes, principal, mayusculas=True):
-    """«Johnson/Derek» -> «DEREK JOHNSON», y los acompañantes unidos por Y.
+    """«Johnson/Derek» -> «DEREK JOHNSON», y los demás del cuarto unidos por Y.
 
     Es como lo escribe el lodge en su hoja —«DEREK JOHNSON Y ANDREA OGG»— y no es un
     capricho: quien la lee busca por el nombre de pila con el que saluda al huésped, no
     por el apellido del sistema.
+
+    EL TITULAR VA SIEMPRE, Y VA PRIMERO. Antes, si la reserva traía acompañantes se
+    escribían SOLO ellos y el titular desaparecía de su propio renglón. Con el rooming
+    del PDF no se notaba —ese lista a todo el cuarto, titular incluido— pero el rooming
+    de Opera son los `accompanyGuests`, o sea los OTROS. Medido con el grupo del 18 de
+    diciembre: la habitación 12 es de Lawrence Portnoy y la hoja decía «PORTNOY/ALEX»;
+    la 13 es de Jennifer Gibbens y decía «CLARK/THOMAS». Las sencillas salían bien, que
+    es lo que hacía difícil de ver el fallo: solo se equivocaba en las dobles.
+
+    Como las dos fuentes se mezclan, el titular puede venir TAMBIÉN en la lista: por eso
+    se compara con `_llave_de_persona` y no se repite.
 
     Con mayusculas=False devuelve «Derek Johnson y Andrea Ogg». Lo usa la página del spa,
     que la lee el huésped y no el staff: ahí las mayúsculas se leen como un grito. La
     COMPOSICIÓN es la misma a propósito —quién va en el cuarto y en qué orden— para que
     la hoja y el enlace no nombren a gente distinta.
     """
-    nombres = [n.strip() for n in (acompanantes or []) if n and n.strip()]
-    if not nombres:
-        if "/" in (principal or ""):
-            apellido, nombre = principal.split("/", 1)
-            nombres = [f"{nombre.strip()} {apellido.strip()}"]
-        elif principal:
-            nombres = [principal]
+    titular = _persona(principal)
+    # El marcador de «no hay nombre» no se escribe al lado de gente de verdad: ahí lo que
+    # falta es el titular, y ponerlo delante solo estorba a quien lee la fila.
+    cabeza = [] if titular.lower().startswith(SIN_NOMBRE) else [titular]
+
+    nombres, vistos = [], set()
+    for bruto in cabeza + list(acompanantes or []):
+        persona = _persona(bruto)
+        llave = _llave_de_persona(persona)
+        if not llave or llave in vistos:
+            continue
+        vistos.add(llave)
+        nombres.append(persona)
+    # Si lo único que había era el marcador, se escribe: una casilla vacía en la hoja no
+    # dice que Opera no trajo el nombre, parece un descuido de quien la imprimió.
+    if not nombres and titular:
+        nombres = [titular]
+
     if mayusculas:
         return " Y ".join(n.upper() for n in nombres)
     return " y ".join(n.title() for n in nombres)

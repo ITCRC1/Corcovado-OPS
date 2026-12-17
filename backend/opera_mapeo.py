@@ -787,7 +787,7 @@ def texto_de_las_notas(detalle):
     return "\n".join(partes)
 
 
-def incorporar_texto_de_nota(reserva, texto):
+def incorporar_texto_de_nota(reserva, texto, es_del_grupo=False):
     """Le mete a una reserva lo que dice un texto de nota, con el lector del PDF.
 
     Está aparte de `incorporar_detalle` para poder llamarlo con un texto que NO es el de
@@ -795,6 +795,14 @@ def incorporar_texto_de_nota(reserva, texto):
 
     Es aditivo: solo se copia lo que la nota SÍ trae, porque un campo vacío en la nota no
     debe borrar lo que ya había.
+
+    `es_del_grupo` dice que el texto viene de la PM y no de esta reserva. Casi todo lo del
+    grupo SÍ es de cada habitación —el itinerario, el punto de embarque, el régimen son
+    los mismos para todos— pero EL ROOMING NO: es la lista del grupo entero, y copiarla
+    le pondría a cada cuarto los nombres de todo el mundo. Comprobado: con cinco nombres
+    en la nota de la PM, las habitaciones 12, 13 y 17 acababan las tres diciendo que
+    dormían en ellas las mismas cinco personas, y encima pisando el rooming propio de la
+    habitación, que era el bueno. Quién duerme en qué cuarto no está en esa lista.
     """
     import pdf_parser
 
@@ -806,7 +814,7 @@ def incorporar_texto_de_nota(reserva, texto):
                   "guia_sugerido", "vinculo_texto", "block_code"):
         if leido_nota.get(clave):
             reserva[clave] = leido_nota[clave]
-    if leido_nota.get("rooming"):
+    if leido_nota.get("rooming") and not es_del_grupo:
         reserva["rooming"] = leido_nota["rooming"]
     if leido_nota.get("notas", "").strip():
         reserva["notas"] = leido_nota["notas"].strip()
@@ -992,7 +1000,7 @@ def aplicar_nota_del_bloque(reserva, texto):
     """
     if reserva.get("itinerario_leido"):
         return False
-    incorporar_texto_de_nota(reserva, texto)
+    incorporar_texto_de_nota(reserva, texto, es_del_grupo=True)
     reserva["nota_del_bloque"] = True
     # Y se rehace 'texto_completo', que es de donde el importador saca el régimen y las
     # amenidades. Se arma en `incorporar_detalle`, que ya corrió: sin rehacerlo aquí, la

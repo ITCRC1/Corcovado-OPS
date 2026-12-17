@@ -908,6 +908,97 @@ def el_horario_de_la_hoja_es_el_del_traslado_no_el_del_vuelo(c):
              f"y dice de QUE es esa hora (notas: «{sale['notas']}»)")
 
 
+def el_titular_no_desaparece_de_su_propio_renglon(c):
+    """EL FALLO QUE EL LODGE VIO con el grupo que entraba el 18 de diciembre: en la hoja,
+    las habitaciones dobles salian con el nombre del ACOMPAÑANTE y sin el del titular.
+
+    Medido contra Opera: la habitacion 12 es de Lawrence Portnoy y la hoja decia
+    «PORTNOY/ALEX»; la 13 es de Jennifer Gibbens y decia «CLARK/THOMAS». Las sencillas
+    salian bien, que es lo que hacia dificil de ver el fallo.
+
+    POR QUE PASABA. Hay DOS fuentes de rooming y no significan lo mismo:
+
+      · el del PDF    — lista a TODO el cuarto, titular incluido.
+      · el de Opera   — son los `accompanyGuests`, o sea los OTROS.
+
+    La hoja escribia solo el rooming cuando lo habia, lo que es correcto para la primera
+    fuente y borra al titular con la segunda. Y de paso, el «Apellido/Nombre» solo se
+    daba vuelta para el titular, asi que el acompañante salia con la barra puesta.
+    """
+    import hoja_dia
+    conn = comun.base_limpia()
+    try:
+        cur = conn.cursor()
+        # El rooming cuelga de la reserva, asi que las reservas van primero.
+        for conf, hab, titular, adl in (("870001", "12", "Portnoy/Lawrence", 2),
+                                        ("870002", "13", "Johnson/Derek", 2),
+                                        ("870003", "17", "Werner/Nick", 1)):
+            cur.execute(
+                "INSERT INTO reserva (conf_no, room_no, nombre_principal, arr_date, "
+                "adl, chl, res_status) VALUES (?,?,?,?,?,0,'POR INGRESAR')",
+                (conf, hab, titular, ddmmyy(HOY), adl))
+        # 870001 — como lo entrega OPERA: el rooming trae SOLO al acompañante.
+        cur.execute("INSERT INTO huesped (conf_no, nombre_completo) VALUES (?,?)",
+                    ("870001", "Portnoy/Alex"))
+        # 870002 — como lo entrega el PDF: el rooming trae al titular TAMBIEN, y escrito
+        # al derecho. No se puede repetir en la casilla por venir dos veces.
+        for n in ("Derek Johnson", "Andrea Ogg"):
+            cur.execute("INSERT INTO huesped (conf_no, nombre_completo) VALUES (?,?)",
+                        ("870002", n))
+        conn.commit()
+    except Exception:
+        conn.close()
+        raise
+
+    resumen = {
+        "ingresos": [
+            {"conf_no": "870001", "room_no": "12",
+             "nombre_principal": "Portnoy/Lawrence", "adl": 2, "chl": 0},
+            {"conf_no": "870002", "room_no": "13",
+             "nombre_principal": "Johnson/Derek", "adl": 2, "chl": 0},
+            {"conf_no": "870003", "room_no": "17",
+             "nombre_principal": "Werner/Nick", "adl": 1, "chl": 0},
+        ],
+        "salidas": [], "en_casa": [], "tours": [], "puntos": [],
+        "total_ingresos": 3, "pax_ingresos": 5, "total_salidas": 0, "pax_salidas": 0,
+        "total_en_casa": 0, "pax_en_casa": 0, "pax_desayunos": 5,
+    }
+    try:
+        d = hoja_dia.definicion(conn, HOY.isoformat(), resumen)
+    finally:
+        # Cerrarla SIEMPRE: en Windows, una conexion que queda abierta por una excepcion
+        # bloquea el archivo y hace fallar a las pruebas siguientes con WinError 32, por
+        # un motivo que no tiene nada que ver con ellas.
+        conn.close()
+    por_hab = {f["hab"]: f["huesped"] for f in d["filas"]}
+
+    c.igual(por_hab.get("12"), "LAWRENCE PORTNOY Y ALEX PORTNOY",
+            "el titular va primero y el acompañante detras, los dos dados vuelta")
+    c.cierto("/" not in (por_hab.get("12") or ""),
+             "y ningun nombre se imprime con la barra de Opera")
+    c.igual(por_hab.get("13"), "DEREK JOHNSON Y ANDREA OGG",
+            "con el rooming del PDF sale igual que siempre: el titular NO se repite")
+    c.igual(por_hab.get("17"), "NICK WERNER", "una sencilla sigue saliendo igual")
+
+    # LOS CASOS SUELTOS de la funcion, que es la que comparten la hoja y el enlace del spa.
+    c.igual(hoja_dia._nombre_legible(["Portnoy/Alex"], "Portnoy/Lawrence",
+                                     mayusculas=False),
+            "Lawrence Portnoy Y Alex Portnoy".replace(" Y ", " y "),
+            "en minusculas, para la pagina que lee el huesped")
+    # El mismo huesped escrito de las dos formas no sale dos veces.
+    c.igual(hoja_dia._nombre_legible(["Derek Johnson"], "Johnson/Derek"),
+            "DEREK JOHNSON", "«Johnson/Derek» y «Derek Johnson» son el mismo")
+    c.igual(hoja_dia._nombre_legible(["JOHNSON/DEREK"], "Johnson/Derek"),
+            "DEREK JOHNSON", "ni aunque cambien las mayusculas")
+    # Sin nombre en Opera: si hay alguien de verdad, el marcador no se escribe al lado.
+    c.igual(hoja_dia._nombre_legible(["Ogg/Andrea"], "(sin nombre en Opera)"),
+            "ANDREA OGG", "el marcador no estorba cuando hay un nombre de verdad")
+    c.igual(hoja_dia._nombre_legible([], "(sin nombre en Opera)"),
+            "(SIN NOMBRE EN OPERA)",
+            "pero si no hay ninguno se dice, en vez de dejar la casilla vacia")
+    c.igual(hoja_dia._nombre_legible([], ""), "", "sin nada, nada")
+
+
 def una_habitacion_que_cambia_de_huesped_no_mezcla_sus_horas(c):
     """EL FALLO QUE EL LODGE VIO: la habitacion 04 del 8 de noviembre salia con su vuelo
     de las 9:10 en las notas y las 11:30 del OTRO huesped en el horario.
@@ -1195,6 +1286,7 @@ PRUEBAS = [
     la_hoja_del_dia_sale_en_pdf_y_en_excel,
     la_hoja_del_dia_enseña_los_DOS_tours_del_mismo_dia,
     el_horario_de_la_hoja_es_el_del_traslado_no_el_del_vuelo,
+    el_titular_no_desaparece_de_su_propio_renglon,
     una_habitacion_que_cambia_de_huesped_no_mezcla_sus_horas,
     la_hoja_del_dia_deja_fuera_las_notas_de_plata,
     una_alerta_de_opera_llega_a_la_hoja_del_dia,
