@@ -95,6 +95,48 @@
     .cf-pantalla input, .cf-pantalla select, .cf-pantalla textarea { font-size: calc(var(--t-sm) * var(--escala)) !important; }
     .cf-pantalla .filterbar { font-size: calc(var(--t-sm) * var(--escala)); }
   }
+  /* EL ENCABEZADO DE FINANZAS (owner, 2026-12-16: «ordenemos más profesional esta área»).
+     Un solo bloque con tres renglones que antes eran tres tiras de botones iguales: arriba
+     qué se está mirando (título y filtros), en el medio las pestañas —subrayadas, para que
+     no se confundan con botones que hacen algo— y abajo de dónde salen los datos. */
+  .cf-cab { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-md); margin: 0 0 14px; }
+  .cf-fila { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px 14px; padding: 12px 16px; }
+  .cf-fila .title { line-height: 38px; margin: 0; }
+  .cf-filtros { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; margin-left: auto; }
+  .cf-campo { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .cf-campo > span { font-size: calc(12px * var(--escala)); font-weight: 600; color: var(--muted); line-height: 1.2; }
+  .cf-cab select, .cf-cab .cf-fila .btn { height: 38px; min-height: 38px; padding: 0 12px; border-radius: var(--r-sm); margin: 0; }
+  .cf-campo select { background: var(--card); max-width: 100%; }
+  .cf-tabs { display: flex; align-items: stretch; overflow-x: auto; scrollbar-width: none;
+    border-top: 1px solid var(--border); padding: 0 8px; }
+  .cf-tabs::-webkit-scrollbar { display: none; }
+  .cf-grupo { display: flex; flex: 0 0 auto; }
+  .cf-grupo + .cf-grupo::before { content: ""; align-self: center; width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
+  .cf-grupo.cf-config { margin-left: auto; }
+  .cf-tab { appearance: none; background: none; border: 0; border-bottom: 3px solid transparent; border-top: 3px solid transparent;
+    padding: 9px 10px; font-size: calc(var(--t-sm) * var(--escala)); font-weight: 600; color: var(--muted);
+    white-space: nowrap; cursor: pointer; }
+  .cf-tab:hover { color: var(--forest-dark); background: var(--sand); }
+  .cf-tab:focus-visible { outline: 2px solid var(--forest); outline-offset: -2px; }
+  .cf-tab[aria-selected="true"] { color: var(--forest-dark); border-bottom-color: var(--forest); }
+  /* Las tres hojas de costo van RELLENAS de color, cada una el suyo (owner, 2026-12-16:
+     «ponle color a Food cost, Beverage cost y Food Cost Cafetería para que se vean
+     distintos… relleno de color»). La elegida se oscurece y lleva un aro. */
+  .cf-tab.cf-food { --c: #B4551B; --o: #7E3609; } .cf-tab.cf-bev { --c: #2B66B0; --o: #173F73; } .cf-tab.cf-emp { --c: #0F7C7A; --o: #074F4D; }
+  .cf-tab.cf-food, .cf-tab.cf-bev, .cf-tab.cf-emp { color: #fff; background: var(--c); border: 0; border-radius: var(--r-sm); margin: 7px 5px; padding: 6px 13px; }
+  .cf-tab.cf-food:hover, .cf-tab.cf-bev:hover, .cf-tab.cf-emp:hover { background: var(--o); }
+  .cf-tab.cf-food[aria-selected="true"], .cf-tab.cf-bev[aria-selected="true"], .cf-tab.cf-emp[aria-selected="true"] {
+    background: var(--o); box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--o); }
+  .cf-estado { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; padding: 8px 16px;
+    border-top: 1px solid var(--border); background: #FBFAF6; border-radius: 0 0 var(--r-md) var(--r-md);
+    font-size: calc(13px * var(--escala)); color: var(--muted); }
+  .cf-estado b { font-weight: 600; color: var(--text); }
+  .cf-punto { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .cf-punto.actual { background: var(--encasa-filo); } .cf-punto.precierre { background: var(--warn-filo); }
+  .cf-punto.forecast { background: transparent; box-shadow: inset 0 0 0 2px var(--muted); }
+  .cf-estado details { margin-left: auto; }
+  .cf-estado details[open] { flex-basis: 100%; margin-left: 0; }
+  .cf-estado summary { cursor: pointer; font-weight: 600; color: var(--forest); }
   .topbar { display:flex; align-items:center; justify-content:space-between;
     background: var(--forest); padding: 12px 24px; position:relative; }
   /* Franja fotográfica delgada: presencia de marca sin estorbar la lectura */
@@ -545,6 +587,11 @@
     nav button, .btn, .stat { -webkit-tap-highlight-color: transparent; }
     input, select, textarea { font-size: 16px !important; }
     .filterbar input, .filterbar select { padding: 8px 10px; }
+    /* Encabezado de Controles diarios financieros: filtros a lo ancho y dedos grandes. */
+    .cf-fila { padding: 10px 12px; } .cf-filtros { margin-left: 0; width: 100%; }
+    .cf-campo { flex: 1 1 130px; } .cf-campo.cf-depto { flex-basis: 100%; }
+    .cf-cab select, .cf-cab .cf-fila .btn { height: 44px; min-height: 44px; }
+    .cf-tab { padding: 11px 12px; } .cf-estado { padding: 8px 12px; } .cf-estado details { margin-left: 0; }
 
     .card { padding: 14px 12px; border-radius: var(--r-md); }
     .modal-fondo { padding: 12px 8px calc(80px + env(safe-area-inset-bottom)); }
@@ -8563,13 +8610,16 @@ function cfPuedeAyb(sub) {
 function pintarControlesFin() {
   const s = window._cf, r = s.res, d = s.det;
   const hoy = new Date();
-  const subs = [["resumen", "Resumen"], ["semanas", "Semanas (pace)"], ["opex", (r && (r.departamentos.find(z => z.dept === s.dept) || {}).costo) ? "Checkbook (costo + OPEX)" : "OPEX Checkbook"],
-    ["headcount", "Headcount"], ["horario", "Labour schedule"], ["plan", "Plan mensual"]];
-  if (cfPuedeAyb()) subs.push(["food", "Food cost"], ["bev", "Beverage cost"]);
-  if (cfPuedeAyb("emp")) subs.push(["emp", "Employee food cost"]);
-  if (CF_IND[s.dept]) subs.push(["ind", CF_IND[s.dept].titulo]);
-  subs.push(["ocupacion", "Ocupación del mes"]);
-  if (r && r.es_admin) subs.push(["asignar", "Asignar departamentos"]);
+  // Las pestañas van por tema, con una raya fina entre temas: cómo voy, la plata, la
+  // gente y el hotel. La de administrar va aparte, al final: no es un reporte.
+  const plata = [["opex", (r && (r.departamentos.find(z => z.dept === s.dept) || {}).costo) ? "Checkbook (costo + OPEX)" : "OPEX Checkbook"], ["plan", "Plan mensual"]];
+  if (cfPuedeAyb()) plata.push(["food", "Food cost"], ["bev", "Beverage cost"]);
+  if (cfPuedeAyb("emp")) plata.push(["emp", "Employee food cost"]);
+  if (CF_IND[s.dept]) plata.push(["ind", CF_IND[s.dept].titulo]);
+  const grupos = [[["resumen", "Resumen"], ["semanas", "Semanas (pace)"]], plata,
+    [["headcount", "Headcount"], ["horario", "Labour schedule"]], [["ocupacion", "Ocupación del mes"]]];
+  if (r && r.es_admin) grupos.push([["asignar", "Asignar departamentos"]]);
+  const subs = grupos.flat();
   // Una sub-pestaña recordada que este usuario no tiene (p. ej. otra persona en el mismo
   // navegador) vuelve al Resumen.
   if (r && !subs.some(([k]) => k === s.sub)) s.sub = "resumen";
@@ -8597,28 +8647,22 @@ function pintarControlesFin() {
   const up = r && r.ultimo_precierre;
   document.getElementById("app").innerHTML = `
     <div class="panel cf-pantalla${s.menu ? " cf-con-menu" : ""}">
-      <p class="title solo-movil">Controles diarios financieros</p>
-      <div class="filterbar" style="margin:0 0 8px;">
-        <button class="btn cf-menu" onclick="cfMenu()" title="Muestra u oculta las demás pantallas">${s.menu ? "✕ Ocultar menú" : "☰ Menú principal"}</button>
-        <p class="title solo-escritorio" style="margin:0 8px 0 4px;">Controles diarios financieros</p>
-        <select onchange="cfCambiar('anio', this.value)">${[hoy.getFullYear() - 1, hoy.getFullYear(), hoy.getFullYear() + 1].map(a => `<option ${a === s.anio ? "selected" : ""}>${a}</option>`).join("")}</select>
-        <select onchange="cfCambiar('dept', this.value)" style="min-width:220px;">${(r ? r.departamentos : []).map(x => `<option value="${escaparAtributo(x.dept)}" ${x.dept === s.dept ? "selected" : ""}>${escaparHTML(x.dept)} · ${escaparHTML(x.nombre)}</option>`).join("")}</select>
-        <select onchange="cfCambiar('mes', this.value)">${CF_MESES_L.map((m, i) => `<option value="${i + 1}" ${i + 1 === s.mes ? "selected" : ""}>${m}${CF_ORIGEN[cfOrigenMes(r, i + 1)]}</option>`).join("")}</select>
-        <button class="btn" onclick="cfRefrescar()" ${s.refrescando || s.cargando ? "disabled" : ""} title="Vuelve a leer FinPlan y el Daily Report ahora">${s.refrescando ? "Actualizando…" : "↻ Actualizar"}</button>
-        ${s.leido && !s.refrescando ? `<span class="subtitle" style="align-self:center;">leído a las ${s.leido.toLocaleTimeString("es-CR", { hour: "numeric", minute: "2-digit" })}</span>` : ""}
-      </div>
-      <div class="filterbar" style="margin:0 0 8px;">
-        ${subs.map(([k, t]) => `<button class="btn${s.sub === k ? " btn-primary" : ""}" onclick="cfCambiar('sub','${k}')">${t}</button>`).join("")}
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:2px 18px;margin:0 0 12px;">
-          ${r && (r.meses_reales || []).length ? `<p class="subtitle" style="font-weight:600;">${(() => {
-            const act = r.meses_reales.filter(m => cfOrigenMes(r, m) === "actual"), fc = r.meses_forecast || [];
-            const rango = ms => ms.length ? (ms.length > 1 ? `${CF_MESES_L[ms[0] - 1]}–${CF_MESES_L[ms[ms.length - 1] - 1]}` : CF_MESES_L[ms[0] - 1]) : "";
-            return [act.length ? `Cerrado (ACTUAL): ${rango(act)}` : "", fc.length ? `Forecast${r.forecast ? " " + escaparHTML(r.forecast.version || "") : ""} (meses abiertos): ${rango(fc)}` : "",
-              cfMesesPrecierre(r).length ? `Pre-Cierre: ${cfMesesPrecierre(r).map(m => CF_MESES_L[m - 1]).join(" y ")}` : ""].filter(Boolean).join(" · ");
-          })()}</p>` : ""}
-          ${up ? `<p class="subtitle" style="font-weight:600;">Gasto real al Pre-Cierre de ${CF_MESES_L[up.mes - 1]}${up.subido ? ` subido el ${new Date(up.subido).toLocaleDateString("es-CR", { weekday: "long", day: "numeric", month: "long" })}` : ""}${up.estado !== "pasado_a_final" ? " · el mes está a medias hasta el cierre" : ""}.</p>` : ""}
-          <details class="subtitle"><summary style="cursor:pointer;">¿Contra qué se compara?</summary><p class="subtitle" style="margin:4px 0 0;">${r && r.presupuesto ? `Contra el Budget ${r.presupuesto.anio} · ${escaparHTML(r.presupuesto.version || "")}. ` : ""}La plata que se controla acá es OPEX (7xxx): lo que puede gastar = la parte fija del Budget + la parte variable ajustada por la ocupación. La planilla se controla por headcount y el costo de ventas por su food/beverage cost.</p></details>
+      <div class="cf-cab">
+        <div class="cf-fila">
+          <button class="btn cf-menu" onclick="cfMenu()" title="Muestra u oculta las demás pantallas">${s.menu ? "✕ Ocultar menú" : "☰ Menú principal"}</button>
+          <p class="title">Controles diarios financieros</p>
+          <div class="cf-filtros">
+            <label class="cf-campo cf-depto"><span>Departamento</span><select onchange="cfCambiar('dept', this.value)">${(r ? r.departamentos : []).map(x => `<option value="${escaparAtributo(x.dept)}" ${x.dept === s.dept ? "selected" : ""}>${escaparHTML(x.dept)} · ${escaparHTML(x.nombre)}</option>`).join("")}</select></label>
+            <label class="cf-campo"><span>Mes</span><select onchange="cfCambiar('mes', this.value)">${CF_MESES_L.map((m, i) => `<option value="${i + 1}" ${i + 1 === s.mes ? "selected" : ""}>${m}${CF_ORIGEN[cfOrigenMes(r, i + 1)]}</option>`).join("")}</select></label>
+            <label class="cf-campo"><span>Año</span><select onchange="cfCambiar('anio', this.value)">${[hoy.getFullYear() - 1, hoy.getFullYear(), hoy.getFullYear() + 1].map(a => `<option ${a === s.anio ? "selected" : ""}>${a}</option>`).join("")}</select></label>
+            <div class="cf-campo"><span>${s.leido && !s.refrescando ? `Leído a las ${s.leido.toLocaleTimeString("es-CR", { hour: "numeric", minute: "2-digit" })}` : "Datos de FinPlan"}</span>
+              <button class="btn" onclick="cfRefrescar()" ${s.refrescando || s.cargando ? "disabled" : ""} title="Vuelve a leer FinPlan y el Daily Report ahora">${s.refrescando ? "Actualizando…" : "↻ Actualizar"}</button></div>
+          </div>
+        </div>
+        <div class="cf-tabs" role="tablist" aria-label="Reportes">
+          ${grupos.map(g => `<div class="cf-grupo${g[0][0] === "asignar" ? " cf-config" : ""}" role="presentation">${g.map(([k, t]) => `<button class="cf-tab${CF_AYB[k] ? " cf-" + k : ""}" role="tab" aria-selected="${s.sub === k}" onclick="cfCambiar('sub','${k}')">${t}</button>`).join("")}</div>`).join("")}
+        </div>
+        ${cfEstadoDatos(r)}
       </div>
       ${s.sub === "emp" ? "" : cfComidaPorEmpleado(r, d)}
       <div id="cf-comps"></div>
@@ -8626,6 +8670,26 @@ function pintarControlesFin() {
       ${cuerpo}
     </div>`;
   cfPintarComps("cf-comps");
+  // En el teléfono las pestañas se deslizan: la elegida siempre queda a la vista.
+  const barra = document.querySelector(".cf-tabs"), activa = barra && barra.querySelector('[aria-selected="true"]');
+  if (activa) barra.scrollLeft = activa.getBoundingClientRect().left - barra.getBoundingClientRect().left - 40;
+}
+
+// De dónde salen los datos de la pantalla: qué meses son finales, cuáles Pre-Cierre y
+// cuáles Forecast. Era un párrafo en negrita; con un punto de color se lee de un vistazo.
+function cfEstadoDatos(r) {
+  if (!r) return "";
+  const up = r.ultimo_precierre, reales = r.meses_reales || [];
+  const act = reales.filter(m => cfOrigenMes(r, m) === "actual"), fc = r.meses_forecast || [], pc = cfMesesPrecierre(r);
+  const rango = ms => ms.length > 1 ? `${CF_MESES_L[ms[0] - 1]}–${CF_MESES_L[ms[ms.length - 1] - 1]}` : CF_MESES_L[ms[0] - 1];
+  const dato = (clase, rotulo, texto) => `<span><i class="cf-punto ${clase}"></i>${rotulo}: <b>${texto}</b></span>`;
+  return `<div class="cf-estado">
+          ${act.length ? dato("actual", "Cerrado (ACTUAL)", rango(act)) : ""}
+          ${pc.length ? dato("precierre", "Pre-Cierre", pc.map(m => CF_MESES_L[m - 1]).join(" y ")) : ""}
+          ${fc.length ? dato("forecast", `Forecast${r.forecast ? " " + escaparHTML(r.forecast.version || "") : ""} (meses abiertos)`, rango(fc)) : ""}
+          ${up ? `<span>Pre-Cierre de ${CF_MESES_L[up.mes - 1]}${up.subido ? ` subido el ${new Date(up.subido).toLocaleDateString("es-CR", { weekday: "long", day: "numeric", month: "long" })}` : ""}${up.estado !== "pasado_a_final" ? " · el mes está a medias hasta el cierre" : ""}</span>` : ""}
+          <details><summary>¿Contra qué se compara?</summary><p class="subtitle" style="margin:4px 0 0;">${r && r.presupuesto ? `Contra el Budget ${r.presupuesto.anio} · ${escaparHTML(r.presupuesto.version || "")}. ` : ""}La plata que se controla acá es OPEX (7xxx): lo que puede gastar = la parte fija del Budget + la parte variable ajustada por la ocupación. La planilla se controla por headcount y el costo de ventas por su food/beverage cost.</p></details>
+        </div>`;
 }
 
 // ─────────── Resumen ───────────
