@@ -87,6 +87,13 @@
     .container:has(.cf-pantalla:not(.cf-con-menu)) > nav { display: none; }
     .container:has(.cf-pantalla) > nav { margin-bottom: 12px; }
     .btn.cf-menu { display: inline-block; }
+    /* La letra de finanzas, más grande (owner, 2026-12-16: «toda, un poco más grande… se ve
+       todo pequeño»). Se cambian los escalones, no --escala, para que el botón A de la
+       barra siga funcionando encima de esto. */
+    .cf-pantalla { --t-xs: 14px; --t-sm: 15px; --t-md: 16.5px; --t-lg: 20px; --t-xl: 22px;
+      font-size: calc(var(--t-sm) * var(--escala)); }
+    .cf-pantalla input, .cf-pantalla select, .cf-pantalla textarea { font-size: calc(var(--t-sm) * var(--escala)) !important; }
+    .cf-pantalla .filterbar { font-size: calc(var(--t-sm) * var(--escala)); }
   }
   .topbar { display:flex; align-items:center; justify-content:space-between;
     background: var(--forest); padding: 12px 24px; position:relative; }
