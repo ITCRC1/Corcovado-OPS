@@ -94,6 +94,29 @@ CREATE TABLE IF NOT EXISTS capitan (
     activo INTEGER NOT NULL DEFAULT 1
 );
 
+-- Catálogo de transporte TERRESTRE.
+--
+-- SOLO SE USA POR DRAKE, y la razón es física: por Sierpe el bote llega al muelle y de
+-- ahí el huésped sigue por carretera en un viaje que arma la agencia; por Drake el bote
+-- toca la playa de Agujitas y queda un trecho hasta la pista que alguien del lodge tiene
+-- que manejar. Ese trecho se acordaba por radio y no quedaba escrito en ninguna parte,
+-- así que quien leía la hoja del día no sabía quién iba a recoger.
+--
+-- Mismo formato que el catálogo de capitanes y por el mismo motivo: son quienes se
+-- asignan a una corrida y que un día dejan de estar. Por eso 'activo' en vez de
+-- borrarlos — una corrida vieja seguiría nombrando a quien ya no trabaja aquí, y el
+-- histórico tiene que poder leerse.
+--
+-- 'propio' distingue al del lodge del que pone otro. EXTERNO no es una persona sino la
+-- respuesta «no lo ponemos nosotros», igual que en el catálogo de botes: hay que poder
+-- decirlo, porque dejarlo sin asignar significa otra cosa —que nadie lo ha resuelto
+-- todavía— y en el muelle esas dos cosas se ejecutan distinto.
+CREATE TABLE IF NOT EXISTS transporte_terrestre (
+    nombre TEXT PRIMARY KEY,
+    propio INTEGER NOT NULL DEFAULT 1,
+    activo INTEGER NOT NULL DEFAULT 1
+);
+
 -- Catálogo de amenidades y su tarea automática asociada
 CREATE TABLE IF NOT EXISTS amenidad_catalogo (
     nombre TEXT PRIMARY KEY,

@@ -3790,6 +3790,96 @@ function seccionTraslados(d) {
     </div>`;
 }
 
+// ---------- EL TRECHO DE TIERRA DE DRAKE ----------
+//
+// Lo pidió el lodge: «crear un apartado en la parte final, con el mismo formato y la
+// misma información ya existente, que maneje las salidas y entradas de Drake... con la
+// función de designar el transporte terrestre (con la opción Jonathan o externo)...
+// este solo sería para la parte de Drake, no aplica para Sierpe».
+//
+// NO ES OTRA LISTA DE CORRIDAS: son LAS MISMAS de arriba, filtradas a Drake. Se dibujan
+// desde `d.corridas`, el mismo dato de la misma llamada, así que no hay forma de que
+// esta tabla y aquella digan cosas distintas sobre la misma corrida. Si esto pidiera lo
+// suyo por su cuenta, el día que una se recargara y la otra no, la pantalla mostraría
+// dos versiones del mismo viaje.
+//
+// VA AL FINAL Y NO INTERCALADO en la tabla de botes, y eso fue lo que pidió el lodge: la
+// tabla de arriba se lee entera todos los días para repartir botes y tripulación, y una
+// columna que solo aplica a la mitad de sus renglones —Sierpe no lleva— le mete una
+// casilla vacía a la otra mitad. Aquí abajo solo están las que sí llevan.
+function seccionTerrestre(d) {
+  if (!d || !d.corridas) return "";          // el fallo ya lo dice la sección de arriba
+  const puedo = puedeEscribir("transporte");
+  // La regla de QUIÉN LLEVA TERRESTRE la decide el servidor (traslados.lleva_terrestre) y
+  // viaja en cada corrida. Repetirla aquí sería tener dos definiciones de lo mismo: el
+  // día que cambiara una, la pantalla ofrecería la casilla donde el servidor la rechaza.
+  const suyas = (d.corridas || []).filter(c => c.lleva_terrestre);
+  const R = d.resumen || {};
+
+  if (!suyas.length) {
+    return `
+      <div style="margin-top:22px;padding-top:12px;border-top:1px solid var(--border);">
+        <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:0 0 4px;">
+          🚐 Transporte terrestre · Drake</p>
+        <p class="empty" style="padding:14px 12px;">Nadie entra ni sale por Drake en estas fechas.
+          <small>Solo las corridas de Drake llevan transporte terrestre: por Sierpe el viaje por carretera lo pone la agencia.</small></p>
+      </div>`;
+  }
+
+  const opcT = (actual) => `<option value="">Sin asignar</option>` + (d.terrestres || [])
+    .map(t => `<option value="${escaparHTML(t.nombre)}"${t.nombre === actual ? " selected" : ""}>${escaparHTML(t.nombre)}</option>`).join("")
+    // Si lo guardado ya no está en el catálogo —se apagó a alguien que tenía corridas
+    // puestas—, se ofrece igual y seleccionado. Sin esto el selector se dibujaría en
+    // «Sin asignar» y el primer clic en cualquier otra cosa borraría en silencio lo que
+    // alguien ya había acordado.
+    + ((actual && !(d.terrestres || []).some(t => t.nombre === actual))
+        ? `<option value="${escaparHTML(actual)}" selected>${escaparHTML(actual)} (ya no está en el catálogo)</option>` : "");
+
+  const fila = (c) => {
+    const k = [c.fecha, c.tipo, c.punto, c.hora].map(x => encodeURIComponent(x)).join("|");
+    const quienes = c.huespedes.map(h =>
+      `${escaparHTML(h.room_no || "?")} ${escaparHTML((h.nombre || "").split(",")[0])}`).join(" · ");
+    const e = etiquetaDeCorrida(c);
+    return `<tr class="${e.fila}">
+      <td>${escaparHTML(c.fecha)}</td>
+      <td>${e.html}</td>
+      <td>${c.hora
+            ? escaparHTML(c.hora)
+            : `<span style="color:var(--warn-text);font-size:calc(var(--t-xs) * var(--escala));">${escaparHTML(c.hora_origen || "sin hora")}</span>`}</td>
+      <td>${c.huespedes.length} hab.
+        <br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${quienes}</span></td>
+      <td style="text-align:right;font-variant-numeric:tabular-nums;"><strong>${c.pax}</strong></td>
+      <td>${escaparHTML(c.bote_nombre || "—")}</td>
+      <td>${puedo
+            ? `<select onchange="asignarTraslado('${k}','terrestre',this.value)">${opcT(c.terrestre_nombre)}</select>`
+            : escaparHTML(c.terrestre_nombre || "Sin asignar")}</td>
+    </tr>`;
+  };
+
+  return `
+    <div style="margin-top:22px;padding-top:12px;border-top:1px solid var(--border);">
+      <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:0 0 2px;">
+        🚐 Transporte terrestre · Drake
+        <span style="font-weight:400;font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);">
+          · ${suyas.length} corrida${suyas.length === 1 ? "" : "s"} · ${R.pax_drake || 0} pax</span>
+        ${R.sin_terrestre ? `<span style="color:var(--warn-text);font-size:calc(var(--t-sm) * var(--escala));"> · ${R.sin_terrestre} sin asignar</span>` : ""}
+      </p>
+      <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 8px;">
+        Quién hace el trecho de la playa de Agujitas a la pista. Son las mismas corridas
+        de arriba, solo las de Drake: por Sierpe el viaje por carretera lo pone la
+        agencia. Lo que se elija aquí sale en la columna <strong>TERRESTRE</strong> de la
+        hoja del día.
+      </p>
+      <table style="font-size:calc(var(--t-sm) * var(--escala));">
+        <tr><th style="width:88px;">Fecha</th><th style="width:64px;">Dir.</th>
+            <th style="width:64px;">Hora</th><th>Habitaciones</th>
+            <th style="width:50px;text-align:right;">Pax</th>
+            <th style="width:110px;">Bote</th><th style="width:150px;">Terrestre</th></tr>
+        ${suyas.map(fila).join("")}
+      </table>
+    </div>`;
+}
+
 async function asignarTraslado(clave, campo, valor, volver) {
   const [fecha, tipo, punto, hora] = clave.split("|").map(decodeURIComponent);
   const cuerpo = { fecha, tipo, punto, hora };
@@ -3804,7 +3894,7 @@ async function asignarTraslado(clave, campo, valor, volver) {
   }
   const d = await res.json();
   const COMO_SE_LLAMA = { guia: "Guía", bote: "Bote", capitan: "Capitán",
-                          ayudante: "Ayudante" };
+                          ayudante: "Ayudante", terrestre: "Transporte terrestre" };
   // El guía se le pone al grupo entero (lo pidió el lodge), así que hay que DECIR a qué
   // otras habitaciones acaba de ir: si no, alguien lo vuelve a poner una por una, o
   // peor, no se entera de que le cambió el guía a una que ya tenía otro.
@@ -5076,6 +5166,11 @@ async function loadTransporte(fecha, desde, hasta) {
           ${p.falta_entrada ? bloquePendiente(p, "entrada", p.arr_date, p.punto_entrada_sin_confirmar) : ""}
           ${p.falta_salida ? bloquePendiente(p, "salida", p.dep_date, p.punto_salida_sin_confirmar) : ""}
         `).join("")}` : ""}
+
+      <!-- EL TRECHO DE TIERRA DE DRAKE. Al final, como lo pidió el lodge, y por encima
+           de Combustible: esto es parte del movimiento del día y se asigna cada mañana;
+           las boletas de diésel son una función aparte que se usa de vez en cuando. -->
+      ${seccionTerrestre(tras)}
 
       <!-- COMBUSTIBLE: una función adicional, no una pantalla dentro de la pantalla.
            Lo pidió el lodge así —«no quiero que sea tan invasivo, más como una función

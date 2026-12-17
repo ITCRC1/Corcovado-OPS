@@ -39,6 +39,32 @@ PUNTOS = ("Sierpe", "Drake")
 # que no es ni la llegada ni la salida del huésped. Ver boat_transfer.py.
 TIPOS = ("entrada", "salida", "extra")
 
+# EL TRECHO DE TIERRA, Y POR QUÉ SOLO POR DRAKE
+# ---------------------------------------------
+# Lo pidió el lodge: «que maneje las salidas y entradas de Drake... con la función de
+# designar el transporte terrestre (con la opción Jonathan o externo)... este solo sería
+# para la parte de Drake, no aplica para Sierpe».
+#
+# Y la razón es física, no una preferencia: por Drake el bote toca la playa de Agujitas y
+# queda un trecho hasta la pista que hay que manejar. Por Sierpe el bote llega al muelle
+# y lo que sigue es un viaje por carretera que arma la agencia — el lodge no pone ese
+# carro, así que una casilla para designarlo sería una casilla que nadie puede llenar, y
+# una casilla vacía en una hoja operativa se lee como un trabajo pendiente.
+#
+# El BT tampoco lleva: es un bote apartado para engancharse con otro operador a una hora
+# concreta, y quien lo recoge al otro lado es ese operador.
+PUNTO_CON_TERRESTRE = "Drake"
+
+
+def lleva_terrestre(corrida):
+    """Si a esta corrida se le puede designar transporte terrestre.
+
+    En UNA función para que la pantalla, la hoja del día y el servidor estén de acuerdo:
+    si cada una decidiera por su cuenta, una ofrecería la casilla donde otra la ignora.
+    """
+    return (corrida.get("tipo") in ("entrada", "salida")
+            and corrida.get("punto") == PUNTO_CON_TERRESTRE)
+
 # La corrida de los que todavía no tienen hora. No se esconden: son justamente los que
 # hay que resolver, y una lista que solo muestre a los que ya tienen hora esconde el
 # trabajo que queda. Es la misma razón por la que la lista de vuelos del portal muestra
@@ -264,7 +290,7 @@ def asignaciones(conn, fechas=None):
 
 
 def asignar(conn, fecha, tipo, punto, hora, guia=None, bote=None, nota=None,
-            capitan=None, ayudante=None):
+            capitan=None, ayudante=None, terrestre=None):
     """Guarda quién lleva una corrida. Devuelve (ok, problema).
 
     Se distingue "no me mandaron el dato" de "lo dejaron en Sin asignar", igual que en
@@ -299,6 +325,14 @@ def asignar(conn, fecha, tipo, punto, hora, guia=None, bote=None, nota=None,
     nuevo_capitan = None if capitan is None else (capitan.strip() or None)
     nuevo_ayudante = None if ayudante is None else (ayudante.strip() or None)
     nueva_nota = None if nota is None else (nota.strip()[:300] or None)
+    nuevo_terrestre = None if terrestre is None else (terrestre.strip() or None)
+
+    # EL TRECHO DE TIERRA SOLO EXISTE POR DRAKE. Se rechaza en vez de guardarlo callando:
+    # una corrida de Sierpe con un chofer apuntado saldría con él en la hoja del día, y
+    # alguien iría a esperar a un muelle donde ese viaje no se hace. Ver lleva_terrestre.
+    if nuevo_terrestre and not lleva_terrestre({"tipo": tipo, "punto": p}):
+        return None, ("El transporte terrestre es solo para Drake: por Sierpe el viaje "
+                      "por carretera lo pone la agencia.")
 
     # NADIE VA DE CAPITÁN Y DE AYUDANTE EN LA MISMA CORRIDA.
     #
@@ -327,6 +361,8 @@ def asignar(conn, fecha, tipo, punto, hora, guia=None, bote=None, nota=None,
             campos.append("ayudante_nombre = ?"); valores.append(nuevo_ayudante)
         if nota is not None:
             campos.append("nota = ?"); valores.append(nueva_nota)
+        if terrestre is not None:
+            campos.append("terrestre_nombre = ?"); valores.append(nuevo_terrestre)
         if campos:
             conn.execute(f"UPDATE traslado SET {', '.join(campos)} WHERE id = ?",
                          (*valores, fila["id"]))
@@ -335,10 +371,10 @@ def asignar(conn, fecha, tipo, punto, hora, guia=None, bote=None, nota=None,
 
     cur = conn.execute(
         """INSERT INTO traslado (fecha, tipo, punto, hora, guia_nombre, bote_nombre,
-                                 capitan_nombre, ayudante_nombre, nota)
-           VALUES (?,?,?,?,?,?,?,?,?)""",
+                                 capitan_nombre, ayudante_nombre, nota, terrestre_nombre)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
         (fecha, tipo, p, hora, nuevo_guia, nuevo_bote, nuevo_capitan, nuevo_ayudante,
-         nueva_nota))
+         nueva_nota, nuevo_terrestre))
     conn.commit()
     return cur.lastrowid, None
 
@@ -477,6 +513,12 @@ def corridas(conn, desde, hasta, capacidades=None):
         g["capitan_nombre"] = puesta.get("capitan_nombre")
         g["ayudante_nombre"] = puesta.get("ayudante_nombre")
         g["nota"] = puesta.get("nota")
+        # EL TRECHO DE TIERRA. Se dice en CADA corrida si le toca o no —y no solo cuando
+        # hay alguien puesto— para que quien dibuje la pantalla o la hoja no tenga que
+        # volver a deducirlo del punto. Ver lleva_terrestre.
+        g["lleva_terrestre"] = lleva_terrestre(g)
+        g["terrestre_nombre"] = (puesta.get("terrestre_nombre")
+                                 if g["lleva_terrestre"] else None)
         # Lo que la reserva escribió del BT: con quién se engancha, a qué hora lo
         # recogen. Quien asigna el bote lo necesita y no está en ningún otro sitio.
         g.setdefault("nota_bt", None)
@@ -551,6 +593,10 @@ def resumen(lista):
     sin_bote = [c for c in lista if not c["bote_nombre"]]
     # El ayudante no se cuenta: no todas las corridas llevan uno. Ver 'falta'.
     sin_capitan = [c for c in lista if not c.get("capitan_nombre")]
+    # EL TERRESTRE SE CUENTA SOLO ENTRE LAS QUE LO LLEVAN. Contando todas, las de Sierpe
+    # —que no pueden tener uno— saldrían siempre como faltantes y el aviso diría todos
+    # los días que falta algo que nadie puede poner, hasta que nadie lo lea.
+    con_terrestre = [c for c in lista if c.get("lleva_terrestre")]
     return {
         "corridas": len(lista),
         "pax": sum(c["pax"] for c in lista),
@@ -558,7 +604,27 @@ def resumen(lista):
         "sin_bote": len(sin_bote),
         "sin_capitan": len(sin_capitan),
         "sin_hora": len([c for c in lista if c["hora"] == SIN_HORA]),
+        "corridas_drake": len(con_terrestre),
+        "pax_drake": sum(c["pax"] for c in con_terrestre),
+        "sin_terrestre": len([c for c in con_terrestre if not c.get("terrestre_nombre")]),
     }
+
+
+def catalogo_terrestre(conn):
+    """Quién puede hacer el trecho de tierra de Drake. El del lodge primero.
+
+    Mismo orden que tienen los botes en su selector: lo que pone el lodge antes que
+    EXTERNO, porque lo normal es lo primero y lo que se elige a diario tiene que estar
+    arriba.
+    """
+    try:
+        return [dict(r) for r in conn.execute(
+            "SELECT nombre, propio FROM transporte_terrestre WHERE activo = 1 "
+            "ORDER BY propio DESC, nombre")]
+    except Exception:
+        # La tabla la crea el esquema al arrancar. Si por lo que sea no está, la pantalla
+        # tiene que seguir dibujándose: lo demás de Transporte no depende de esto.
+        return []
 
 
 # ---------------------------------------------------------------------------

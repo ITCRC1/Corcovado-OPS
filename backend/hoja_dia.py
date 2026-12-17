@@ -231,14 +231,19 @@ def _notas_con_marcado(f, escape):
 COLUMNAS = [
     ("estado", "ESTADO", 15),
     ("hab", "HAB.", 11),
-    ("huesped", "HUÉSPED", 54),
+    ("huesped", "HUÉSPED", 48),
     ("pax", "PAX", 8),
     ("sierpe", "SIERPE", 12),
     ("drake", "DRAKE", 12),
     ("horario", "HORARIO", 17),
     ("guia_t", "GUÍA T", 19),
     ("bote_t", "BOTE / CAPITÁN", 25),
-    ("notas", "NOTAS", 46),
+    # EL TRECHO DE TIERRA DE DRAKE, al lado del bote porque es la otra mitad del mismo
+    # viaje: el bote deja en la playa de Agujitas y de ahí a la pista va alguien en
+    # carro. Los 18 mm salieron de HUÉSPED (−6) y de NOTAS (−6): la hoja ya estaba llena
+    # y aquí no se puede «agregar» nada sin quitarlo de otro sitio. Ver ANCHO_UTIL_MM.
+    ("terrestre", "TERRESTRE", 18),
+    ("notas", "NOTAS", 40),
     # TOUR se lleva 22 y no 17 del hueco que sobraba: «CABALGATA» no entraba en 17 mm y
     # se partía en «CABALGAT / A». Un código de tour partido se lee como otro código.
     ("tour", "TOUR", 22),
@@ -256,7 +261,7 @@ CAJA_MOV_MM = (34, 20, 18)            # estado, habitaciones, pax
 RANURAS_ARRIBA_MM = (150, 78)         # lo que mide cada caja con su aire alrededor
 
 # Los tres grupos de la cabecera superior, con cuántas columnas abarca cada uno.
-GRUPOS = [("HUÉSPEDES", 4), ("INGRESOS Y SALIDAS", 6), ("ACTIVIDADES", 3)]
+GRUPOS = [("HUÉSPEDES", 4), ("INGRESOS Y SALIDAS", 7), ("ACTIVIDADES", 3)]
 
 
 def columna_del_punto(nombre):
@@ -360,6 +365,10 @@ def definicion(conn, fecha, resumen):
             "conf_no": clave,
             "pax": (r.get("adl") or 0) + (r.get("chl") or 0),
             "sierpe": "", "drake": "", "horario": "", "guia_t": "", "bote_t": "",
+            # El trecho de tierra de Drake: de la playa de Agujitas a la pista. Solo por
+            # Drake; en los renglones de Sierpe la casilla queda vacía a propósito, y eso
+            # es un dato —ahí ese viaje no lo pone el lodge—. Ver traslados.lleva_terrestre.
+            "terrestre": "",
             # Las piezas de la casilla de NOTAS van por separado hasta el final, y ahí
             # `_componer_nota` las junta por orden de importancia. Pegadas en una sola
             # cadena, como estaban, el recorte se llevaba por delante lo que tocara estar
@@ -411,7 +420,7 @@ def definicion(conn, fecha, resumen):
         # la porción de cocina y qué tour pueden hacer.
         #
         # Va pegado al nombre y no en la columna de PAX porque esa mide 8 mm —solo cabe
-        # el número— y la de HUÉSPED tiene 54. Ver COLUMNAS.
+        # el número— y la de HUÉSPED tiene 48. Ver COLUMNAS.
         ninos = origen.get("chl") or 0
         fila["ninos"] = ninos
         if ninos:
@@ -479,6 +488,11 @@ def definicion(conn, fecha, resumen):
                     x for x in (c.get("bote_nombre"), c.get("capitan_nombre")) if x)
             if not fila["guia_t"]:
                 fila["guia_t"] = c.get("guia_nombre") or ""
+            # QUIÉN HACE EL TRECHO DE TIERRA. Lo pidió el lodge en la hoja además de en
+            # la pantalla, y es la misma razón por la que aquí está el capitán: esto se
+            # acordaba por radio y quien lee el papel en el muelle no lo sabía.
+            if c.get("lleva_terrestre") and not fila["terrestre"]:
+                fila["terrestre"] = c.get("terrestre_nombre") or ""
 
     # --- El BT de la habitación que lo pidió ---
     #
@@ -942,7 +956,7 @@ def _historia(d, k, aire=0.0):
             f["estado"], f["hab"],
             texto(f["huesped"]),
             f["pax"], f["sierpe"], f["drake"], f["horario"],
-            texto(f["guia_t"]), texto(f["bote_t"]),
+            texto(f["guia_t"]), texto(f["bote_t"]), texto(f.get("terrestre")),
             Paragraph(_notas_con_marcado(f, escape), chico),
             renglones(f["tour"]), renglones(f["tour_guia"]), renglones(f["tour_bote"]),
         ])
@@ -1081,19 +1095,22 @@ COLUMNAS_RANGO = [
     ("fecha", "FECHA", 24),
     ("estado", "ESTADO", 15),
     ("hab", "HAB.", 11),
-    ("huesped", "HUÉSPED", 46),
+    ("huesped", "HUÉSPED", 42),
     ("pax", "PAX", 8),
     ("sierpe", "SIERPE", 12),
     ("drake", "DRAKE", 12),
     ("horario", "HORARIO", 17),
     ("guia_t", "GUÍA T", 17),
     ("bote_t", "BOTE / CAPITÁN", 22),
-    ("notas", "NOTAS", 40),
+    # Los 16 mm salieron de HUÉSPED (−4) y de NOTAS (−5): aquí tampoco sobraba ancho.
+    # Ver el comentario de la misma columna en COLUMNAS.
+    ("terrestre", "TERRESTRE", 16),
+    ("notas", "NOTAS", 35),
     ("tour", "TOUR", 20),
     ("tour_guia", "GUÍA", 16),
     ("tour_bote", "BOTE", 16),
 ]
-GRUPOS_RANGO = [("CUÁNDO", 2), ("HUÉSPEDES", 3), ("INGRESOS Y SALIDAS", 6),
+GRUPOS_RANGO = [("CUÁNDO", 2), ("HUÉSPEDES", 3), ("INGRESOS Y SALIDAS", 7),
                 ("ACTIVIDADES", 3)]
 
 
@@ -1294,7 +1311,7 @@ def _historia_rango(d, k=1.0):
         datos.append([
             f["fecha"], f["estado"], f["hab"], texto(f["huesped"]),
             f["pax"], f["sierpe"], f["drake"], f["horario"],
-            texto(f["guia_t"]), texto(f["bote_t"]),
+            texto(f["guia_t"]), texto(f["bote_t"]), texto(f.get("terrestre")),
             Paragraph(_notas_con_marcado(f, escape), chico),
             renglones(f["tour"]), renglones(f["tour_guia"]), renglones(f["tour_bote"]),
         ])

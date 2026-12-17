@@ -1968,9 +1968,265 @@ def por_sierpe_no_se_avisa_de_la_hora(c):
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# El trecho de tierra de Drake
+# ---------------------------------------------------------------------------
+#
+# LO PIDIO EL LODGE: «crear un apartado en la parte final que maneje las salidas y
+# entradas de Drake... con la funcion de designar el transporte terrestre (con la opcion
+# Jonathan o externo)... este solo seria para la parte de Drake, no aplica para Sierpe»,
+# «y que en la previsualizacion se agregue en una columna este apartado terrestre».
+#
+# Por Drake el bote toca la playa de Agujitas y queda un trecho hasta la pista que alguien
+# tiene que manejar. Se acordaba por radio y no quedaba escrito: quien leia la hoja del
+# dia no sabia quien iba a recoger.
+
+def el_terrestre_se_asigna_a_una_corrida_de_drake(c):
+    """Se guarda, vuelve en la corrida y sale con su nombre."""
+    limpiar()
+    cargar([
+        reserva("T1", "01", ddmmyy(MANANA), ddmmyy(MANANA + datetime.timedelta(days=3)),
+                punto_entrada="Drake", hora_vuelo_entrada="09:00"),
+    ])
+    conn = conexion()
+    try:
+        ok, problema = tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00",
+                                  terrestre="JONATHAN")
+        c.igual(problema, None, "se puede asignar transporte terrestre por Drake")
+        c.cierto(ok, "y queda guardado")
+        lista = [x for x in tr.corridas(conn, iso(MANANA), iso(MANANA))
+                 if x["tipo"] == "entrada"]
+        c.igual(len(lista), 1, "la corrida sigue siendo una")
+        c.igual(lista[0]["terrestre_nombre"], "JONATHAN", "con su transporte terrestre")
+        c.igual(lista[0]["lleva_terrestre"], True, "y marcada como que le toca")
+        # SE DEJA QUITAR, igual que el bote: vacio no es lo mismo que «no me mandaron el
+        # dato». Ver asignar().
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", terrestre="")
+        lista = [x for x in tr.corridas(conn, iso(MANANA), iso(MANANA))
+                 if x["tipo"] == "entrada"]
+        c.igual(lista[0]["terrestre_nombre"], None, "y se puede quitar")
+    finally:
+        conn.close()
+
+
+def por_sierpe_no_hay_transporte_terrestre(c):
+    """Lo dijo el lodge: «no aplica para Sierpe».
+
+    Y se RECHAZA en vez de guardarlo callando: una corrida de Sierpe con un chofer
+    apuntado saldria con el en la hoja del dia, y alguien iria a esperar a un muelle
+    donde ese viaje no se hace. Guardarlo en silencio seria la forma cara de fallar.
+    """
+    limpiar()
+    cargar([
+        reserva("T2", "02", ddmmyy(MANANA), ddmmyy(MANANA + datetime.timedelta(days=3)),
+                punto_entrada="Sierpe"),
+    ])
+    conn = conexion()
+    try:
+        ok, problema = tr.asignar(conn, iso(MANANA), "entrada", "Sierpe", "",
+                                  terrestre="JONATHAN")
+        c.igual(ok, None, "por Sierpe no se guarda")
+        c.cierto(problema and "Sierpe" in problema, "y se dice por que")
+        lista = [x for x in tr.corridas(conn, iso(MANANA), iso(MANANA))
+                 if x["tipo"] == "entrada"]
+        c.igual(lista[0]["lleva_terrestre"], False,
+                "la corrida de Sierpe no lleva casilla de terrestre")
+        c.igual(lista[0]["terrestre_nombre"], None, "ni nombre")
+        # EL BOTE SI SE SIGUE PUDIENDO PONER. El rechazo es del terrestre, no de la
+        # corrida entera: si tumbara la asignacion completa, un clic en la casilla
+        # equivocada dejaria sin bote una corrida que lo tenia.
+        ok, problema = tr.asignar(conn, iso(MANANA), "entrada", "Sierpe", "",
+                                  bote="CHULIN")
+        c.igual(problema, None, "el bote de Sierpe se sigue asignando normal")
+    finally:
+        conn.close()
+
+
+def el_resumen_cuenta_el_terrestre_solo_donde_aplica(c):
+    """Contando todas las corridas, las de Sierpe saldrian siempre como faltantes y el
+    aviso diria todos los dias que falta algo que nadie puede poner."""
+    limpiar()
+    cargar([
+        reserva("T3", "03", ddmmyy(MANANA), ddmmyy(MANANA + datetime.timedelta(days=3)),
+                punto_entrada="Drake", hora_vuelo_entrada="09:00"),
+        reserva("T4", "04", ddmmyy(MANANA), ddmmyy(MANANA + datetime.timedelta(days=3)),
+                punto_entrada="Sierpe"),
+    ])
+    conn = conexion()
+    try:
+        lista = tr.corridas(conn, iso(MANANA), iso(MANANA))
+        r = tr.resumen([x for x in lista if x["tipo"] == "entrada"])
+        c.igual(r["corridas"], 2, "hay dos corridas de entrada")
+        c.igual(r["corridas_drake"], 1, "pero solo una lleva terrestre")
+        c.igual(r["sin_terrestre"], 1, "y es la que falta por asignar")
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", terrestre="EXTERNO")
+        lista = tr.corridas(conn, iso(MANANA), iso(MANANA))
+        r = tr.resumen([x for x in lista if x["tipo"] == "entrada"])
+        c.igual(r["sin_terrestre"], 0,
+                "EXTERNO cuenta como asignado: es una respuesta, no un hueco")
+    finally:
+        conn.close()
+
+
+def el_terrestre_sale_en_la_hoja_del_dia(c):
+    """Lo pidio el lodge en la hoja ademas de en la pantalla.
+
+    Y es la misma razon por la que ahi esta el capitan: esto se acordaba por radio y quien
+    lee el papel en el muelle no lo sabia. La columna TERRESTRE tiene que traer el nombre
+    en el renglon de la habitacion que viaja.
+    """
+    import main
+    import hoja_dia
+    limpiar()
+    cargar([
+        reserva("T5", "05", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=3)),
+                punto_entrada="Drake", hora_vuelo_entrada="09:00"),
+        reserva("T6", "06", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=3)),
+                punto_entrada="Sierpe"),
+    ])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(HOY), "entrada", "Drake", "09:00", terrestre="JONATHAN")
+    finally:
+        conn.close()
+
+    resumen = main._datos_del_resumen(iso(HOY))
+    conn = conexion()
+    try:
+        d = hoja_dia.definicion(conn, iso(HOY), resumen)
+    finally:
+        conn.close()
+    por_hab = {str(f["hab"]): f for f in d["filas"]}
+    c.igual(por_hab["05"]["terrestre"], "JONATHAN",
+            "la habitacion que entra por Drake lleva su transporte terrestre")
+    c.igual(por_hab["06"]["terrestre"], "",
+            "y la de Sierpe queda vacia, que ahi es un dato: no lo pone el lodge")
+
+    # LA COLUMNA EXISTE EN EL PAPEL, no solo en el diccionario.
+    claves = [x[0] for x in hoja_dia.COLUMNAS]
+    c.cierto("terrestre" in claves, "la hoja del dia tiene la columna TERRESTRE")
+    c.cierto("terrestre" in [x[0] for x in hoja_dia.COLUMNAS_RANGO],
+             "y la del rango tambien")
+    # Y SIGUE CABIENDO EN LA HOJA. A4 apaisado son 283 mm utiles: agregar una columna
+    # sin quitar ancho de otra parte parte la tabla por los dos lados, y la primera
+    # columna pasaria a leerse «CASA» en vez de «EN CASA». Ya paso una vez.
+    for nombre, cols in (("del dia", hoja_dia.COLUMNAS),
+                         ("del rango", hoja_dia.COLUMNAS_RANGO)):
+        c.cierto(sum(x[2] for x in cols) <= hoja_dia.ANCHO_UTIL_MM,
+                 f"la tabla {nombre} cabe en la hoja ({sum(x[2] for x in cols)} mm)")
+    # Y LAS CABECERAS DE GRUPO SIGUEN CUADRANDO. Son celdas combinadas por numero de
+    # columnas: si no suman igual, el PDF sale con los titulos corridos de sitio.
+    c.igual(sum(g[1] for g in hoja_dia.GRUPOS), len(hoja_dia.COLUMNAS),
+            "los grupos de la cabecera cubren todas las columnas del dia")
+    c.igual(sum(g[1] for g in hoja_dia.GRUPOS_RANGO), len(hoja_dia.COLUMNAS_RANGO),
+            "y los del rango tambien")
+
+
+def la_hoja_del_dia_se_dibuja_con_la_columna_nueva(c):
+    """El PDF se GENERA de verdad. Las listas de arriba cuadran en numeros y aun asi el
+    dibujo puede reventar: la fila de datos se arma a mano, columna por columna, y una
+    casilla de menos ahi no la detecta ninguna cuenta de milimetros."""
+    import main
+    import hoja_dia
+    limpiar()
+    cargar([
+        reserva("T7", "07", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=2)),
+                punto_entrada="Drake", hora_vuelo_entrada="09:00"),
+    ])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(HOY), "entrada", "Drake", "09:00", terrestre="JONATHAN")
+    finally:
+        conn.close()
+    resumen = main._datos_del_resumen(iso(HOY))
+    conn = conexion()
+    try:
+        d = hoja_dia.definicion(conn, iso(HOY), resumen)
+    finally:
+        conn.close()
+
+    def pesa(x):
+        """Los cuatro dibujos devuelven un buffer, no bytes."""
+        return len(x.getvalue() if hasattr(x, "getvalue") else x)
+
+    c.cierto(pesa(hoja_dia.pdf(d)) > 1000, "el PDF del dia se genera")
+    c.cierto(pesa(hoja_dia.excel(d)) > 1000, "y el Excel tambien")
+    rango = hoja_dia.definicion_rango([d])
+    c.cierto(pesa(hoja_dia.pdf_rango(rango)) > 1000, "el PDF del rango se genera")
+    c.cierto(pesa(hoja_dia.excel_rango(rango)) > 1000, "y su Excel")
+
+
+def el_catalogo_trae_a_jonathan_y_a_externo(c):
+    """Las dos opciones que pidio el lodge. EXTERNO no es una persona: es la respuesta
+    «ese viaje no lo ponemos nosotros», y tiene que poder decirse porque dejarlo sin
+    asignar significa otra cosa —que nadie lo ha resuelto todavia—."""
+    limpiar()
+    conn = conexion()
+    try:
+        cat = tr.catalogo_terrestre(conn)
+        nombres = [x["nombre"] for x in cat]
+        c.cierto("JONATHAN" in nombres, "esta Jonathan")
+        c.cierto("EXTERNO" in nombres, "y esta EXTERNO")
+        c.igual(nombres[0], "JONATHAN",
+                "el del lodge va primero: es lo que se elige a diario")
+    finally:
+        conn.close()
+
+
+def la_base_ya_instalada_recibe_la_columna_del_terrestre(c):
+    """La tabla 'traslado' ya existe en el lodge, asi que el CREATE TABLE IF NOT EXISTS
+    no corre y la columna no apareceria sola. Sin la migracion, asignar un transporte
+    terrestre reventaria en produccion y en ningun otro sitio."""
+    import init_db
+    limpiar()
+    conn = conexion()
+    try:
+        conn.execute("DROP TABLE IF EXISTS traslado_viejo")
+        columnas = {r[1] for r in conn.execute("PRAGMA table_info(traslado)")}
+        c.cierto("terrestre_nombre" in columnas,
+                 "la columna esta despues de arrancar")
+        c.cierto(("traslado", "terrestre_nombre", "TEXT") in init_db.COLUMNAS_NUEVAS,
+                 "y la migracion la nombra, para las bases que ya existen")
+    finally:
+        conn.close()
+
+
+def la_pantalla_dibuja_el_apartado_terrestre(c):
+    """Que el servidor lo mande no sirve de nada si no hay donde elegirlo."""
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    c.cierto("function seccionTerrestre(" in pantalla, "la seccion existe")
+    c.cierto("${seccionTerrestre(tras)}" in pantalla,
+             "y esta puesta en la pantalla de Transporte")
+    cuerpo = pantalla[pantalla.find("function seccionTerrestre("):]
+    cuerpo = cuerpo[:cuerpo.find("\nasync function ", 10)]
+    # SE DIBUJA DE LAS MISMAS CORRIDAS, no de otra llamada: dos origenes para el mismo
+    # viaje es dos versiones que se pueden contradecir.
+    c.cierto("d.corridas" in cuerpo, "sale de las mismas corridas de arriba")
+    c.cierto("c.lleva_terrestre" in cuerpo,
+             "y filtra con la marca del servidor, sin volver a decidir que es Drake")
+    c.cierto("'terrestre'" in cuerpo, "guarda en el campo terrestre")
+
+    with open(os.path.join(raiz, "backend", "main.py"), encoding="utf-8") as f:
+        servidor = f.read()
+    c.cierto('"terrestres": terrestres' in servidor,
+             "el catalogo viaja en la misma respuesta")
+    c.cierto('terrestre=payload.get("terrestre")' in servidor,
+             "y el endpoint de asignar lo recibe")
+
+
 PRUEBAS = [
     un_vuelo_sin_hora_legible_se_avisa,
     por_sierpe_no_se_avisa_de_la_hora,
+    el_terrestre_se_asigna_a_una_corrida_de_drake,
+    por_sierpe_no_hay_transporte_terrestre,
+    el_resumen_cuenta_el_terrestre_solo_donde_aplica,
+    el_terrestre_sale_en_la_hoja_del_dia,
+    la_hoja_del_dia_se_dibuja_con_la_columna_nueva,
+    el_catalogo_trae_a_jonathan_y_a_externo,
+    la_base_ya_instalada_recibe_la_columna_del_terrestre,
+    la_pantalla_dibuja_el_apartado_terrestre,
     los_que_van_a_la_misma_hora_van_juntos,
     horas_distintas_son_corridas_distintas,
     sierpe_y_drake_no_se_mezclan,

@@ -129,6 +129,12 @@ GUIAS = [
 # capitán un día y ayudante otro, según con quién le toque el bote.
 CAPITANES = ["WILL", "JUNIOR", "EZEQUIEL", "NERYS", "DYLAN"]
 
+# Quién hace el trecho de tierra de Drake: de la playa de Agujitas a la pista. Lo pidió
+# el lodge con estas dos opciones. EXTERNO no es una persona: es la respuesta «ese viaje
+# no lo ponemos nosotros», y tiene que poder decirse porque dejarlo sin asignar significa
+# otra cosa —que nadie lo ha resuelto—. Ver la tabla en schema.sql.
+TERRESTRES = [("JONATHAN", 1), ("EXTERNO", 0)]
+
 AMENIDADES = [
     ("Cena privada", "Notificar a cocina/servicio para coordinar montaje y menú", "Cocina/Servicio"),
     ("Decoración por cumpleaños", "Notificar a housekeeping para preparar decoración en la habitación", "Housekeeping"),
@@ -357,6 +363,10 @@ COLUMNAS_NUEVAS = [
     # La firma de lo último escrito, para releerlo todo sin reescribirlo todo. Ver
     # opera_sync.huella_de.
     ("reserva", "huella_opera", "TEXT"),
+    # Quién hace el trecho de tierra de Drake: de la playa de Agujitas a la pista. La
+    # tabla 'traslado' ya existe en la base instalada, así que el CREATE TABLE IF NOT
+    # EXISTS no corre y esta columna no aparecería sola. Ver transporte_terrestre.
+    ("traslado", "terrestre_nombre", "TEXT"),
 ]
 
 
@@ -1913,6 +1923,10 @@ def init_db(reset=False):
     # siguiente arranque no vuelve a encenderlo.
     cur.executemany("INSERT OR IGNORE INTO capitan (nombre) VALUES (?)",
                     [(c,) for c in CAPITANES])
+    cur.executemany(
+        "INSERT OR IGNORE INTO transporte_terrestre (nombre, propio) VALUES (?,?)",
+        TERRESTRES,
+    )
     cur.executemany(
         "INSERT OR IGNORE INTO amenidad_catalogo (nombre, tarea_automatica, area_responsable) VALUES (?,?,?)",
         AMENIDADES,

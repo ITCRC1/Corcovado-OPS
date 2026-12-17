@@ -6958,6 +6958,10 @@ def traslados_listar(fecha: str = None, desde: str = None, hasta: str = None,
         # mismo catálogo. Ver el comentario de la tabla en schema.sql.
         capitanes = [dict(r) for r in conn.execute(
             "SELECT nombre FROM capitan WHERE activo = 1 ORDER BY nombre")]
+        # Quién hace el trecho de tierra de Drake. Va en la MISMA respuesta que lo demás
+        # porque se asigna sobre las mismas corridas: pedirlo aparte sería una segunda
+        # llamada para pintar una columna de la misma tabla.
+        terrestres = _tras.catalogo_terrestre(conn)
     finally:
         conn.close()
 
@@ -6970,6 +6974,7 @@ def traslados_listar(fecha: str = None, desde: str = None, hasta: str = None,
         "guias": guias,
         "botes": botes,
         "capitanes": capitanes,
+        "terrestres": terrestres,
     }
 
 
@@ -7000,7 +7005,8 @@ async def traslados_asignar(payload: dict,
             bote=payload.get("bote"),
             capitan=payload.get("capitan"),
             ayudante=payload.get("ayudante"),
-            nota=payload.get("nota"))
+            nota=payload.get("nota"),
+            terrestre=payload.get("terrestre"))
         if problema:
             raise HTTPException(status_code=400, detail=problema)
         fecha = (payload.get("fecha") or "").strip()
