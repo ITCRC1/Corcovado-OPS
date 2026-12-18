@@ -1285,21 +1285,80 @@ def el_boton_de_cada_cena_dice_cuantos_ya_vinieron(c):
         i = pantalla.rfind("function ", 0, i)
     vista = pantalla[i:pantalla.find("\nfunction ", i + 1)]
     for etiqueta, lista in (("Cena · Terra Kitchen", "c.terra_kitchen"),
-                            ("Cena · Bar el Bosque", "c.bar_el_bosque")):
-        j = vista.find(etiqueta)
+                            ("Cena · Bar el Bosque", "c.bar_el_bosque"),
+                            ("Almuerzo · Terra Kitchen", "a.terra_kitchen"),
+                            ("Almuerzo · Bar el Bosque", "a.bar_el_bosque")):
+        # Se busca la ETIQUETA de la tarjeta, no el texto suelto: «Almuerzo · Terra
+        # Kitchen» aparece antes en un comentario de esa misma vista.
+        j = vista.find(f'class="stat-label">{etiqueta}</p>')
         c.cierto(j > 0, f"existe la tarjeta de {etiqueta}")
         trozo = vista[j:j + 420]
         c.cierto(f"pieServidos({lista})" in trozo,
                  f"y dice cuantos ya vinieron ({etiqueta})")
+        # Y el pie se repinta al marcar, sin recargar: si la etiqueta no esta en el
+        # mapa, la casilla se marca y el boton se queda diciendo lo de antes.
+        c.cierto(f'"{etiqueta}"' in pantalla.split("function pintarServidosEnLasTarjetas(", 1)[1][:900],
+                 f"y se actualiza al marcar ({etiqueta})")
 
-    # LA CASILLA EN LA TABLA, y solo en la cena: el almuerzo no lo pidio nadie.
+    # LA CASILLA EN LA TABLA, en la cena Y EN EL ALMUERZO. El almuerzo lo pidio el lodge
+    # despues: «agregar la casilla para poner el check de asistencia así como en los
+    # módulos de cena». Cada comida con su prefijo, para que una cuenta no cuente las
+    # casillas de la otra.
     k = pantalla.find("function detalleRest(")
     fn = pantalla[k:pantalla.find("\nasync function ", k + 1)]
-    c.cierto("const marcaLaCena = esCena && puedeEscribir(\"restaurantes\")" in fn,
-             "la casilla sale en la cena y con permiso de escribir")
-    c.cierto("marcarServido(" in fn and "'CENA'" in fn,
-             "y marca la cena por el camino compartido")
-    c.cierto('id="cna-cuenta"' in fn, "con la cuenta de cuantos faltan")
+    c.cierto("const marcaLaCena = puedeEscribir(\"restaurantes\")" in fn,
+             "la casilla sale en las dos comidas, con permiso de escribir")
+    c.cierto('const pre = esCena ? "cna" : "alm"' in fn, "cada comida con su prefijo")
+    c.cierto("marcarServido(" in fn and "'${comida}'" in fn,
+             "y marca su propia comida por el camino compartido")
+    c.cierto('id="${pre}-cuenta"' in fn, "con la cuenta de cuantos faltan")
+    lc = pantalla.split("function listasDeLaComida(", 1)[1].split("\n}", 1)[0]
+    c.cierto('comida === "ALMUERZO"' in lc,
+             "y marcar un almuerzo actualiza las listas del almuerzo, no las del desayuno")
+
+
+def el_salon_marca_quien_ya_vino_a_almorzar(c):
+    """LO PIDIO EL LODGE: «en la seccion de almuerzos dentro del modulo de restaurantes
+    agregar la casilla para poner el check de asistencia asi como en los modulos de cena».
+    Se lleva hasta el final: marcar, que salga marcado en la lista del almuerzo, que NO
+    marque la cena, y que mañana empiece en blanco."""
+    conn = comun.base_limpia()
+    conn.close()
+    _dia_de_comedor()
+    import main
+    hoy = HOY.isoformat()
+
+    def almuerzo(fecha=hoy):
+        d = main.restaurantes_dia(fecha=fecha, user=USUARIO)["almuerzo"]
+        return {x["conf_no"]: x["servido"]
+                for k in ("terra_kitchen", "bar_el_bosque", "comedor_staff", "tortuga")
+                for x in d.get(k) or []}
+
+    arranque = almuerzo()
+    c.cierto(arranque, "hay gente almorzando este dia")
+    c.cierto(all(v is False for v in arranque.values()), "el almuerzo empieza en blanco")
+    conf = sorted(arranque)[0]
+
+    r = main.restaurantes_marcar_servido(
+        {"fecha": hoy, "conf_no": conf, "comida": "ALMUERZO", "servido": True},
+        user=USUARIO)
+    c.igual(r["comida"], "ALMUERZO", "el servidor acepta el almuerzo")
+    c.igual(almuerzo().get(conf), True, "queda marcada la que ya vino a almorzar")
+    c.cierto(all(k == conf or not v for k, v in almuerzo().items()), "y solo esa")
+
+    cena = main.restaurantes_dia(fecha=hoy, user=USUARIO)["cena"]
+    c.cierto(all(not x["servido"] for k in ("terra_kitchen", "bar_el_bosque", "comedor_staff")
+                 for x in cena[k]),
+             "haber almorzado NO marca la cena")
+
+    manana = (HOY + datetime.timedelta(days=1)).isoformat()
+    c.cierto(all(not v for v in almuerzo(manana).values()),
+             "lo de hoy no sale marcado mañana")
+
+    main.restaurantes_marcar_servido(
+        {"fecha": hoy, "conf_no": conf, "comida": "ALMUERZO", "servido": False},
+        user=USUARIO)
+    c.igual(almuerzo().get(conf), False, "y se puede destildar")
 
 
 def el_resumen_ya_no_ensena_la_tarjeta_de_desayunos(c):
@@ -2454,6 +2513,7 @@ PRUEBAS = [
     la_direccion_vieja_del_check_sigue_funcionando,
     los_desayunos_ya_marcados_no_se_pierden_al_migrar,
     el_boton_de_cada_cena_dice_cuantos_ya_vinieron,
+    el_salon_marca_quien_ya_vino_a_almorzar,
     el_resumen_ya_no_ensena_la_tarjeta_de_desayunos,
     cada_boton_dice_que_habitaciones_tiene,
     la_alergia_sale_en_restaurantes_y_NO_en_amenidades,

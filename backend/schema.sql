@@ -1036,7 +1036,7 @@ CREATE TABLE IF NOT EXISTS restaurante_hora (
 CREATE TABLE IF NOT EXISTS comida_servida (
     fecha TEXT NOT NULL,              -- ISO (2026-11-24), el día de la comida
     conf_no TEXT NOT NULL,
-    comida TEXT NOT NULL,             -- DESAYUNO / CENA
+    comida TEXT NOT NULL,             -- DESAYUNO / ALMUERZO / CENA
     servido_en TEXT DEFAULT (datetime('now')),
     servido_por TEXT,                 -- quién lo marcó, para poder preguntarle
     PRIMARY KEY (fecha, conf_no, comida),

@@ -8819,6 +8819,15 @@ def restaurantes_dia(fecha: str, user: dict = Depends(exige("restaurantes"))):
             [datos["cena"]["terra_kitchen"], datos["cena"]["bar_el_bosque"],
              datos["cena"]["comedor_staff"]],
             "CENA")
+        # Y EL ALMUERZO, con el mismo control. Lo pidió el lodge: «en la sección de
+        # almuerzos agregar la casilla para poner el check de asistencia así como en los
+        # módulos de cena». Entran también el staff y Tortuga, por lo mismo que en la
+        # cena: una habitación movida ahí no puede perder su marca.
+        rest.marcar_quien_ya_vino(
+            conn, fecha,
+            [datos["almuerzo"]["terra_kitchen"], datos["almuerzo"]["bar_el_bosque"],
+             datos["almuerzo"]["comedor_staff"], datos["almuerzo"].get("tortuga")],
+            "ALMUERZO")
     finally:
         conn.close()
     return datos

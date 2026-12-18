@@ -804,9 +804,10 @@ def companeros_de_mesa(conn, fecha, conf_no):
 # check al igual que en los total de desayunos, para llevar el control de quién ya vino a
 # cenar y las reservas faltantes».
 #
-# ALMUERZO no está porque nadie lo ha pedido, no porque no quepa: agregarlo aquí lo
-# habilita entero —tabla, endpoint y lista— sin tocar nada más.
-COMIDAS_CON_CONTROL = ("DESAYUNO", "CENA")
+# Y el ALMUERZO lo pidió el lodge el 18 de diciembre: «en la sección de almuerzos
+# agregar la casilla para poner el check de asistencia así como en los módulos de cena».
+# Es la misma tabla, el mismo endpoint y la misma marca; solo cambia la comida.
+COMIDAS_CON_CONTROL = ("DESAYUNO", "ALMUERZO", "CENA")
 
 
 def _comida_valida(comida):
