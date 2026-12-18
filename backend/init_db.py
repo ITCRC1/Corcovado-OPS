@@ -591,6 +591,7 @@ def _migrar(conn):
     # propósito, y solo a quien administra. Ver la función.
     _sin_tumbar_el_arranque(conn, _proveeduria_para_quien_administra)
     _sin_tumbar_el_arranque(conn, _controles_fin_para_quien_administra)
+    _sin_tumbar_el_arranque(conn, _controles_fin_sin_260_ni_270)
     # Y después de ésa: reparte los dos filtros de la compra externa a quien acaba de
     # quedarse con Proveeduría, para que el día del cambio nadie se quede sin poder
     # recibir. Ver la función.
@@ -1362,6 +1363,28 @@ def _controles_fin_para_quien_administra(conn):
         conn.commit()
         print("Controles diarios financieros encendidos para quien administra: " + ", ".join(tocados))
     return len(tocados)
+
+
+def _controles_fin_sin_260_ni_270(conn):
+    """Borra, una sola vez, las marcas del Club Madresal (260) y el Área Recreativa (270).
+
+    Owner, 2026-12-18. Los dos están apagados para Corcovado en FinPlan y desde ese día el
+    servicio ya no los manda, así que en «Asignar departamentos» no se ven; pero a quien
+    los tenía marcados le quedaron guardados. Corre una vez, con su marca en sistema_meta:
+    si algún día se prenden para el lodge y alguien los vuelve a marcar, no se le borran
+    en el siguiente arranque.
+    """
+    if not {r[1] for r in conn.execute("PRAGMA table_info(sistema_meta)")}:
+        return 0
+    if not {r[1] for r in conn.execute("PRAGMA table_info(controles_fin_area)")}:
+        return 0
+    if _meta(conn, "controles_fin_sin_260_270"):
+        return 0
+    n = conn.execute("DELETE FROM controles_fin_area WHERE dept IN ('260', '270')").rowcount
+    _meta(conn, "controles_fin_sin_260_270", "1")
+    if n:
+        print(f"Controles diarios financieros: {n} marca(s) de 260/270 borradas")
+    return n
 
 
 def _proveeduria_para_quien_administra(conn):
