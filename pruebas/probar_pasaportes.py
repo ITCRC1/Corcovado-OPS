@@ -132,6 +132,53 @@ def se_puede_fotografiar_a_quien_no_esta_en_el_rooming(c):
     conn.close()
 
 
+def el_que_el_pms_no_nombro_tiene_su_fila(c):
+    """LA HAB. 11. Reserva de 3 pax (2 adultos y un nino) con un rooming de 2 nombres.
+    El cuadro ensenaba a los dos con foto y nada mas: el tercero no tenia donde
+    fotografiarse, y la reserva parecia lista. Se llega hasta el final: la fila vacia
+    aparece, se le toma la foto con un nombre nuevo, y la fila vacia se va."""
+    conn = comun.base_limpia()
+    _reserva(conn, "960004", room="11")
+    conn.execute("UPDATE reserva SET chl = 1 WHERE conf_no = '960004'")
+    conn.commit()
+    _rooming(conn, "960004", [("Nathalie Prueba", "N1"), ("Julien Prueba", "J1")])
+    P.guardar(conn, "960004", "Nathalie Prueba", JPEG)
+    P.guardar(conn, "960004", "Julien Prueba", JPEG)
+
+    pax = P.pax_de_la_reserva(conn, "960004")
+    c.igual(pax, 3, "el pax cuenta al nino")
+    gente = P.de_la_reserva(conn, "960004", esperadas=pax)
+    c.igual(len(gente), 3, "salen las TRES personas, no dos")
+    c.igual([g.get("sin_nombre", False) for g in gente], [False, False, True],
+            "la tercera sale como hueco sin nombre")
+    c.igual(gente[2]["fotos"], [], "y sin foto")
+
+    # Recepcion escribe el nombre en esa fila y toma la foto.
+    P.guardar(conn, "960004", "Emma Prueba", JPEG)
+    gente = P.de_la_reserva(conn, "960004", esperadas=pax)
+    c.igual(len(gente), 3, "siguen siendo tres: la foto ocupa el hueco, no suma un cuarto")
+    c.cierto(not any(g.get("sin_nombre") for g in gente), "ya no queda ningun hueco")
+    c.igual(sum(1 for g in gente if g["fotos"]), 3, "y las tres tienen foto")
+
+    # Sin esperadas (o con menos) no se inventa nada.
+    c.igual(len(P.de_la_reserva(conn, "960004")), 3, "sin esperadas, solo lo que hay")
+    conn.close()
+
+
+def en_la_salida_se_espera_el_pax_del_tour(c):
+    """Si de una habitacion de tres van dos al tour, al que se queda no hay que pedirle
+    pasaporte. Y si el tour lleva mas gente que nombres, el hueco tambien sale ahi."""
+    conn = comun.base_limpia()
+    guia = _un_guia(conn, 0)
+    _reserva(conn, "960005", room="11", adl=3)
+    _rooming(conn, "960005", [("Solo Uno", "S1")])
+    _tour(conn, "960005", "2027-01-02", "PNC", guia)          # pax 2 en el tour
+    s = P.salidas_del_dia(conn, "2027-01-02")[0]
+    c.igual(len(s["habitaciones"][0]["gente"]), 2, "dos filas: las del tour, no las tres")
+    c.igual(s["sin_foto"], 2, "y el boton cuenta las dos que faltan")
+    conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Quien ve que
 # ---------------------------------------------------------------------------
@@ -366,7 +413,27 @@ def se_entra_por_reservas_y_por_la_agenda(c):
              "y no se le ensena a quien no tiene el permiso")
 
 
+def agregar_persona_abre_la_camara_con_un_toque_de_verdad(c):
+    """«+ Agregar persona» no hacia nada en el telefono: pedia el nombre con prompt() y
+    despues abria la camara con input.click() desde codigo. Para entonces el navegador ya
+    no lo cuenta como un toque de la persona y bloquea el selector EN SILENCIO. Ahora el
+    nombre se escribe en la fila y la camara la abre un <label> que se toca."""
+    html = _html()
+    agregar = html.split("function agregarPersonaPasaporte(", 1)[1].split("\nfunction ", 1)[0]
+    c.cierto("prompt(" not in agregar, "ya no pide el nombre con prompt()")
+    c.cierto(".click()" not in agregar, "ni abre la camara desde codigo")
+    fila = html.split("function filaPersonaNueva(", 1)[1].split("\nfunction ", 1)[0]
+    c.cierto("<label" in fila and 'type="file"' in fila,
+             "la camara la abre un label con su input adentro")
+    c.cierto("pasaporteNombreListo(" in fila, "y no se abre sin nombre")
+    linea = html.split("function lineaPersonaPasaporte(", 1)[1].split("\n}", 1)[0]
+    c.cierto("g.sin_nombre" in linea, "el hueco sin nombre se dibuja con esa misma fila")
+
+
 PRUEBAS = [
+    el_que_el_pms_no_nombro_tiene_su_fila,
+    en_la_salida_se_espera_el_pax_del_tour,
+    agregar_persona_abre_la_camara_con_un_toque_de_verdad,
     la_foto_sobrevive_a_que_se_regenere_el_rooming,
     el_nombre_se_empareja_aunque_se_escriba_distinto,
     se_puede_fotografiar_a_quien_no_esta_en_el_rooming,

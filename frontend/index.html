@@ -17272,6 +17272,7 @@ function cajaHabitacionPasaporte(h, puedeTomar) {
 }
 
 function lineaPersonaPasaporte(confNo, g, puedeTomar) {
+  if (g.sin_nombre) return filaPersonaNueva(confNo, "Falta un huésped: el PMS no trae su nombre", puedeTomar);
   const tiene = (g.fotos || []).length;
   const ultima = tiene ? g.fotos[g.fotos.length - 1] : null;
   return `
@@ -17373,18 +17374,66 @@ function achicarFoto(archivo, maxLado = 1600, calidad = 0.72) {
   });
 }
 
-async function agregarPersonaPasaporte(confNo) {
-  const nombre = prompt("Nombre completo de la persona del pasaporte:");
-  if (!nombre || !nombre.trim()) return;
-  const num = prompt("Número de pasaporte (opcional):") || "";
-  // Se abre el selector de archivo con el nombre ya puesto: pedir el nombre DESPUÉS de
-  // la foto haría que una cancelación perdiera la foto recién tomada.
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = "image/*";
-  input.capture = "environment";
-  input.onchange = () => mandarPasaporte(input, confNo, nombre.trim(), num.trim());
-  input.click();
+// LA PERSONA QUE EL PMS NO NOMBRÓ. Sale de dos sitios: la fila vacía que el servidor
+// agrega cuando la reserva trae más pax que nombres (la hab. 11: 3 pax, 2 en el rooming)
+// y el botón «+ Agregar persona». Las dos usan esta misma fila.
+//
+// EL NOMBRE SE ESCRIBE EN LA FILA, NO EN UN prompt(). Antes se pedía con dos prompt() y
+// después se abría la cámara desde código con input.click(): para entonces el navegador
+// ya no lo cuenta como un toque de la persona y BLOQUEA el selector sin decir nada. En el
+// teléfono, «+ Agregar persona» no hacía nada. Aquí la cámara se abre con un <label>
+// que la persona toca de verdad, igual que «Tomar» en las filas con nombre.
+let _pasNuevoN = 0;
+function filaPersonaNueva(confNo, etiqueta, puedeTomar) {
+  const id = `pas-nuevo-${++_pasNuevoN}`;
+  const chico = "font-size:calc(var(--t-sm) * var(--escala));";
+  return `
+    <div id="${id}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0;">
+      <span style="flex:1 1 200px;${chico}">
+        <span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">${escaparHTML(etiqueta)}</span>
+        ${puedeTomar ? `
+          <input type="text" id="${id}-nombre" placeholder="Nombre completo" autocomplete="off"
+                 style="display:block;width:100%;margin-top:3px;">
+          <input type="text" id="${id}-pas" placeholder="N.º de pasaporte (opcional)" autocomplete="off"
+                 style="display:block;width:100%;margin-top:3px;">` : ""}
+      </span>
+      <span class="badge badge-warn" style="font-size:calc(var(--t-xs) * var(--escala));">sin foto</span>
+      ${puedeTomar ? `
+        <label class="btn" style="${chico}cursor:pointer;margin:0;"
+               onclick="return pasaporteNombreListo('${id}')">
+          📷 Tomar
+          <input type="file" accept="image/*" capture="environment" style="display:none;"
+            onchange="mandarPasaporteNuevo(this, '${confNo}', '${id}')">
+        </label>` : ""}
+    </div>`;
+}
+
+// Sin nombre no se abre la cámara: la foto quedaría sin dueño. Devolver false en el
+// clic del <label> es lo que impide que se abra el selector.
+function pasaporteNombreListo(id) {
+  const campo = document.getElementById(`${id}-nombre`);
+  if (campo && campo.value.trim()) return true;
+  avisar("Escribí primero el nombre de la persona", true);
+  if (campo) campo.focus();
+  return false;
+}
+
+function mandarPasaporteNuevo(input, confNo, id) {
+  const nombre = (document.getElementById(`${id}-nombre`) || {}).value || "";
+  const num = (document.getElementById(`${id}-pas`) || {}).value || "";
+  if (!nombre.trim()) { input.value = ""; pasaporteNombreListo(id); return; }
+  mandarPasaporte(input, confNo, nombre.trim(), num.trim());
+}
+
+function agregarPersonaPasaporte(confNo) {
+  const caja = document.getElementById(`pas-gente-${confNo}`);
+  if (!caja) return;
+  // Si solo estaba el aviso de «no trae lista de huéspedes», se quita: la fila nueva
+  // ya dice lo que hay que hacer.
+  if (!caja.querySelector("div")) caja.innerHTML = "";
+  caja.insertAdjacentHTML("beforeend", filaPersonaNueva(confNo, "Persona nueva", true));
+  const campo = document.getElementById(`pas-nuevo-${_pasNuevoN}-nombre`);
+  if (campo) campo.focus();
 }
 
 async function quitarPasaporte(confNo, id) {

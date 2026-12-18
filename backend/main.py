@@ -9455,7 +9455,8 @@ def estados_de_pasaportes(user: dict = Depends(exige("pasaportes"))):
 def pasaportes_de_reserva(conf_no: str, user: dict = Depends(exige("pasaportes"))):
     conn = get_connection()
     try:
-        return {"conf_no": conf_no, "gente": _pass.de_la_reserva(conn, conf_no)}
+        return {"conf_no": conf_no, "gente": _pass.de_la_reserva(
+            conn, conf_no, esperadas=_pass.pax_de_la_reserva(conn, conf_no))}
     finally:
         conn.close()
 
@@ -9481,7 +9482,8 @@ async def subir_pasaporte(conf_no: str, nombre: str = Form(...),
         except _pass.FotoInvalida as e:
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "ok", "id": fila["id"],
-                "gente": _pass.de_la_reserva(conn, conf_no)}
+                "gente": _pass.de_la_reserva(
+                    conn, conf_no, esperadas=_pass.pax_de_la_reserva(conn, conf_no))}
     finally:
         conn.close()
 
@@ -9523,7 +9525,9 @@ def borrar_pasaporte(foto_id: int,
         if not fila:
             return {"status": "ok", "borrada": False}
         return {"status": "ok", "borrada": _pass.borrar(conn, foto_id),
-                "gente": _pass.de_la_reserva(conn, fila["conf_no"])}
+                "gente": _pass.de_la_reserva(
+                    conn, fila["conf_no"],
+                    esperadas=_pass.pax_de_la_reserva(conn, fila["conf_no"]))}
     finally:
         conn.close()
 

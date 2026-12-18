@@ -187,7 +187,7 @@ def borrar(conn, foto_id):
     return True
 
 
-def de_la_reserva(conn, conf_no):
+def de_la_reserva(conn, conf_no, esperadas=None):
     """Quién va en esa reserva y a quién le falta la foto.
 
     Junta DOS listas que no tienen por qué coincidir: el rooming que manda el PMS y las
@@ -195,6 +195,12 @@ def de_la_reserva(conn, conf_no):
     NO se descarta — sale igual, marcado. Descartarlo sería esconder justo los dos casos
     que importan: el huésped que el PMS no listó, y la foto tomada con el nombre escrito
     de otra forma.
+
+    Y SE COMPLETA HASTA `esperadas` con filas sin nombre. Pasó con la hab. 11: reserva
+    de 3 pax (un niño) y un rooming de 2 nombres. El cuadro enseñaba dos personas con
+    foto y nada más, así que el tercero no tenía dónde fotografiarse y todo parecía
+    listo. La fila vacía es el hueco a la vista: se escribe el nombre ahí y se toma la
+    foto. En cuanto la foto existe, esa persona cuenta y la fila vacía desaparece.
     """
     rooming = [dict(r) for r in conn.execute(
         "SELECT nombre_completo, pasaporte FROM huesped WHERE conf_no = ? ORDER BY id",
@@ -231,7 +237,17 @@ def de_la_reserva(conn, conf_no):
             "en_rooming": False,
             "fotos": [_resumen(f) for f in suyas],
         })
+    for _ in range(max(0, int(esperadas or 0) - len(gente))):
+        gente.append({"nombre": "", "pasaporte": None, "en_rooming": False,
+                      "sin_nombre": True, "fotos": []})
     return gente
+
+
+def pax_de_la_reserva(conn, conf_no):
+    """adl + chl de la reserva: cuánta gente se espera aunque el rooming no la nombre."""
+    r = conn.execute("SELECT adl, chl FROM reserva WHERE conf_no = ?",
+                     (str(conf_no),)).fetchone()
+    return ((r["adl"] or 0) + (r["chl"] or 0)) if r else 0
 
 
 def _resumen(fila):
@@ -274,7 +290,9 @@ def salidas_del_dia(conn, fecha):
             "room_no": f["room_no"],
             "nombre_principal": f["nombre_principal"],
             "pax": f["pax"],
-            "gente": de_la_reserva(conn, f["conf_no"]),
+            # En una salida se espera el pax DEL TOUR, no el de la reserva: si de tres
+            # van dos, no hay que pedirle pasaporte al que se queda.
+            "gente": de_la_reserva(conn, f["conf_no"], esperadas=f["pax"]),
         })
 
     lista = list(salidas.values())
