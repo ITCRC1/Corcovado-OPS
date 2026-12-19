@@ -221,7 +221,7 @@ def tours_del_dia_de_salida_que_no_caben(conn, fecha):
     # Sin esto, un cambio de habitación le escondía al huésped un tour de la hoja del
     # día —y le avisaba al lodge que no le daba tiempo— por una salida que no existe.
     filas = conn.execute(
-        f"""SELECT ta.id, ta.fecha, ta.tour_codigo, tc.horario_fin,
+        f"""SELECT ta.id, ta.fecha, ta.tour_codigo, tc.horario_fin, r.conf_no,
                   r.room_no, r.nombre_principal, r.arr_date, r.dep_date,
                   r.punto_salida, r.hora_vuelo_salida, r.hora_salida_fija
              FROM tour_asignado ta
@@ -230,9 +230,14 @@ def tours_del_dia_de_salida_que_no_caben(conn, fecha):
             WHERE ta.fecha = ? AND r.dep_date = ?
               AND IFNULL(r.res_status,'') != 'CANCELADA'
               AND {_est.salida_real('r')}""", (fecha, dd)).fetchall()
+    # La hora de salida que solo trae otra habitación del grupo: la MISMA que ve
+    # Transporte. Ver traslados.completar_hora_del_grupo.
+    import traslados as _tras
+    filas = [dict(f) for f in filas]
+    _tras.completar_hora_del_grupo(conn, filas, False)
     fuera = {}
     for f in filas:
-        cabe, motivo = revisar_tour_del_dia_de_salida(dict(f))
+        cabe, motivo = revisar_tour_del_dia_de_salida(f)
         if not cabe:
             fuera[f["id"]] = motivo
     return fuera
@@ -290,6 +295,13 @@ def validar_tours_fuera_de_la_estadia():
             # mañana. Se revisa aquí, con los demás tours fuera de sitio, porque es el
             # mismo fallo —un tour en un día en que el huésped no puede ir— y la única
             # diferencia es que este se nota menos.
+            #
+            # Solo el día de salida se completa la hora con la del grupo: es el único
+            # en que se mira, y completarla en todos los tours serían cientos de
+            # consultas para nada.
+            if sale and f["fecha"] == sale:
+                import traslados as _tras
+                _tras.completar_hora_del_grupo(conn, [f], False)
             _cabe, motivo = revisar_tour_del_dia_de_salida(f)
             if motivo:
                 avisar("TOUR_EL_DIA_QUE_SE_VA", f["id"], motivo)

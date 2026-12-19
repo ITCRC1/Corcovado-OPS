@@ -844,6 +844,11 @@ def _datos_del_resumen(fecha):
     # tengan asignado. Por eso se pregunta con la MISMA regla que arma las corridas.
     import traslados as _tras
     puestas = _tras.asignaciones(conn, [fecha])
+    # La hora que solo trae otra habitación del grupo (la 27 de un grupo sin hora, la 9
+    # con ella). Se completa ANTES de todo lo demás: de aquí salen las corridas, los
+    # puntos y la hoja del día. Ver traslados.completar_hora_del_grupo.
+    _tras.completar_hora_del_grupo(conn, ingresos, True)
+    _tras.completar_hora_del_grupo(conn, salidas, False)
 
     # Dos vuelos a menos de 45 minutos comparten bote y por lo tanto comparten hora. Se
     # resuelve con el día entero delante y con la misma función que arma las corridas.
@@ -2615,6 +2620,14 @@ def transporte(fecha: str = None, desde: str = None, hasta: str = None, user: di
         f" AND res_status != 'CANCELADA' ORDER BY rowid",
         params_s,
     ).fetchall()
+    # La hora que solo trae otra habitación del grupo. Ver
+    # traslados.completar_hora_del_grupo: la MISMA que usan las corridas, o esta pantalla
+    # diría «sin hora» mientras la corrida ya lo lleva en el bote de las 7:00.
+    import traslados as _tras
+    entradas = [dict(f) for f in entradas]
+    salidas = [dict(f) for f in salidas]
+    _tras.completar_hora_del_grupo(conn, entradas, True)
+    _tras.completar_hora_del_grupo(conn, salidas, False)
     conn.close()
 
     # Quién lleva cada corrida, para poder decirlo aquí también. Esta pantalla es la que

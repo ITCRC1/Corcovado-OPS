@@ -114,7 +114,93 @@ def minutos_de(hora):
     return h * 60 + m
 
 
+# LA HORA QUE SOLO ESTÁ ESCRITA EN LA RESERVA DE AL LADO.
+#
+# Lo reportó el lodge con una familia en dos habitaciones ligadas (la 9 y la 27) que
+# salen juntas por Drake hacia otro hotel. En Opera la nota de la 9 traía «Salida: Via
+# Drake ... @9:00 AM» y la de la 27 solo «Salida: Via Drake ...», sin hora. La 9 salía
+# con hora y la 27 sin ella, aunque van en el mismo
+# viaje: recepción escribe la hora en una reserva del grupo y no la repite en las demás.
+#
+# SOLO DENTRO DE UN GRUPO DE VERDAD: un bloque del PMS o un vínculo que recepción
+# confirmó. Una sugerencia sin confirmar no presta nada — por la misma razón por la que
+# no sienta juntas a dos familias en el comedor: ver sugerencias.py.
+#
+# Y SOLO SI EL GRUPO DICE UNA SOLA HORA para ese día y ese punto. Si dos habitaciones del
+# grupo traen horas distintas no se elige ninguna: el que no la trae puede ir en
+# cualquiera de los dos vuelos, y adivinar es mandarlo al bote equivocado.
+#
+# No se guarda en la base: se completa al leer. Así, si la 9 cambia de hora en Opera la
+# 27 la sigue sola, y en cuanto la 27 traiga su propia hora, manda la suya.
+def completar_hora_del_grupo(conn, filas, es_entrada):
+    """Completa EN SITIO la hora de quien no la trae, con la de su grupo.
+
+    `filas` son dicts con al menos `conf_no` y el punto de ese lado. A la fila completada
+    se le pone `hora_del_grupo` (p. ej. «hab. 09») para que `hora_de_traslado` diga de
+    dónde salió. Devuelve cuántas completó.
+    """
+    campo_hora = "hora_vuelo_entrada" if es_entrada else "hora_vuelo_salida"
+    campo_fija = "hora_entrada_fija" if es_entrada else "hora_salida_fija"
+    campo_punto = "punto_entrada" if es_entrada else "punto_salida"
+    campo_fecha = "arr_date" if es_entrada else "dep_date"
+    hechas = 0
+    for f in filas:
+        if f.get(campo_hora) or (es_entrada and f.get("arr_time")):
+            continue
+        punto = normalizar_punto(f.get(campo_punto))
+        # Por Sierpe el bote tiene horario fijo: no le falta nada.
+        if not punto or punto.lower() == "sierpe" or not f.get("conf_no"):
+            continue
+        yo = conn.execute(
+            f"""SELECT r.grupo_id, r.block_code, r.{campo_fecha} AS fecha,
+                       g.confirmado_por_recepcion AS confirmado
+                  FROM reserva r LEFT JOIN grupo g ON g.id = r.grupo_id
+                 WHERE r.conf_no = ?""", (str(f["conf_no"]),)).fetchone()
+        if not yo or not yo["fecha"]:
+            continue
+        # El grupo es el de grupos.clave_de: el vínculo manda sobre el bloque.
+        if yo["grupo_id"]:
+            if not yo["confirmado"]:
+                continue
+            cond, valor = "r.grupo_id = ?", yo["grupo_id"]
+        elif yo["block_code"]:
+            cond, valor = "r.grupo_id IS NULL AND r.block_code = ?", yo["block_code"]
+        else:
+            continue
+        companeros = conn.execute(
+            f"""SELECT r.room_no, r.{campo_punto} AS punto, r.{campo_hora} AS hora,
+                       r.{campo_fija} AS fija
+                  FROM reserva r
+                 WHERE {cond} AND r.conf_no != ? AND r.{campo_fecha} = ?
+                   AND r.res_status != 'CANCELADA'
+                   AND r.{campo_hora} IS NOT NULL AND TRIM(r.{campo_hora}) != ''""",
+            (valor, str(f["conf_no"]), yo["fecha"])).fetchall()
+        mismos = [c for c in companeros if normalizar_punto(c["punto"]) == punto]
+        horas = {(minutos_de(c["hora"]), bool(c["fija"])) for c in mismos}
+        if len(horas) != 1 or None in {h for h, _ in horas}:
+            continue
+        f[campo_hora] = mismos[0]["hora"]
+        f[campo_fija] = 1 if mismos[0]["fija"] else 0
+        f["hora_del_grupo"] = "hab. " + ", ".join(
+            sorted({str(c["room_no"] or "?") for c in mismos}))
+        hechas += 1
+    return hechas
+
+
 def hora_de_traslado(fila, es_entrada):
+    """La hora del traslado y su origen. Ver `_hora_de_traslado`.
+
+    Si la hora se tomó de otra habitación del grupo (`completar_hora_del_grupo`), el
+    origen lo dice: quien lee «sale a las 7:00» en una reserva que en Opera no tiene hora
+    tiene que poder ver de dónde salió.
+    """
+    hora, origen = _hora_de_traslado(fila, es_entrada)
+    if hora and fila.get("hora_del_grupo"):
+        origen = f"{origen} · hora de la {fila['hora_del_grupo']}, que viaja con esta"
+    return hora, origen
+
+
+def _hora_de_traslado(fila, es_entrada):
     """Hora a la que de verdad se mueve el huésped, según lo ya dispuesto por el lodge.
 
     La pantalla de Transporte mostraba solo lo que viniera escrito en el PDF, y por eso
@@ -408,6 +494,13 @@ def corridas(conn, desde, hasta, capacidades=None):
                   punto_salida, hora_vuelo_salida, hora_salida_fija
            FROM reserva
            WHERE punto_salida IS NOT NULL AND res_status != 'CANCELADA'""").fetchall()
+    filas_e = [dict(f) for f in filas_e]
+    filas_s = [dict(f) for f in filas_s]
+    # La hora que solo trae otra habitación del grupo. Solo se mira la ventana pedida:
+    # completar toda la tabla serían cientos de consultas para descartarlas después.
+    for filas, campo in ((filas_e, "fecha_pms"), (filas_s, "fecha_pms")):
+        dentro = [f for f in filas if desde <= (_iso(f[campo]) or "") <= hasta]
+        completar_hora_del_grupo(conn, dentro, filas is filas_e)
 
     # PRIMERA VUELTA: la hora propia de cada uno. Hace falta tenerlas TODAS antes de
     # agrupar, porque dos vuelos a menos de 45 minutos viajan en el mismo bote y eso no

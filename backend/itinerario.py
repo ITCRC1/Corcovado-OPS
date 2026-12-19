@@ -805,6 +805,15 @@ def datos_de_reserva(conn, conf_no):
             "ficha": ficha_cambio,
         })
 
+    # LA HORA QUE SOLO TRAE OTRA HABITACIÓN DEL GRUPO. Dos habitaciones ligadas: la nota de
+    # la 9 dice «@9:00 AM» y la de la 27 no, y van en el mismo viaje. Sin esto, el papel de
+    # la 27 salía sin hora mientras el de la 9 la traía. La regla —y sus límites— es la
+    # de Transporte: ver traslados.completar_hora_del_grupo.
+    import traslados as _tras
+    r, ultima = dict(r), dict(ultima)
+    _tras.completar_hora_del_grupo(conn, [r], True)
+    _tras.completar_hora_del_grupo(conn, [ultima], False)
+
     return {
         "nombre_bienvenida": nombre_bienvenida(r["nombre_principal"], huespedes),
         # LA LLEGADA ES DE LA PRIMERA Y LA SALIDA DE LA ÚLTIMA. Es lo que convierte dos

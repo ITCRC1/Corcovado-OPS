@@ -56,12 +56,15 @@ def _fecha(txt, nombre):
         raise HTTPException(status_code=400, detail=f"'{nombre}' debe ser AAAA-MM-DD")
 
 
-def _linea(r, es_entrada):
+def _linea(r, es_entrada, conn=None):
     """Una entrada o salida por habitación: número de cuarto, punto, pax, vuelo y hora del
     traslado (la MISMA regla de Transporte). Sin nombre ni número de reserva."""
     d = dict(r)
     try:
         import traslados as _tras
+        # La hora que solo trae otra habitación del grupo: la misma que ve Transporte.
+        if conn is not None:
+            _tras.completar_hora_del_grupo(conn, [d], es_entrada)
         hora, origen = _tras.hora_de_traslado(d, es_entrada)
     except Exception:
         hora, origen = None, None
@@ -130,10 +133,10 @@ def movimiento(desde, hasta):
 
             if llega in dias and r["llega_de_verdad"]:
                 sumar(caja_punto(dias[llega]["entradas"], r["punto_entrada"]))
-                dias[llega]["detalle_entradas"].append(_linea(r, True))
+                dias[llega]["detalle_entradas"].append(_linea(r, True, conn))
             if sale and sale in dias and r["sale_de_verdad"]:
                 sumar(caja_punto(dias[sale]["salidas"], r["punto_salida"]))
-                dias[sale]["detalle_salidas"].append(_linea(r, False))
+                dias[sale]["detalle_salidas"].append(_linea(r, False, conn))
             # En casa la noche de ese día: llegó ese día o antes y se va después.
             # Los que se van ese día NO cuentan (misma regla que el dashboard).
             for f, info in dias.items():

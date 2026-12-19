@@ -2216,7 +2216,90 @@ def la_pantalla_dibuja_el_apartado_terrestre(c):
              "y el endpoint de asignar lo recibe")
 
 
+def la_hora_que_solo_trae_otra_habitacion_del_grupo_se_comparte(c):
+    """DOS HABITACIONES LIGADAS. Hab 9 y hab 27 salen juntas por Drake hacia otro
+    hotel. En Opera la nota de la 9 dice «@9:00 AM» y la de la 27 no trae hora: la 27
+    salia sin hora en Transporte, en el bote y en su itinerario.
+
+    Se lleva hasta el final —Transporte, la corrida del bote y el papel del huesped— y
+    tambien se prueba como se esquiva: sin grupo confirmado no se presta nada, y con dos
+    horas distintas en el grupo no se elige ninguna."""
+    # La base ANTES de importar main: al importarse busca la tabla de usuarios.
+    base_limpia().close()
+    import main
+    import itinerario
+    import sugerencias
+    usuario = {"usuario": "prueba", "rol": "admin"}
+    nueve = reserva("700009", "09", "18-12-26", "20-12-26", punto_entrada="Sierpe",
+                    punto_salida="Drake", hora_vuelo_salida="9:00 a.m.")
+    veintisiete = reserva("700027", "27", "18-12-26", "20-12-26", punto_entrada="Sierpe",
+                          punto_salida="Drake")
+    cargar([nueve, veintisiete])
+
+    def salida_de(conf):
+        filas = main.transporte(fecha="2026-12-20", user=usuario)["salidas"]
+        return next(f for f in filas if str(f["conf_no"]) == conf)
+
+    # SIN LIGAR, no se presta nada: podrian ser dos familias que no se conocen.
+    c.igual(salida_de("700027")["hora_efectiva"], None,
+            "sin grupo, la 27 sigue sin hora (no se adivina)")
+
+    conn = conexion()
+    sugerencias.ligar(conn, ["700009", "700027"])
+    conn.commit()
+    conn.close()
+
+    s9, s27 = salida_de("700009"), salida_de("700027")
+    c.cierto(s27["hora_efectiva"], "ligadas, la 27 ya tiene hora de salida")
+    c.igual(s27["hora_efectiva"], s9["hora_efectiva"], "la MISMA que la 9")
+    c.cierto("hab. 09" in (s27["hora_origen"] or ""),
+             "y dice de donde salio la hora")
+    c.cierto("hab." not in (s9["hora_origen"] or ""),
+             "la 9 no cambia: su hora es suya")
+
+    conn = conexion()
+    corr = [x for x in tr.corridas(conn, "2026-12-20", "2026-12-20")
+            if x["tipo"] == "salida"]
+    c.igual(len(corr), 1, "van en UNA corrida, no en dos")
+    c.igual(sorted(h["room_no"] for h in corr[0]["huespedes"]), ["09", "27"],
+            "las dos habitaciones en el mismo bote")
+    c.cierto(corr[0]["hora"] != tr.SIN_HORA, "y esa corrida tiene hora")
+
+    datos = itinerario.datos_de_reserva(conn, "700027")
+    c.igual(datos["hora_vuelo_salida"], "9:00 a.m.",
+            "el itinerario de la 27 tambien trae la hora")
+    c.igual(conn.execute("SELECT hora_vuelo_salida FROM reserva WHERE conf_no='700027'")
+            .fetchone()[0], None,
+            "y NO se escribe en la base: si la 9 cambia en Opera, la 27 la sigue")
+
+    # SI EL GRUPO DICE DOS HORAS, no se elige ninguna.
+    conn.execute("UPDATE reserva SET hora_vuelo_salida = '11:30 a.m.' WHERE conf_no='700009'")
+    otro = reserva("700028", "28", "18-12-26", "20-12-26", punto_salida="Drake",
+                   hora_vuelo_salida="2:00 p.m.")
+    conn.commit()
+    conn.close()
+    cargar([otro], vistas=[nueve, veintisiete, otro])
+    conn = conexion()
+    conn.execute("UPDATE reserva SET hora_vuelo_salida = '11:30 a.m.' WHERE conf_no='700009'")
+    sugerencias.ligar(conn, ["700009", "700027", "700028"])
+    conn.commit()
+    conn.close()
+    c.igual(salida_de("700027")["hora_efectiva"], None,
+            "con dos horas distintas en el grupo, la 27 se queda sin hora")
+
+    # Y LA SUGERENCIA SIN CONFIRMAR NO PRESTA.
+    conn = conexion()
+    conn.execute("UPDATE reserva SET hora_vuelo_salida = '9:00 a.m.' WHERE conf_no='700028'")
+    conn.execute("UPDATE reserva SET hora_vuelo_salida = '9:00 a.m.' WHERE conf_no='700009'")
+    conn.execute("UPDATE grupo SET confirmado_por_recepcion = 0")
+    conn.commit()
+    conn.close()
+    c.igual(salida_de("700027")["hora_efectiva"], None,
+            "un grupo sin confirmar no le presta la hora a nadie")
+
+
 PRUEBAS = [
+    la_hora_que_solo_trae_otra_habitacion_del_grupo_se_comparte,
     un_vuelo_sin_hora_legible_se_avisa,
     por_sierpe_no_se_avisa_de_la_hora,
     el_terrestre_se_asigna_a_una_corrida_de_drake,
