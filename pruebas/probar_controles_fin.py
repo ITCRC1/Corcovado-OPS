@@ -87,6 +87,25 @@ def cada_gerente_ve_solo_su_departamento(c):
     c.igual(cf.areas_de(conn, cocina), ["0120"], "la asignacion se limpia: sin repetidos ni basura")
 
 
+def las_marcas_de_260_y_270_se_borran_una_sola_vez(c):
+    """Owner, 2026-12-18: el Club Madresal y el Área Recreativa no son de Corcovado."""
+    import init_db
+    conn = comun.base_limpia()
+    cf = _preparar()
+    isaac = _usuario(conn, "isaac", {"controles_fin": "ver"})
+    chef = _usuario(conn, "chef", {"controles_fin": "ver"})
+    cf.guardar_areas(conn, isaac["id"], ["0151", "0165", "260", "270"])
+    cf.guardar_areas(conn, chef["id"], ["0120"])
+    conn.execute("DELETE FROM sistema_meta WHERE clave = 'controles_fin_sin_260_270'")
+    conn.commit()
+    c.igual(init_db._controles_fin_sin_260_ni_270(conn), 2, "se borran las dos marcas viejas")
+    c.igual(cf.areas_de(conn, isaac), ["0151", "0165"], "Isaac se queda con lo de Corcovado")
+    c.igual(cf.areas_de(conn, chef), ["0120"], "a los demas no se les toca nada")
+    cf.guardar_areas(conn, isaac["id"], ["0151", "260"])
+    c.igual(init_db._controles_fin_sin_260_ni_270(conn), 0, "corre una sola vez")
+    c.igual(cf.areas_de(conn, isaac), ["0151", "260"], "si alguien lo vuelve a marcar, no se le borra")
+
+
 def el_resumen_se_filtra_por_departamento(c):
     conn = comun.base_limpia()
     cf = _preparar()
@@ -628,6 +647,7 @@ PRUEBAS = [
     _cierra(la_categoria_se_corrige_y_se_recuerda),
     _cierra(la_nota_del_dia_no_borra_el_costo_anotado),
     _cierra(cada_gerente_ve_solo_su_departamento),
+    _cierra(las_marcas_de_260_y_270_se_borran_una_sola_vez),
     _cierra(el_resumen_se_filtra_por_departamento),
     _cierra(el_porcentaje_acumulado_usa_solo_los_dias_con_costo),
     _cierra(un_dia_viejo_no_se_vuelve_a_pedir),
