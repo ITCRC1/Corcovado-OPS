@@ -615,6 +615,7 @@ def _migrar(conn):
     # quedado repetido —por ellas o por el error que tenía `_identidad`—.
     _sin_tumbar_el_arranque(conn, _quitar_las_filas_repetidas_del_itinerario)
     _sin_tumbar_el_arranque(conn, _pasar_los_desayunos_a_la_tabla_de_comidas)
+    _sin_tumbar_el_arranque(conn, _limpiar_los_nombres_del_rooming)
     _purgar_sesiones(conn)
     # Al final, con las tablas ya creadas y los duplicados ya limpios.
     _crear_indices(conn)
@@ -901,6 +902,45 @@ def _pasar_los_desayunos_a_la_tabla_de_comidas(conn):
         conn.commit()
         print(f"Desayunos marcados que pasan al control de comidas: {cur.rowcount}")
     return cur.rowcount
+
+
+def _limpiar_los_nombres_del_rooming(conn):
+    """Pasa el rooming YA GUARDADO por la regla de nombres_huesped.
+
+    ARREGLAR EL LECTOR NO ALCANZA. Cuando la nota de Opera se corrige y deja de traer
+    rooming, la sincronización no borra el que había —a propósito: una nota a medias no
+    debe vaciar un cuarto—. Así que «LISTA DE PASAPORTES EN ATTACHMENTS» o «ADJUNTO EN
+    ATTACHMENTS», guardados con la nota vieja, seguían impresos en la hoja días después
+    de que recepción había corregido la reserva.
+
+    Quita la fila que no es una persona y deja limpia la que sí («Nombre Apellido DOB
+    Passport No» -> «Nombre Apellido»). Si al limpiar quedan dos iguales en la misma
+    reserva, se queda una. Corre en cada arranque y no hace nada si no hay nada sucio.
+    """
+    if not {r[1] for r in conn.execute("PRAGMA table_info(huesped)")}:
+        return 0
+    import nombres_huesped as _nh
+
+    quitadas = cambiadas = 0
+    vistos = set()
+    for f in conn.execute(
+            "SELECT id, conf_no, nombre_completo FROM huesped ORDER BY conf_no, id").fetchall():
+        limpio = _nh.limpiar(f["nombre_completo"])
+        llave = (f["conf_no"], (limpio or "").upper())
+        if not limpio or llave in vistos:
+            conn.execute("DELETE FROM huesped WHERE id = ?", (f["id"],))
+            quitadas += 1
+            continue
+        vistos.add(llave)
+        if limpio != f["nombre_completo"]:
+            conn.execute("UPDATE huesped SET nombre_completo = ? WHERE id = ?",
+                         (limpio, f["id"]))
+            cambiadas += 1
+    if quitadas or cambiadas:
+        conn.commit()
+        print(f"Rooming limpio: {quitadas} filas que no eran un huésped quitadas, "
+              f"{cambiadas} nombres corregidos")
+    return quitadas + cambiadas
 
 
 def _sin_tumbar_el_arranque(conn, limpieza):

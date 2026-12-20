@@ -537,7 +537,10 @@ def _acompanantes(reserva):
                 continue
             apellido = p.get("surname") or p.get("lastName")
             pila = p.get("givenName") or p.get("firstName")
-            nombre = _unir_nombre(apellido, pila)
+            # Opera crea acompañantes «UNKNOWN/UNKNOWN» cuando la agencia no da el
+            # nombre: eso no es nadie. Ver nombres_huesped.
+            import nombres_huesped as _nh
+            nombre = _nh.limpiar(_unir_nombre(apellido, pila))
             if nombre and nombre not in [g["nombre"] for g in gente]:
                 gente.append({"nombre": nombre, "pasaporte": None})
     return gente

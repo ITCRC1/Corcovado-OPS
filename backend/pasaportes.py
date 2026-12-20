@@ -77,8 +77,14 @@ def clave(nombre):
     Por eso las palabras se ORDENAN antes de comparar. Dos personas distintas con las
     mismas palabras del nombre en otro orden no existen; el mismo nombre escrito al
     revés, en esta base, pasa todo el tiempo.
+
+    Y SE COMPARA EL NOMBRE LIMPIO. El rooming de antes guardaba «Nombre Apellido DOB
+    Passport No» y hoy guarda «Nombre Apellido»: una foto tomada con el nombre viejo
+    tiene que seguir siendo de esa persona, no aparecer como alguien más. Ver
+    nombres_huesped.
     """
-    base = (nombre or "").replace(",", " ").replace("/", " ").replace(".", " ")
+    import nombres_huesped as _nh
+    base = (_nh.limpiar(nombre) or nombre or "").replace(",", " ").replace("/", " ").replace(".", " ")
     sin_tildes = "".join(c for c in unicodedata.normalize("NFKD", base)
                          if not unicodedata.combining(c))
     return " ".join(sorted(sin_tildes.upper().split()))

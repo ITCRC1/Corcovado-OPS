@@ -8,6 +8,8 @@ import pdfplumber
 # El patrón de «esto es un traslado en bote» vive en boat_transfer, que es quien los lee.
 # Aquí se usa para reconocer la línea del itinerario que lo pide.
 import boat_transfer as _bt
+# Qué es el nombre de un huésped: una sola regla para el PDF, Opera y la base.
+import nombres_huesped
 
 # --- Líneas de ruido (encabezados/pies de página que se repiten) ---
 NOISE_PATTERNS = [
@@ -1088,6 +1090,10 @@ def procesar_linea(line, current, section):
                     nombre = re.sub(r"^(?:Mr|Mrs|Ms|Sr|Sra|Srta)\.?\s+", "", nombre.strip(" .,:#–-"),
                                     flags=re.IGNORECASE)
                     nombre = nombre.strip(" .,:#–-")
+                    # Lo que la agencia deja pegado al nombre —«DOB Passport No», la
+                    # edad entre paréntesis— y las líneas que no son una persona. La
+                    # regla es la misma para todas las fuentes: ver nombres_huesped.
+                    nombre = nombres_huesped.limpiar(nombre)
                     if nombre and sum(ch.isalpha() for ch in nombre) >= 3:
                         current["rooming"].append({"nombre": nombre,
                                                   "pasaporte": m_doc.group("doc")})
@@ -1114,7 +1120,11 @@ def procesar_linea(line, current, section):
                     if (len(palabras) >= 2 and ":" not in solo
                             and not re.search(r"\d", solo) and parece_nombre
                             and all(ch.isalpha() or ch in " .,'-áéíóúñÁÉÍÓÚÑüÜöÖäÄ" for ch in solo)):
-                        current["rooming"].append({"nombre": solo, "pasaporte": None})
+                        # «Director comercial de <agencia>» pasa la forma de arriba —
+                        # cuatro de seis palabras con mayúscula— y no es nadie.
+                        solo = nombres_huesped.limpiar(solo)
+                        if solo:
+                            current["rooming"].append({"nombre": solo, "pasaporte": None})
 
         if section == "operacion":
             m_op = re.match(

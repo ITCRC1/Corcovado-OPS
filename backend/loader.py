@@ -727,12 +727,24 @@ def _avisos_de_transporte(cur, r, a_mano=(), fijados=None):
 
 
 def _guardar_rooming(cur, r):
-    """Los acompañantes de la reserva. Se regeneran enteros en cada importación."""
+    """Los acompañantes de la reserva. Se regeneran enteros en cada importación.
+
+    ES LA ÚNICA PUERTA A LA TABLA `huesped`, y por eso el nombre se limpia aquí aunque
+    los lectores ya lo hayan limpiado: una fuente nueva, o un lector que se olvide, no
+    puede volver a imprimir «LISTA DE PASAPORTES EN ATTACHMENTS» como un huésped. Ver
+    nombres_huesped.
+    """
+    import nombres_huesped as _nh
     cur.execute("DELETE FROM huesped WHERE conf_no = ?", (r["conf_no"],))
+    puestos = set()
     for g in r.get("rooming") or []:
+        nombre = _nh.limpiar(g.get("nombre"))
+        if not nombre or nombre.upper() in puestos:
+            continue
+        puestos.add(nombre.upper())
         cur.execute(
             "INSERT INTO huesped (conf_no, nombre_completo, pasaporte) VALUES (?,?,?)",
-            (r["conf_no"], g["nombre"], g.get("pasaporte")),
+            (r["conf_no"], nombre, g.get("pasaporte")),
         )
 
 
