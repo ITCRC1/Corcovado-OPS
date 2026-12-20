@@ -54,6 +54,23 @@ AMENIDADES_PATRONES = [
         r"private\s+(?:\w+\s+){0,2}dinner|romantic\s+dinner|"
         r"chef\s*[''´`]?s?\s+experience"
     )),
+    # SUNSET ACTIVITY: el cóctel o mocktail con una tapa al atardecer de la primera
+    # noche. Lo pidió el lodge al ver que venía en varias reservas sin que nadie lo
+    # preparara. Formas reales de las notas de Opera:
+    #   «Cóctel o mocktail al atardecer de la primera noche pp+1 tapa»
+    #   «Regalo de bienvenida - Un coctel o mocktail al atardecer de la primera noche pp»
+    #   «Regalo de bienvenida Coctail o moctail al atardecer de la primera noche»
+    # La tercera trae las dos palabras mal escritas, y por eso el patrón acepta cóctel,
+    # coctel, coctail, cocktail y mocktail, moctail. Medido contra Opera (dic–feb): 87
+    # reservas lo traen; sin las erratas se perdían 2.
+    # Se pide «mocktail», o el cóctel AL ATARDECER, y no «cóctel» a secas: un cóctel de
+    # bienvenida en el muelle o una cortesía del bar no son esta actividad.
+    # «Sunset Drinks» NO está a propósito: aparece con otro lugar y otra hora («Sunset
+    # Drinks at Inspiration Point 5:30PM»), así que es otra cosa. Sumarlo lo decide el lodge.
+    ("Sunset Activity", (
+        r"\bmo(?:ck|c|k)tails?\b|sunset\s+activit|"
+        r"\bc[óo]c?k?t[ea]i?l\w*\s+(?:\S+\s+){0,3}(?:al\s+)?(?:atardecer|sunset)"
+    )),
     ("Botella de vino cortesía", r"botella\s+de\s+vino|vino\s+de\s+cortes[íi]a|champ[áa]n|champagne|"
                                  r"bottle\s+of\s+wine|wine\s+bottle|complimentary\s+wine"),
     # FRESAS, no solo «frutas», y con el precio en medio.

@@ -6948,7 +6948,9 @@ async function loadRestaurantes(fecha) {
     </div>` : ""}
 
     <div class="card">
-      <p class="title">Cenas privadas</p>
+      <p class="title">Actividades especiales</p>
+      <p class="subtitle" style="margin-bottom:6px;">Cenas privadas y Sunset Activity del día</p>
+      <p style="font-weight:600;margin:10px 0 0;">Cenas privadas</p>
       ${(d.cenas_privadas_info || []).length ? `
         <p style="font-size:calc(var(--t-sm) * var(--escala));margin:8px 0 10px;">
           ${d.cenas_privadas_info.length} para esta noche · van fijas en Bar el Bosque y
@@ -6985,10 +6987,32 @@ async function loadRestaurantes(fecha) {
             día». Al guardarla aparece sola aquí.</p>
         </div>` : ""}
 
+      <p style="font-weight:600;margin:18px 0 0;">Sunset Activity</p>
+      ${(d.sunset_info || []).length ? `
+        <p style="font-size:calc(var(--t-sm) * var(--escala));margin:8px 0 10px;">
+          ${d.sunset_info.length} ${d.sunset_info.length === 1 ? "habitación" : "habitaciones"} ·
+          ${d.sunset_info.reduce((s, p) => s + (p.pax || 0), 0)} pax ·
+          <strong>${escaparHTML(d.sunset_hora || "4:30 p.m.")} en ${escaparHTML(d.sunset_lugar || "Terra Kitchen")}</strong>
+          · cóctel o mocktail + 1 tapa por persona</p>
+        <table>
+          <tr><th style="width:70px;">Hab.</th><th>Huésped</th><th style="width:60px;">Pax</th><th>Detalle</th></tr>
+          ${d.sunset_info.map(p => `<tr>
+            <td><strong>${escaparHTML(p.room_no || "")}</strong>${etiquetaGrupo(p.conf_no)}</td>
+            <td>${escaparHTML(p.nombre_principal || "")}</td>
+            <td>${p.pax != null ? p.pax : ""}</td>
+            <td style="font-size:calc(var(--t-sm) * var(--escala));">${p.detalle
+                ? escaparHTML(p.detalle)
+                : `<span style="color:var(--muted);">sin detalle</span>`}
+              ${p.estado === "HECHA" ? ` <span class="badge badge-ok">preparada</span>` : ""}</td>
+          </tr>`).join("")}
+        </table>`
+        : `<p class="empty" style="padding:16px 12px;">Sin Sunset Activity este día.<small>Se carga sola el día de llegada de cada reserva que la trae: ${escaparHTML(d.sunset_hora || "4:30 p.m.")} en ${escaparHTML(d.sunset_lugar || "Terra Kitchen")}.</small></p>`}
+
       <p style="margin:12px 0 0;font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);">
-        Las cenas privadas se registran y se fechan en <strong>Amenidades</strong>, junto
-        con el resto de requerimientos del huésped. Esta pantalla las muestra: es la misma
-        información, no un segundo sitio donde cambiarla.</p>
+        Las dos se registran en <strong>Amenidades</strong>, junto con el resto de
+        requerimientos del huésped. La cena privada se fecha ahí; la Sunset Activity va
+        siempre el día de llegada. Esta pantalla las muestra: es la misma información, no
+        un segundo sitio donde cambiarla.</p>
     </div>
   `;
 }

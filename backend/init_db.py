@@ -137,6 +137,14 @@ TERRESTRES = [("JONATHAN", 1), ("EXTERNO", 0)]
 
 AMENIDADES = [
     ("Cena privada", "Notificar a cocina/servicio para coordinar montaje y menú", "Cocina/Servicio"),
+    # El cóctel o mocktail con una tapa al atardecer de la primera noche. A diferencia de
+    # la cena privada no hay día que elegir: es siempre el día de llegada, a las 4:30 p.m.
+    # en Terra Kitchen (ver restaurantes.SUNSET_*). Sale en Restaurantes, en «Actividades
+    # especiales», debajo de las cenas privadas.
+    ("Sunset Activity",
+     "Cóctel o mocktail al atardecer + 1 tapa por persona · 4:30 p.m. en Terra Kitchen, "
+     "el día de llegada",
+     "Cocina/Servicio"),
     ("Decoración por cumpleaños", "Notificar a housekeeping para preparar decoración en la habitación", "Housekeeping"),
     ("Luna de miel / cliente VIP", "Marcar reserva como VIP en el dashboard + notificar a gerencia/recepción", "Gerencia/Recepción"),
     ("Botella de vino cortesía", "Notificar a bar/bodega para dejarla en la habitación antes del check-in", "Bar/Bodega"),

@@ -61,6 +61,13 @@ TERRA = "Terra Kitchen"
 BOSQUE = "Bar el Bosque"
 NOMBRE_ANTERIOR_BOSQUE = "Vitrales"
 
+# SUNSET ACTIVITY: cóctel o mocktail + 1 tapa por persona al atardecer. Regla del lodge:
+# es SIEMPRE el día de llegada —el importador la fecha así, como a toda amenidad que no
+# es la cena privada— a esta hora y en este restaurante. No hay día que elegir.
+SUNSET = "Sunset Activity"
+SUNSET_HORA = "4:30 p.m."
+SUNSET_LUGAR = TERRA
+
 # El comedor del staff. NO es un tercer restaurante del huésped: es donde come quien no
 # come en los principales —personal de mantenimiento, proveedores, un guía alojado—, y lo
 # que importa de él es justo lo contrario que de los otros dos: que NO cuente.
@@ -427,6 +434,11 @@ def es_cena_privada(amenidad, tarea=None):
     return False
 
 
+def es_sunset(amenidad):
+    """Si la amenidad es la Sunset Activity (por su nombre del catálogo)."""
+    return (amenidad or "").strip().lower() == SUNSET.lower()
+
+
 # Palabras por las que se reconoce una restricción alimentaria.
 #
 # La lista es GENEROSA a propósito, y esa es la decisión importante: una alergia que no
@@ -506,6 +518,10 @@ def es_restriccion_alimentaria(amenidad, tarea=None, detalle=None):
     diciendo lo contrario de lo que parece.
     """
     if es_cena_privada(amenidad, tarea):
+        return False
+    # La Sunset Activity tampoco: tiene su sitio en «Actividades especiales», y su
+    # texto —«cóctel o mocktail … tapa»— no dice nada de lo que cocina deba evitar.
+    if es_sunset(amenidad):
         return False
     # Y la alergia que no es de comida tampoco: cocina no puede hacer nada con una
     # alergia a las plumas, y ocupando una fila de esta pestaña solo consigue que se lea
@@ -688,6 +704,40 @@ def info_cenas_privadas(conn, fecha):
         llegada = _fecha_de_ddmmyy(d.pop("arr_date", None))
         se_va = _fecha_de_ddmmyy(d.pop("dep_date", None))
         d["cena_esa_noche"] = bool(llegada and se_va and llegada <= noche < se_va)
+        salida.append(d)
+    return salida
+
+
+def info_sunset(conn, fecha):
+    """Las Sunset Activity de ese día, con la misma forma que las cenas privadas.
+
+    Van en «Actividades especiales», debajo de las cenas privadas. NO entran en el
+    reparto de mesas: son a las 4:30 de la tarde, no a la hora de la cena, así que no
+    ocupan lugar en ningún restaurante. Lo que el salón necesita es saber quién viene,
+    cuántos son y si ya se preparó.
+
+    La fecha es la de la amenidad, que el importador pone en la llegada. Si recepción
+    la mueve a mano en Amenidades, sale el día que ella dijo: lo editado a mano manda,
+    igual que en todo lo demás.
+    """
+    filas = conn.execute(
+        """SELECT a.id, a.conf_no, a.amenidad, a.detalle, a.tarea, a.estado,
+                  r.room_no, r.nombre_principal, (r.adl + r.chl) AS pax
+           FROM amenidad_tarea a JOIN reserva r ON r.conf_no = a.conf_no
+           WHERE a.fecha = ? AND LOWER(a.amenidad) = LOWER(?)
+             AND COALESCE(a.oculta, 0) = 0
+             AND r.res_status != 'CANCELADA'
+           ORDER BY """ + habitaciones.ORDEN_R,
+        (_iso(fecha), SUNSET)).fetchall()
+    salida, vistas = [], set()
+    for f in filas:
+        d = dict(f)
+        # Una por habitación: si el PDF y Opera la vieron los dos, es la misma.
+        if d["conf_no"] in vistas:
+            continue
+        vistas.add(d["conf_no"])
+        d["hora"] = SUNSET_HORA
+        d["lugar"] = SUNSET_LUGAR
         salida.append(d)
     return salida
 
@@ -1414,6 +1464,10 @@ def distribuir(conn, fecha, cache=None):
         # hay que reclamarlas en pantalla mientras el huésped está en casa.
         "cenas_privadas_sin_noche": _privadas_sin_noche(
             conn, [r["conf_no"] for r in entradas + en_casa]),
+        # La otra mitad de «Actividades especiales»: la Sunset Activity del día.
+        "sunset_info": info_sunset(conn, fecha),
+        "sunset_hora": SUNSET_HORA,
+        "sunset_lugar": SUNSET_LUGAR,
     }
 
 

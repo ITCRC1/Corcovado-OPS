@@ -823,6 +823,131 @@ def lo_que_ya_se_sabia_de_la_nota_no_se_pisa(c):
     c.cierto("trasplante" in detalle.lower(), "y se le suma lo de la alerta")
 
 
+# Las dos formas en que llega hoy en las notas de Opera, copiadas tal cual.
+REAL_SUNSET = ("PAQUETE 4N/5D+FULL BOARD+Jugo natural pp por tiempo de comida PNC+CIS+GTT "
+               "Cóctel o mocktail al atardecer de la primera noche pp+1 tapa + Regalo de "
+               "bienvenida")
+REAL_SUNSET_2 = ("Regalo de bienvenida - Un coctel o mocktail al atardecer de la primera "
+                 "noche pp + 1 tapa")
+
+
+def la_sunset_activity_se_reconoce(c):
+    """Lo pidió el lodge: el cóctel o mocktail con tapa al atardecer venía en varias
+    reservas y no lo preparaba nadie. Se carga como «Sunset Activity»."""
+    c.cierto(detecta(REAL_SUNSET, "Sunset Activity"), "la forma con «pp+1 tapa»")
+    c.cierto(detecta(REAL_SUNSET_2, "Sunset Activity"), "la forma con «Un coctel»")
+    c.cierto(detecta(REAL_SUNSET_2, "Tarjeta de bienvenida"),
+             "y el regalo de bienvenida que viene al lado se sigue reconociendo")
+    for texto in ("Sunset Activity para 2", "Welcome mocktail + tapa",
+                  "Cocktail at sunset on arrival day",
+                  # Real, con las dos erratas: así llegaron dos reservas de enero.
+                  "Regalo de bienvenida Coctail o moctail al atardecer de la primera "
+                  "noche+ una Tapa PP",
+                  "Sunset welcome experience: One cocktail or mocktail per person"):
+        c.cierto(detecta(texto, "Sunset Activity"), f"«{texto}»")
+    # Y lo que NO es: un cóctel cualquiera no es la actividad del atardecer.
+    for texto in ("Coctel de bienvenida en el muelle", "Cocktail bar abierto hasta las 10",
+                  "Ver el atardecer desde la playa",
+                  "reservar el Sunset Drinks a las 5:30pm",
+                  "Sunset Drinks at Inspiration Point 5:30PM"):
+        c.cierto(not detecta(texto, "Sunset Activity"), f"no: «{texto}»")
+
+
+def la_sunset_activity_sale_el_dia_de_llegada_en_actividades_especiales(c):
+    """De punta a punta: la nota -> la amenidad con la llegada como fecha -> Restaurantes,
+    en «Actividades especiales», a las 4:30 en Terra Kitchen. A diferencia de la cena
+    privada, nadie tiene que elegir el día.
+
+    Y cómo se esquiva: el día siguiente no sale; una reserva cancelada no sale; no ocupa
+    mesa de cena ni se cuela como cena privada ni como restricción alimentaria; y si
+    recepción la mueve a mano, una nueva sincronización no se la devuelve a la llegada."""
+    import datetime
+    import main
+    import restaurantes as rest
+
+    conn = comun.base_limpia()
+    conn.close()
+    hoy = datetime.date.today()
+    manana = hoy + datetime.timedelta(days=1)
+
+    def ddmmyy(d):
+        return f"{d.day:02d}-{d.month:02d}-{str(d.year)[2:]}"
+
+    llega = dict(comun.reserva(690700, "22", ddmmyy(hoy),
+                               ddmmyy(hoy + datetime.timedelta(days=4)), adl=2, chl=1),
+                 texto_completo=REAL_SUNSET)
+    cancelada = dict(comun.reserva(690701, "23", ddmmyy(hoy),
+                                   ddmmyy(hoy + datetime.timedelta(days=3)),
+                                   estado="CANCELADA"),
+                     texto_completo=REAL_SUNSET_2)
+    sin_sunset = dict(comun.reserva(690702, "24", ddmmyy(hoy),
+                                    ddmmyy(hoy + datetime.timedelta(days=3))),
+                      texto_completo="Paquete 3N/4D + Pensión completa")
+    comun.cargar([llega, cancelada, sin_sunset])
+
+    conn = comun.conexion()
+    fila = conn.execute("""SELECT fecha, tarea FROM amenidad_tarea
+                           WHERE conf_no = '690700' AND amenidad = 'Sunset Activity'"""
+                        ).fetchone()
+    fila = dict(fila) if fila else {}
+    c.cierto(fila, "la amenidad se registra")
+    c.igual(fila.get("fecha"), hoy.isoformat(), "con fecha del día de llegada, sola")
+    c.cierto("4:30" in (fila.get("tarea") or "")
+             and "Terra Kitchen" in (fila.get("tarea") or ""),
+             "y la descripción dice la hora y el lugar")
+
+    d = rest.distribuir(conn, hoy)
+    sunset = d.get("sunset_info") or []
+    c.igual([s["room_no"] for s in sunset], ["22"],
+            "en Restaurantes sale la 22, y no la cancelada ni la que no la trae")
+    if sunset:
+        c.igual(sunset[0]["pax"], 3, "con su pax (adultos + niño)")
+        c.igual((sunset[0]["hora"], sunset[0]["lugar"]), ("4:30 p.m.", "Terra Kitchen"),
+                "a las 4:30 en Terra Kitchen")
+    c.igual(d.get("cenas_privadas_info"), [], "no se cuela como cena privada")
+    c.cierto(not any("Sunset" in str(x.get("amenidad")) for x in
+                     rest.restricciones_del_dia(conn, hoy)),
+             "ni como restricción alimentaria")
+    c.igual(rest.distribuir(conn, manana).get("sunset_info"), [],
+            "el día siguiente ya no sale")
+    conn.close()
+
+    nombres = [a["amenidad"] for a in main._datos_del_resumen(hoy.isoformat())["amenidades"]]
+    c.cierto("Sunset Activity" in nombres, "y en el resumen del día, con las amenidades")
+
+    # Recepción la mueve a mano a mañana: manda lo suyo, también tras sincronizar otra vez.
+    conn = comun.conexion()
+    conn.execute("""UPDATE amenidad_tarea SET fecha = ?, editado_a_mano = 1
+                    WHERE conf_no = '690700' AND amenidad = 'Sunset Activity'""",
+                 (manana.isoformat(),))
+    conn.commit()
+    conn.close()
+    comun.cargar([llega])
+    conn = comun.conexion()
+    c.igual([s["room_no"] for s in rest.distribuir(conn, manana)["sunset_info"]], ["22"],
+            "movida a mano, sale el día que dijo recepción")
+    c.igual(rest.distribuir(conn, hoy)["sunset_info"], [],
+            "y la sincronización no la devuelve a la llegada")
+    conn.close()
+
+
+def la_pantalla_de_restaurantes_tiene_actividades_especiales(c):
+    """La sección de cenas privadas pasa a llamarse «Actividades especiales» y lleva la
+    Sunset Activity al final."""
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    c.cierto('<p class="title">Actividades especiales</p>' in html,
+             "la tarjeta se llama Actividades especiales")
+    c.cierto('<p class="title">Cenas privadas</p>' not in html,
+             "y ya no Cenas privadas como título")
+    i_tit = html.find('<p class="title">Actividades especiales</p>')
+    i_cena = html.find("d.cenas_privadas_info", i_tit)
+    i_sun = html.find("d.sunset_info", i_tit)
+    c.cierto(0 <= i_tit < i_cena < i_sun,
+             "primero las cenas privadas y al final la Sunset Activity")
+
+
 def el_catalogo_y_los_patrones_no_se_desincronizan(c):
     """Una amenidad que se detecta pero no esta en el catalogo entra con una tarea
     generica y sin area de verdad, asi que no le llega a nadie."""
@@ -927,6 +1052,9 @@ PRUEBAS = [
     las_amenidades_del_dia_son_las_de_ese_dia,
     en_la_hoja_de_cocina_la_cena_privada_sale_solo_su_noche,
     las_alertas_de_opera_se_reparten_por_lo_que_son,
+    la_sunset_activity_se_reconoce,
+    la_sunset_activity_sale_el_dia_de_llegada_en_actividades_especiales,
+    la_pantalla_de_restaurantes_tiene_actividades_especiales,
     la_alerta_de_cocina_llega_a_la_hoja_aunque_no_case_con_ningun_patron,
     lo_que_ya_se_sabia_de_la_nota_no_se_pisa,
     el_catalogo_y_los_patrones_no_se_desincronizan,
