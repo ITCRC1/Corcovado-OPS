@@ -980,6 +980,86 @@ def la_nota_de_la_reserva_manda_sobre_la_tarifa(c):
             "y manda sobre el plan de tarifa")
 
 
+def el_dinp30_del_coctel_no_es_una_cena_privada(c):
+    """LO REPORTO EL LODGE con la hab. 5 del 22-12: en «Actividades especiales» salia su
+    mocktail con tapa —bien— y ademas una cena privada que nadie contrato. La cena venia
+    del paquete DINP30 («Cena Privada»), que comercial usa TAMBIEN para cobrar el coctel
+    del atardecer: 55 reservas asi entre diciembre y febrero, contra 2 con la cena del
+    chef de verdad.
+
+    Por el camino real de la sincronizacion —importador, paquetes, base, Restaurantes— y
+    con lo que NO debe cambiar: la cena del chef sigue, y sin nota manda el paquete.
+    Tambien que una reserva que YA tenia la cena fantasma guardada se cura sola."""
+    import importer
+    import loader
+    import opera_sync as osync
+    import restaurantes as rest
+
+    hoy = datetime.date.today()
+
+    def ddmmyy(d):
+        return f"{d.day:02d}-{d.month:02d}-{str(d.year)[2:]}"
+
+    def con_paquetes(conf, hab, texto):
+        r = reserva(conf, hab, ddmmyy(hoy), ddmmyy(hoy + datetime.timedelta(days=4)),
+                    texto_completo=texto)
+        r["amenidades_de_opera"] = [
+            {"amenidad": "Cena privada", "fecha": hoy.isoformat(), "codigo": "DINP30"},
+            {"amenidad": "Tarjeta de bienvenida", "fecha": hoy.isoformat(),
+             "codigo": "WELG30"}]
+        return r
+
+    def sincronizar(reservas, quitar_la_regla=False):
+        import contextlib
+        import io
+        lote = importer.build_review_batch_desde_reservas([dict(r) for r in reservas])
+        original = osync.es_el_sunset_cobrado_como_cena
+        if quitar_la_regla:      # la version de antes, para sembrar la cena fantasma
+            osync.es_el_sunset_cobrado_como_cena = lambda *a: False
+        try:
+            osync._sumar_amenidades_de_opera(lote)
+        finally:
+            osync.es_el_sunset_cobrado_como_cena = original
+        with contextlib.redirect_stdout(io.StringIO()):
+            loader.load_batch(lote, fuente_pdf="Opera Cloud prueba",
+                              marcar_ausentes_como_canceladas=False,
+                              manda_en=comun.MANDA_OPERA)
+
+    coctel = ("Paquete 4N/5D+ Full board + jugo natural pp por tiempo de comida "
+              "PNC+CIS+CBE (sujeto a disponibilidad) Cóctel o mocktail al atardecer de "
+              "la primera noche pp + 1 tapa. Regalo de bienvenida")
+    chef = ("Paquete 4N/5D+PENSION COMPLETA ISLA+PNC+“Del chef Experience”+ Cóctel o "
+            "mocktail al atardecer de la primera noche pp + 1 tapa")
+
+    base_limpia().close()
+    # Primero como estaba antes: la hab. 05 con la cena fantasma ya guardada.
+    sincronizar([con_paquetes("770005", "05", coctel)], quitar_la_regla=True)
+    conn = conexion()
+    c.igual([p["room_no"] for p in rest.distribuir(conn, hoy)["cenas_privadas_info"]],
+            ["05"], "(asi estaba: la 05 con una cena privada que nadie contrato)")
+    conn.close()
+
+    # La sincronizacion con la regla: la 05, la del chef y una sin nota.
+    sincronizar([con_paquetes("770005", "05", coctel),
+                 con_paquetes("770025", "25", chef),
+                 con_paquetes("770008", "08", "")])
+    conn = conexion()
+    d = rest.distribuir(conn, hoy)
+    privadas = [p["room_no"] for p in d["cenas_privadas_info"]]
+    sunset = [p["room_no"] for p in d["sunset_info"]]
+    c.cierto("05" not in privadas, "la 05 ya NO tiene cena privada: era el coctel")
+    c.cierto("05" in sunset, "y sigue con su Sunset Activity")
+    c.cierto("25" in privadas, "la del «Del chef Experience» conserva su cena privada")
+    c.cierto("25" in sunset, "y tambien su coctel: puede tener las dos")
+    c.cierto("08" in privadas, "sin nota que lo desmienta, el paquete sigue mandando")
+    c.cierto("08" not in sunset, "y sin coctel en la nota no hay Sunset")
+    tarjetas = conn.execute(
+        """SELECT COUNT(*) n FROM amenidad_tarea
+           WHERE conf_no = '770005' AND amenidad = 'Tarjeta de bienvenida'""").fetchone()["n"]
+    c.igual(tarjetas, 1, "las otras amenidades del paquete de la 05 no se tocan")
+    conn.close()
+
+
 def el_conflicto_de_regimen_avisa_una_sola_vez(c):
     """El ciclo pasa por la misma reserva muchas veces al dia. Un aviso por vuelta
     llenaria la pantalla de la misma linea repetida y nadie la leeria."""
@@ -1287,6 +1367,7 @@ def cuando_recepcion_escribe_el_dia_del_tour_llega_a_las_habitaciones(c):
 
 
 PRUEBAS = [
+    el_dinp30_del_coctel_no_es_una_cena_privada,
     un_lote_parcial_no_cancela_lo_que_la_fuente_sigue_viendo,
     una_descarga_incompleta_no_cancela_nada,
     la_valvula_frena_una_cancelacion_masiva,

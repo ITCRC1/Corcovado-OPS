@@ -698,6 +698,41 @@ def _traer_detalles(reservas):
             "desconocidos": desconocidos}
 
 
+def es_el_sunset_cobrado_como_cena(amenidad_del_paquete, detectadas_en_la_nota):
+    """Si este «Cena privada» del paquete es en realidad la Sunset Activity.
+
+    LO REPORTÓ EL LODGE con la hab. 5 del 22-12: salía en «Actividades especiales» con
+    su mocktail y tapa —bien— y ADEMÁS con una cena privada que nadie contrató. La nota
+    no dice nada de cena privada: la cena venía del paquete `DINP30`, que el catálogo
+    de Opera llama «Cena Privada (setting especial y menú)».
+
+    Comercial usa ese MISMO código para cobrar dos cosas distintas. Medido en Opera
+    (dic–feb, 622 reservas):
+
+        DINP30 + cóctel/mocktail en la nota, sin cena privada      55
+        DINP30 + «Del chef Experience» (la cena privada de verdad)   2
+        DINP30 sin nada en la nota (holds, todos cancelados)        10
+
+    Así que el código solo no dice cuál es, y la NOTA lo desempata: si trae la Sunset
+    Activity y no nombra ninguna cena privada, el DINP30 es el cobro del cóctel y la
+    cena no existe. Ponerla le reservaría una mesa en Bar el Bosque, contaría para sus
+    lugares y pondría a cocina a montar una cena que nadie va a comer.
+
+    Lo que NO se toca, a propósito:
+      · Si la nota nombra la cena privada (o «Del chef experience»), es de verdad,
+        aunque también traiga el cóctel: una reserva puede tener las dos.
+      · Si la nota no dice nada, el paquete sigue mandando como antes: no hay con qué
+        desmentirlo, y perder una cena real es peor que mostrar una de más.
+    """
+    import restaurantes as _rest
+    if not _rest.es_cena_privada(amenidad_del_paquete.get("amenidad")):
+        return False
+    nota = list(detectadas_en_la_nota or [])
+    if not any(_rest.es_sunset(x) for x in nota):
+        return False
+    return not any(_rest.es_cena_privada(x) for x in nota)
+
+
 def _sumar_amenidades_de_opera(lote):
     """Devuelve al lote lo que el importador borró sin saberlo.
 
@@ -720,6 +755,8 @@ def _sumar_amenidades_de_opera(lote):
         detectadas = list(r.get("amenidades_detectadas") or [])
         fechas = dict(r.get("fechas_de_amenidad") or {})
         for a in de_opera:
+            if es_el_sunset_cobrado_como_cena(a, detectadas):
+                continue
             if a["amenidad"] not in detectadas:
                 detectadas.append(a["amenidad"])
             # Opera SÍ sabe qué noche es la cena privada. Es mejor que la fecha por
