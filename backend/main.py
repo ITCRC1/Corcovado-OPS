@@ -543,9 +543,23 @@ def _notas_de_la_hoja(fecha):
 
 
 @app.get("/api/notas-hoja")
-def notas_hoja_leer(fecha: str, user: dict = Depends(exige("resumen"))):
-    """Lo escrito a mano sobre la hoja de un día, con los renglones de esa hoja."""
-    return _notas_de_la_hoja(fecha)
+def notas_hoja_leer(fecha: str, habs: str = None,
+                    user: dict = Depends(exige("resumen"))):
+    """Lo escrito a mano sobre la hoja de un día, con los renglones de esa hoja.
+
+    Con `habs` —el filtro de habitaciones de la vista previa— cada renglón dice si entra
+    en él. NO SE QUITAN los que no entran: guardar manda todos los renglones, y uno que
+    faltara se guardaría como nota borrada. La pantalla solo los esconde.
+    """
+    import filtro_habitaciones as _fh
+    try:
+        filtro = _fh.leer(habs)
+    except _fh.FiltroInvalido as e:
+        raise HTTPException(status_code=400, detail=f"Filtro de habitaciones: {e}.")
+    datos = _notas_de_la_hoja(fecha)
+    for f in datos.get("filas", []):
+        f["en_filtro"] = _fh.incluye(filtro, f.get("hab"))
+    return datos
 
 
 @app.post("/api/notas-hoja")
@@ -928,7 +942,12 @@ def _datos_del_resumen(fecha):
                   COALESCE(ta.es_privado, 0) es_privado,
                   SUM(ta.pax) pax_total, tc.horario_inicio, tc.horario_fin,
                   GROUP_CONCAT(r.room_no) habitaciones,
-                  GROUP_CONCAT(ta.conf_no) reservas
+                  GROUP_CONCAT(ta.conf_no) reservas,
+                  -- Los pax de CADA reserva, pegados a ella en la misma pieza para que no
+                  -- puedan desalinearse. Los usa el filtro de habitaciones de la vista
+                  -- previa para recontar el tour con solo las elegidas. Ver
+                  -- filtro_habitaciones.recortar_resumen.
+                  GROUP_CONCAT(ta.conf_no || ':' || IFNULL(ta.pax, 0)) pax_reservas
            FROM tour_asignado ta
            JOIN reserva r ON r.conf_no = ta.conf_no
            LEFT JOIN tour_catalogo tc ON tc.codigo = ta.tour_codigo
@@ -6488,7 +6507,7 @@ def export_entradas(desde: str = None, hasta: str = None, formato: str = "xlsx",
 
 @app.get("/api/export/resumen-operacion")
 def export_resumen(fecha: str = None, desde: str = None, hasta: str = None,
-                   formato: str = "xlsx", pagina: int = 1,
+                   formato: str = "xlsx", pagina: int = 1, habs: str = None,
                    user: dict = Depends(exige("resumen"))):
     """La hoja del día, con el formato que el lodge ya manda al staff.
 
@@ -6506,8 +6525,23 @@ def export_resumen(fecha: str = None, desde: str = None, hasta: str = None,
     un botón «Abrir»—. La imagen no es otro dibujo: es el PDF fotografiado, así que no
     puede decir algo distinto de lo que se imprime. `pagina` solo sirve para el PNG de un
     periodo, que ocupa varias; la respuesta dice cuántas hay en la cabecera X-Paginas.
+
+    `habs` deja solo las habitaciones pedidas («20-30», «21, 2»). Lo pidió el lodge para
+    la vista previa. Se recorta el resumen ANTES de armar la hoja, así que los totales de
+    arriba son los de esas habitaciones; y el papel dice que está recortado, para que
+    nadie lo tome por la hoja entera. Ver filtro_habitaciones.py.
     """
     import hoja_dia
+    import filtro_habitaciones as _fh
+    try:
+        filtro = _fh.leer(habs)
+    except _fh.FiltroInvalido as e:
+        raise HTTPException(status_code=400, detail=f"Filtro de habitaciones: {e}.")
+    sufijo = f"-{_fh.para_archivo(filtro)}" if filtro else ""
+
+    def resumen_de(f):
+        return _fh.recortar_resumen(_datos_del_resumen(f), filtro)
+
     # EL RANGO ES LA MISMA HOJA, con una columna de fecha delante y las páginas que haga
     # falta. Lo pidió el lodge en dos pasos: «que aplique este mismo formato al rango de
     # fechas» y, al decirle que no cabría en una página, «no importa que no quede en una
@@ -6517,11 +6551,12 @@ def export_resumen(fecha: str = None, desde: str = None, hasta: str = None,
         fechas = _dias_entre(desde, hasta)
         conn = get_connection()
         try:
-            dias = [hoja_dia.definicion(conn, f, _datos_del_resumen(f)) for f in fechas]
+            dias = [hoja_dia.definicion(conn, f, resumen_de(f)) for f in fechas]
         finally:
             conn.close()
         d = hoja_dia.definicion_rango(dias)
-        nombre = f"operacion-{fechas[0]}_a_{fechas[-1]}"
+        d["filtro"] = _fh.describir(filtro)
+        nombre = f"operacion-{fechas[0]}_a_{fechas[-1]}{sufijo}"
         if formato == "png":
             return _hoja_en_imagen(hoja_dia.pdf_rango(d), nombre, pagina)
         buf = hoja_dia.excel_rango(d) if formato == "xlsx" else hoja_dia.pdf_rango(d)
@@ -6532,13 +6567,15 @@ def export_resumen(fecha: str = None, desde: str = None, hasta: str = None,
                             detail="Falta la fecha, o el rango (desde y hasta)")
     conn = get_connection()
     try:
-        d = hoja_dia.definicion(conn, fecha, _datos_del_resumen(fecha))
+        d = hoja_dia.definicion(conn, fecha, resumen_de(fecha))
     finally:
         conn.close()
+    d["filtro"] = _fh.describir(filtro)
+    nombre = f"operacion-{fecha}{sufijo}"
     if formato == "png":
-        return _hoja_en_imagen(hoja_dia.pdf(d), f"operacion-{fecha}", pagina)
+        return _hoja_en_imagen(hoja_dia.pdf(d), nombre, pagina)
     buf = hoja_dia.excel(d) if formato == "xlsx" else hoja_dia.pdf(d)
-    return export_response(buf, f"operacion-{fecha}", formato)
+    return export_response(buf, nombre, formato)
 
 
 def _hoja_en_imagen(pdf, nombre, pagina):

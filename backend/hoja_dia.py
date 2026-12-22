@@ -990,6 +990,7 @@ def _historia(d, k, aire=0.0):
         ("RIGHTPADDING", (0, 0), (-1, -1), margen),
     ]))
     e += [franja, Spacer(1, hueco)]
+    e += _aviso_de_filtro(d, chico, hueco)
 
     # ---- La tabla ancha ----
     anchos = [c[2] * mm for c in COLUMNAS]
@@ -1068,6 +1069,31 @@ def _historia(d, k, aire=0.0):
     return e
 
 
+def _aviso_de_filtro(d, estilo, hueco):
+    """La línea que dice que la hoja está recortada a unas habitaciones.
+
+    UN PAPEL RECORTADO TIENE QUE DECIRLO. Esta hoja se imprime y se fotografía, y una foto
+    con diez habitaciones se lee como «hoy solo hay diez». Va en rojo y antes de la tabla,
+    que es donde se mira primero. Sin filtro no dibuja nada. Ver filtro_habitaciones.py.
+    """
+    if not d.get("filtro"):
+        return []
+    from xml.sax.saxutils import escape
+    from reportlab.platypus import Paragraph, Spacer
+    return [Paragraph(f'<font color="#{ROJO}"><b>Solo habitaciones: '
+                      f'{escape(d["filtro"])}</b> — esta hoja no lleva las demás, y los '
+                      f'totales son solo de estas.</font>', estilo),
+            Spacer(1, hueco)]
+
+
+def _texto_del_filtro(d):
+    """La misma advertencia, en texto plano, para el Excel."""
+    if not d.get("filtro"):
+        return None
+    return (f"Solo habitaciones: {d['filtro']} — esta hoja no lleva las demás, "
+            "y los totales son solo de estas.")
+
+
 def _marco_de_la_hoja():
     """(ancho de papel, alto de papel, margen vertical, margen horizontal, ancho útil).
 
@@ -1122,7 +1148,8 @@ def pdf(d):
         buf, pagesize=(ancho_hoja, alto_hoja),
         topMargin=margen_v, bottomMargin=margen_v,
         leftMargin=margen_h, rightMargin=margen_h,
-        title=f"Operación {_dmy(d.get('fecha'))}").build(
+        title=f"Operación {_dmy(d.get('fecha'))}"
+              + (f" · hab. {d['filtro']}" if d.get("filtro") else "")).build(
             _historia(d, k, _aire_para(d, k, ancho, alto_util)))
     buf.seek(0)
     return buf
@@ -1351,6 +1378,7 @@ def _historia_rango(d, k=1.0):
           Paragraph("Solo <b>entradas y salidas</b>. Quien está alojado sin entrar ni "
                     "salir ese día sale en la hoja de su día.", chico),
           Spacer(1, hueco)]
+    e += _aviso_de_filtro(d, chico, hueco)
 
     # ---- La tabla corrida ----
     def renglones(valor):
@@ -1423,6 +1451,10 @@ def pdf_rango(d):
 
     ancho_hoja, alto_hoja, margen_v, margen_h, _ = _marco_de_la_hoja()
     titulo = f"Operación {_dmy(d.get('desde'))} a {_dmy(d.get('hasta'))}"
+    # En el pie de CADA página: la quinta hoja suelta también tiene que decir que es
+    # solo de unas habitaciones.
+    if d.get("filtro"):
+        titulo += f" · solo hab. {d['filtro']}"
 
     def pie(canvas, doc):
         # EN VARIAS PÁGINAS HACE FALTA. Una hoja suelta de la quinta página no dice de
@@ -1527,6 +1559,9 @@ def excel_rango(d):
              ("DRAKE entra", dr["ENTRA"]), ("DRAKE sale", dr["SALE"])), start=6):
         poner(8, i, titulo, font=blanco_negrita, fill=relleno_verde2, alignment=centrado)
         poner(9, i, valor, alignment=centrado)
+    if _texto_del_filtro(d):
+        ws.cell(row=10, column=1, value=_texto_del_filtro(d)).font = Font(bold=True,
+                                                                         color=ROJO)
 
     inicio = 11
     col = 1
@@ -1679,6 +1714,9 @@ def _pintar_excel(ws, d):
              ("DRAKE entra", dr["ENTRA"]), ("DRAKE sale", dr["SALE"])), start=6):
         poner(8, i, titulo, font=blanco_negrita, fill=relleno_verde2, alignment=centrado)
         poner(9, i, valor, alignment=centrado)
+    if _texto_del_filtro(d):
+        ws.cell(row=10, column=1, value=_texto_del_filtro(d)).font = Font(bold=True,
+                                                                         color=ROJO)
 
     # ---- La tabla ancha ----
     inicio = 11

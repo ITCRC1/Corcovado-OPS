@@ -4473,8 +4473,20 @@ async function vistaPreviaHoja(fecha, desde, hasta) {
     notasAbiertas: false,
     // Con qué venía la pantalla de atrás, para dejarla donde el visor acabó.
     desdePantalla: fecha || null,
+    // EL FILTRO DE HABITACIONES. Lo pidió el lodge: «elegir las habitaciones que deseo
+    // ver solamente — de la 20 a la 30, o solo la 21 y la 2». Se queda puesto al cambiar
+    // de día o de rango, igual que las notas abiertas; y se ABRE SIEMPRE VACÍO: la hoja
+    // que se ve al entrar es la entera, para que nadie mande sin darse cuenta un papel
+    // recortado por un filtro que puso otro día. Lo interpreta el servidor
+    // (filtro_habitaciones.py), así que aquí solo se guarda el texto.
+    habs: "",
   };
   await cargarEnElVisorDeLaHoja();
+}
+
+// El filtro, listo para pegarlo a una dirección. Vacío si no hay.
+function filtroDeHabsDeLaHoja() {
+  return HOJA && HOJA.habs ? `&habs=${encodeURIComponent(HOJA.habs)}` : "";
 }
 
 // La dirección de la hoja que el visor está mirando, en el formato que se le pida. En
@@ -4485,7 +4497,8 @@ function direccionDeLaHoja(formato, pagina) {
   const base = HOJA.fecha
     ? `${API}/api/export/resumen-operacion?fecha=${HOJA.fecha}`
     : `${API}/api/export/resumen-operacion?desde=${HOJA.desde}&hasta=${HOJA.hasta}`;
-  return `${base}&formato=${formato}` + (pagina ? `&pagina=${pagina}` : "");
+  return `${base}&formato=${formato}` + (pagina ? `&pagina=${pagina}` : "")
+         + filtroDeHabsDeLaHoja();
 }
 
 // Pide la hoja de lo que HOJA esté apuntando y la pone en el visor: lo abre la primera
@@ -4511,21 +4524,24 @@ async function cargarEnElVisorDeLaHoja(pagina) {
     blob = await res.blob();
   } catch (e) {
     avisar("No se pudo generar la hoja: " + e.message, true);
-    return;
+    return false;
   }
   HOJA.paginas = cuantas;
+  const habs = HOJA.habs
+    ? ` · solo hab. ${escaparHTML(HOJA.habs)}` : "";
   // La FECHA, no solo la insignia: `etiquetaFecha` devuelve «Hoy» o nada, y un título
   // que pone «Hoja de operación» a secas no dice de qué día es el papel que se va a
   // imprimir. En un rango no dice nada en absoluto.
   const datos = {
     titulo: `Hoja de operación ${rango ? `${HOJA.desde} — ${HOJA.hasta}`
-                                       : `${HOJA.fecha} ${etiquetaFecha(HOJA.fecha)}`}`,
+                                       : `${HOJA.fecha} ${etiquetaFecha(HOJA.fecha)}`}${habs}`,
     subtitulo: `Es el documento que se imprime, visto como imagen para que se dibuje en
       cualquier aparato.${
       rango ? " Es la hoja de siempre con una columna de fecha, y lleva "
               + "<strong>solo las entradas y salidas</strong> del periodo." : ""}`,
     archivo: (rango ? `operacion-${HOJA.desde}_a_${HOJA.hasta}`
                     : `operacion-${HOJA.fecha}`)
+             + (HOJA.habs ? `-hab-${HOJA.habs.replace(/[^0-9A-Za-z]+/g, "_")}` : "")
              + (cuantas > 1 ? `-p${HOJA.pagina}` : "") + ".png",
     pdf: direccionDeLaHoja("pdf"),
     paginas: cuantas,
@@ -4549,7 +4565,12 @@ async function cargarEnElVisorDeLaHoja(pagina) {
   const d2 = document.getElementById("hoja-hasta");
   if (d1) d1.value = HOJA.desde || "";
   if (d2) d2.value = HOJA.hasta || "";
+  const habsCampo = document.getElementById("hoja-habs");
+  if (habsCampo) habsCampo.value = HOJA.habs || "";
+  const habsQuitar = document.getElementById("hoja-habs-quitar");
+  if (habsQuitar) habsQuitar.style.display = HOJA.habs ? "" : "none";
   if (!soloPagina) await cargarNotasDeLaHoja();
+  return true;
 }
 
 // Todas las páginas de la hoja, para imprimirla entera. Solo se piden al mandar a
@@ -4585,7 +4606,43 @@ function barraDeFechasDelVisor() {
       <input type="date" id="hoja-desde">
       <input type="date" id="hoja-hasta">
       <button class="btn" onclick="verRangoEnElVisor()">Ver rango</button>
+    </div>
+    <div class="filterbar" style="margin:6px 0 0;">
+      <span style="color:var(--muted);">Habitaciones:</span>
+      <input type="text" id="hoja-habs" autocomplete="off"
+             placeholder="todas · ej. 20-30  o  21, 2"
+             title="Un rango (20-30), sueltas (21, 2) o las dos cosas (20-30, 5). Vacío = todas."
+             style="width:210px;"
+             onkeydown="if (event.key === 'Enter') filtrarHabsEnElVisor()">
+      <button class="btn" onclick="filtrarHabsEnElVisor()">Filtrar</button>
+      <button class="btn" id="hoja-habs-quitar" style="display:none;"
+              onclick="quitarFiltroDeHabsEnElVisor()">✕ Todas</button>
     </div>`;
+}
+
+// Aplica lo escrito en la casilla de habitaciones. Si el servidor no lo entiende —«20-»,
+// «la del fondo»— se queda el filtro que había y se dice por qué: un filtro que se
+// ignorara en silencio enseñaría la hoja entera creyendo que está recortada.
+async function filtrarHabsEnElVisor() {
+  if (!HOJA) return;
+  const campo = document.getElementById("hoja-habs");
+  const nuevo = (campo ? campo.value : "").trim();
+  if (nuevo === (HOJA.habs || "")) return;
+  // Volver a pedir la hoja vuelve a pedir las notas: lo tecleado sin guardar se perdería.
+  if (!hayQueSalirDeLaFecha()) return;
+  const antes = HOJA.habs;
+  HOJA.habs = nuevo;
+  if (!(await cargarEnElVisorDeLaHoja())) {
+    HOJA.habs = antes;
+    if (campo) campo.value = nuevo;   // lo escrito se queda para corregirlo
+  }
+}
+
+async function quitarFiltroDeHabsEnElVisor() {
+  if (!HOJA) return;
+  const campo = document.getElementById("hoja-habs");
+  if (campo) campo.value = "";
+  await filtrarHabsEnElVisor();
 }
 
 // Un día adelante o atrás. Mirando un RANGO, el día del que se parte es el primero del
@@ -4666,7 +4723,7 @@ async function cargarNotasDeLaHoja() {
     return;
   }
   try {
-    const res = await fetchAuth(`${API}/api/notas-hoja?fecha=${HOJA.fecha}`);
+    const res = await fetchAuth(`${API}/api/notas-hoja?fecha=${HOJA.fecha}${filtroDeHabsDeLaHoja()}`);
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.status);
     HOJA.notas = await res.json();
   } catch (e) {
@@ -4694,6 +4751,9 @@ function panelDeNotasDeLaHoja() {
   if (!n) return "";
   const puede = puedeEscribir("resumen");
   const cuantas = (n.dia ? 1 : 0) + n.filas.filter(f => f.nota).length;
+  // Solo se ESCONDEN los renglones que el filtro de habitaciones deja fuera: siguen en
+  // `n.filas`, que es lo que se manda al guardar, así que sus notas no se borran.
+  const visibles = n.filas.filter(f => f.en_filtro !== false);
   const abierto = HOJA.notasAbiertas;
   const cuando = n.actualizado_en
     ? `Última vez: ${n.actualizado_en.replace("T", " ").slice(0, 16)}${
@@ -4724,9 +4784,13 @@ function panelDeNotasDeLaHoja() {
           Por habitación <span style="font-weight:400;color:var(--muted);">— se escribe
           delante de lo que la columna NOTAS ya dice, y en negrita. Con
           <strong>corregirla</strong> se edita lo que ya dice, en lugar de añadir</span></p>
+        ${visibles.length < n.filas.length ? `
+          <p style="margin:0 0 4px;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">
+            Con el filtro de habitaciones: ${visibles.length} de ${n.filas.length} renglones.
+            Las notas de los demás no se tocan.</p>` : ""}
         <div style="max-height:210px;overflow:auto;border:1px solid var(--border);
                     border-radius:8px;padding:8px;">
-          ${n.filas.length ? n.filas.map(f => `
+          ${visibles.length ? visibles.map(f => `
             <div style="display:grid;grid-template-columns:minmax(110px,180px) 1fr;
                         gap:8px;align-items:start;margin-bottom:6px;">
               <div style="font-size:calc(var(--t-sm) * var(--escala));line-height:1.35;">
@@ -4760,7 +4824,9 @@ function panelDeNotasDeLaHoja() {
                   </div>` : ""}
               </div>
             </div>`).join("")
-          : `<p class="empty">Este día no tiene movimiento.</p>`}
+          : `<p class="empty">${n.filas.length
+              ? "Ninguna de las habitaciones del filtro está en la hoja de este día."
+              : "Este día no tiene movimiento."}</p>`}
         </div>
 
         ${(n.huerfanas || []).length ? `
