@@ -576,7 +576,176 @@ def la_cena_del_chef_se_reconoce_aunque_no_diga_cena(c):
         "la cena escrita con todas sus letras tambien")
 
 
+# ---------------------------------------------------------------------------
+# El bloque «Cliente solicita» debajo del itinerario
+# ---------------------------------------------------------------------------
+
+# La forma de la nota que mando el lodge en una foto (reserva de la hab 29, entrada del
+# 29 de diciembre). Los nombres son inventados.
+NOTA_SOLICITA = """4N/5D Lodging + Pension completa
+NW + TNE
+--------------------------------------------
+Entrada: Via Drake Sansa RZ1068 @7:00 AM
+Salida: Via Drake Sansa RZ5771 @1:00 PM
+--------------------------------------------
+Rooming:
+Ana Prueba A11111111
+Luis Ejemplo A22222222
+--------------------------------------------
+Operación:
+29: In /  NW
+30:
+31: TNE
+01: CIS
+02: Out
+
+Cliente solicita
+29: NW
+30: CIS
+31: TNE
+--------------------------------------------
+Notas: Cliente solicita reserva en Terra Kitchen 31 dic a las 8:30 PM"""
+
+
+def el_bloque_cliente_solicita_no_duplica_los_tours(c):
+    """LO REPORTO EL LODGE con una foto de la nota de Opera: debajo del itinerario de
+    recepcion, reservas copia lo que pidio el cliente con el MISMO formato, y el lector,
+    que seguia en la seccion de operacion, lo leia como un segundo itinerario. Cada tour
+    salia dos veces; y el CIS, que recepcion movio del 30 al 01, salia en los dos dias.
+
+    EL ITINERARIO MANDA: lo pedido y ya colocado no se repite, y lo pedido otro dia queda
+    como aviso para que recepcion lo mire."""
+    leido = pdf_parser.leer_texto_de_reserva(NOTA_SOLICITA)
+    tours = sorted((o["tour"], o["dia"]) for o in leido["operacion"] if o.get("tour"))
+    c.igual(tours, [("NW", "29"), ("SNORKEL", "01"), ("TREENET", "31")],
+            "cada tour UNA vez, en el dia del itinerario de recepcion")
+    avisos = " · ".join(a["texto"] for a in leido.get("actividades_no_reconocidas") or [])
+    c.cierto("SNORKEL" in avisos and "30" in avisos,
+             "y el CIS pedido para el 30 queda como aviso, no como otro tour")
+    eventos = sorted((o["evento"], o["dia"]) for o in leido["operacion"] if o.get("evento"))
+    c.igual(eventos, [("IN", "29"), ("OUT", "02")],
+            "la entrada y la salida siguen siendo las del itinerario")
+    # «Notas: Cliente solicita reserva en Terra Kitchen…» cierra el bloque: es el
+    # encabezado de NOTAS, y lo que dice no se lee como un pedido de tours.
+    c.cierto("Terra Kitchen" in leido["texto_completo"]
+             and "Terra Kitchen" not in avisos,
+             "y la nota de abajo sigue siendo nota, no un pedido")
+
+
+def el_bloque_igual_al_itinerario_no_duplica_nada(c):
+    """El caso de dos reservas del 2 de febrero: el bloque copia el itinerario renglon
+    por renglon, incluso con un dia escrito sin los dos puntos («03 PNC»)."""
+    nota = ("Operación:\n02: In /  NW\n03: PNC\n04: CIS\n05: SIR\n06: Out\n\n"
+            "Cliente solicita: \n02: NW\n03 PNC\n04: CIS\n05: SIR\n"
+            "-----------------------\nNotas:")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    tours = [(o["tour"], o["dia"]) for o in leido["operacion"] if o.get("tour")]
+    c.igual(sorted(tours), [("NW", "02"), ("PNC", "03"), ("SIRENA", "05"),
+                            ("SNORKEL", "04")], "cuatro tours, no ocho")
+    c.igual(leido.get("actividades_no_reconocidas") or [], [],
+            "y sin avisos: el pedido coincide con el itinerario")
+
+
+def lo_pedido_que_nadie_coloco_si_entra(c):
+    """LO QUE NO SE PUEDE PERDER. Si el itinerario de recepcion todavia esta en blanco,
+    el bloque del cliente es lo unico que dice que tours hay: quitarlo dejaria la reserva
+    sin tours. Y lo que el cliente pidio y el itinerario no nombra tambien entra."""
+    nota = ("Operacion:\n\n10: In\n11:\n12:: Out\n\n"
+            "Cliente solicita:\n10: TNE + NW\n11: PNC\n12: C-EBT\n"
+            "-----------------------\nNotas:")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    tours = sorted((o["tour"], o["dia"]) for o in leido["operacion"] if o.get("tour"))
+    c.igual(tours, [("NW", "10"), ("PAJAREO", "12"), ("PNC", "11"), ("TREENET", "10")],
+            "con el itinerario en blanco, los cuatro tours pedidos entran")
+    cebt = [o for o in leido["operacion"] if o.get("tour") == "PAJAREO"][0]
+    c.igual(cebt["cortesia"], True, "con su modalidad: el C-EBT es de cortesia")
+
+    # El mismo tour pedido dos dias, con el itinerario en blanco, son dos dias.
+    nota = ("Operacion:\n27: IN\n28:\n29:\n30:\n31: OUT\n\n"
+            "Cliente solicita:\n29: CID\n30: CID\n---------\nNotas:")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    c.igual(sorted(o["dia"] for o in leido["operacion"] if o.get("tour") == "BUCEO"),
+            ["29", "30"], "el buceo pedido el 29 y el 30 son dos dias, no un aviso")
+
+    # Y lo pedido que el itinerario no nombra se suma a lo que si nombra.
+    nota = ("Operación:\n02: In\n03: PNC\n04: CIS\n05: SIR\n06: Out\n\n"
+            "Cliente solicita: \n02: NW\n03 PNC\n04: CIS\n05: SIR\n---------\nNotas:")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    tours = sorted((o["tour"], o["dia"]) for o in leido["operacion"] if o.get("tour"))
+    c.igual(tours, [("NW", "02"), ("PNC", "03"), ("SIRENA", "05"), ("SNORKEL", "04")],
+            "el NW pedido para el 02 entra una vez, y los demas no se repiten")
+
+
+def cliente_solicita_dentro_de_las_notas_sigue_siendo_nota(c):
+    """La seccion nueva solo se abre desde el itinerario. Dentro de NOTAS, una frase que
+    empieza por «Cliente solicita» es una nota mas: si abriera la seccion, las lineas
+    siguientes dejarian de ser notas."""
+    nota = ("Operación:\n18: In\n19: C-EBT\n20: Out\n-----------\n"
+            "Notas:\nCliente solicita CEBT el 19/12\nTT de Drake a Lapa Rios\n"
+            "Anna is gluten free")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    c.cierto("TT de Drake a Lapa Rios" in leido["notas"]
+             and "gluten free" in leido["notas"], "las lineas de despues siguen en notas")
+    c.igual([(o["tour"], o["dia"]) for o in leido["operacion"] if o.get("tour")],
+            [("PAJAREO", "19")], "y el C-EBT sale una vez")
+
+
+def el_pdf_tambien_suma_lo_pedido_sin_duplicar(c):
+    """El PDF lee con el mismo procesar_linea pero cierra cada reserva por su lado. Sin
+    el cierre, los renglones apartados del bloque se habrian perdido en el PDF."""
+    current = pdf_parser.bloque_vacio()
+    seccion = None
+    for linea in NOTA_SOLICITA.splitlines():
+        if linea.strip():
+            seccion = pdf_parser.procesar_linea(linea, current, seccion)
+    pdf_parser._cerrar_bloque(current)
+    tours = sorted((o["tour"], o["dia"]) for o in current["operacion"] if o.get("tour"))
+    c.igual(tours, [("NW", "29"), ("SNORKEL", "01"), ("TREENET", "31")],
+            "el PDF da los mismos tres tours, una vez cada uno")
+    c.cierto("operacion_solicitada" not in current, "y no deja nada apartado")
+
+
+def el_bloque_cliente_solicita_llega_a_la_base_una_sola_vez(c):
+    """Hasta el efecto final: los tours guardados en la agenda, que es lo que el lodge
+    veia duplicado."""
+    import datetime
+    from comun import cargar, reserva
+    conn = comun.base_limpia()
+    conn.close()
+    hoy = datetime.date.today()
+    llegada = hoy + datetime.timedelta(days=5)
+
+    def ddmmyy(d):
+        return f"{d.day:02d}-{d.month:02d}-{str(d.year)[2:]}"
+
+    d = lambda n: f"{(llegada + datetime.timedelta(days=n)).day:02d}"
+    nota = (f"Operación:\n{d(0)}: In /  NW\n{d(1)}:\n{d(2)}: TNE\n{d(3)}: CIS\n"
+            f"{d(4)}: Out\n\nCliente solicita\n{d(0)}: NW\n{d(1)}: CIS\n{d(2)}: TNE\n"
+            "----------\nNotas:")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    r = reserva("97029", "29", ddmmyy(llegada), ddmmyy(llegada + datetime.timedelta(days=4)),
+                operacion=leido["operacion"],
+                actividades_no_reconocidas=leido.get("actividades_no_reconocidas") or [])
+    cargar([r], vistas=[r])
+    conn = comun.conexion()
+    try:
+        filas = [(f["tour_codigo"], f["fecha"]) for f in conn.execute(
+            "SELECT tour_codigo, fecha FROM tour_asignado WHERE conf_no = '97029' "
+            "ORDER BY fecha, tour_codigo")]
+    finally:
+        conn.close()
+    iso = lambda n: (llegada + datetime.timedelta(days=n)).isoformat()
+    c.igual(filas, [("NW", iso(0)), ("TREENET", iso(2)), ("SNORKEL", iso(3))],
+            "en la agenda, tres tours y cada uno una vez")
+
+
 PRUEBAS = [
+    el_bloque_cliente_solicita_no_duplica_los_tours,
+    el_bloque_igual_al_itinerario_no_duplica_nada,
+    lo_pedido_que_nadie_coloco_si_entra,
+    cliente_solicita_dentro_de_las_notas_sigue_siendo_nota,
+    el_pdf_tambien_suma_lo_pedido_sin_duplicar,
+    el_bloque_cliente_solicita_llega_a_la_base_una_sola_vez,
     un_itinerario_sin_encabezado_tambien_es_un_itinerario,
     una_hora_suelta_no_abre_un_itinerario,
     lo_que_viene_detras_del_itinerario_no_son_huespedes,

@@ -570,7 +570,7 @@ def parse_reservations(pdf_path):
         m_row = _match_row(line)
         if m_row:
             if current:
-                reservations.append(current)
+                reservations.append(_cerrar_bloque(current))
             current = {
                 "room_no": m_row.group("room"),
                 "nombre_principal": m_row.group("name").strip(),
@@ -624,9 +624,20 @@ def parse_reservations(pdf_path):
         i += 1
 
     if current:
-        reservations.append(current)
+        reservations.append(_cerrar_bloque(current))
 
     return reservations
+
+
+def _cerrar_bloque(current):
+    """Lo que se hace al terminar de leer una reserva del PDF.
+
+    Los renglones del bloque «cliente solicita» se apartaron mientras se leía; aquí se
+    suman sin pisar el itinerario, igual que en las notas de Opera. Sin este paso, en el
+    PDF esos pedidos se habrían quedado apartados y perdidos. Ver _sumar_sin_pisar.
+    """
+    _sumar_sin_pisar(current, current.pop("operacion_solicitada", None) or [])
+    return current
 
 
 def bloque_vacio():
@@ -877,14 +888,41 @@ def leer_texto_de_reserva(texto, current=None):
         if not linea.strip():
             continue
         section = procesar_linea(linea, current, section)
+    # Primero lo que pidió el cliente en su bloque, después las frases sueltas: las dos
+    # cosas son pedidos y ninguna pisa el itinerario. Ver _sumar_sin_pisar.
+    _cerrar_bloque(current)
     _sumar_los_de_prosa(current, texto)
     return current
 
 
 def _sumar_los_de_prosa(current, texto):
-    """Añade los tours que recepción escribió en prosa, sin pisar el itinerario.
+    """Añade los tours que recepción escribió en prosa, sin pisar el itinerario."""
+    _sumar_sin_pisar(current, tours_en_prosa(texto))
 
-    EL ITINERARIO MANDA. Si la sección de operación ya colocó ese tour, la frase no
+
+# EL BLOQUE «CLIENTE SOLICITA». Lo reportó el lodge con una foto de la nota de Opera:
+# debajo del itinerario de recepción, reservas copia lo que pidió el cliente con el MISMO
+# formato —«29: NW / 30: CIS / 31: TNE»— y el lector, que seguía en la sección de
+# operación, lo leía como un segundo itinerario. Cada tour salía DOS veces en la app; y
+# cuando recepción lo había movido de día (CIS el 01 en lugar del 30), salía en los dos.
+#
+# Medido en Opera antes de tocarlo: 25 reservas de diciembre a marzo traen un «cliente
+# solicita»; en dos del 2 de febrero el bloque con renglones duplicaba los cuatro tours.
+#
+# Es un PEDIDO, no el itinerario, y se trata igual que las frases sueltas, que ya tenían
+# la regla: el itinerario manda. Lo que el cliente pidió y recepción ya colocó no se
+# repite; lo que pidió otro día queda como aviso; y lo que pidió y nadie colocó todavía
+# —un itinerario aún en blanco— sí entra, porque si no se perdería.
+_SOLICITA = re.compile(
+    r"^\W*(?:(?:clientes?|agencia|hu[eé]sped(?:es)?|pax)\s+solicitan?\b"
+    r"|(?:a\s+)?solicitud\s+del?\s+(?:cliente|agencia|hu[eé]sped))",
+    re.IGNORECASE)
+
+
+def _sumar_sin_pisar(current, pedidos):
+    """Añade tours PEDIDOS (una frase, el bloque «cliente solicita») sin pisar el itinerario.
+
+    EL ITINERARIO MANDA. Si la sección de operación ya colocó ese tour, el pedido no
     añade nada: lo más que puede hacer es decir que es privado o de cortesía, que es un
     dato que el itinerario a veces no trae.
 
@@ -892,7 +930,7 @@ def _sumar_los_de_prosa(current, texto):
     se avisa. Son dos personas escribiendo en la misma reserva y solo recepción sabe
     cuál es la buena; adivinar aquí pondría al guía en el muelle el día que no es.
     """
-    en_prosa = tours_en_prosa(texto)
+    en_prosa = pedidos
     if not en_prosa:
         return
     del_itinerario = {}
@@ -901,15 +939,19 @@ def _sumar_los_de_prosa(current, texto):
             del_itinerario.setdefault(o["tour"], []).append(o)
 
     for t in en_prosa:
-        ya = del_itinerario.get(t["tour"])
-        if ya:
-            mismo_dia = [o for o in ya if str(o.get("dia")) == str(t["dia"])]
+        todos = del_itinerario.get(t["tour"]) or []
+        mismo_dia = [o for o in todos if str(o.get("dia")) == str(t["dia"])]
+        # El aviso de «otro día» es contra el ITINERARIO, no contra otro pedido: el
+        # cliente que pide CID el 29 y el 30 con el itinerario en blanco pide dos días,
+        # y el segundo no contradice al primero.
+        ya = [o for o in todos if not o.get("de_prosa")]
+        if mismo_dia or ya:
             if mismo_dia:
                 # La frase solo aporta la modalidad. 'or' y no '=': que el itinerario
                 # diga PRV-PNC y la nota diga PNC no quita el privado.
                 for o in mismo_dia:
-                    o["privado"] = bool(o.get("privado")) or t["privado"]
-                    o["cortesia"] = bool(o.get("cortesia")) or t["cortesia"]
+                    o["privado"] = bool(o.get("privado")) or bool(t.get("privado"))
+                    o["cortesia"] = bool(o.get("cortesia")) or bool(t.get("cortesia"))
             else:
                 current.setdefault("actividades_no_reconocidas", []).append(
                     {"dia": t["dia"], "texto":
@@ -917,9 +959,11 @@ def _sumar_los_de_prosa(current, texto):
                      f"{', '.join(str(o.get('dia')) for o in ya)} y una nota dice el día "
                      f"{t['dia']}. Revisar cuál es el bueno."})
             continue
-        nuevo = {"dia": str(t["dia"]), "tour": t["tour"], "conf_entrada": None,
-                 "privado": t["privado"], "cortesia": t["cortesia"], "de_prosa": True}
-        if t["mes"]:
+        nuevo = {"dia": str(t["dia"]), "tour": t["tour"],
+                 "conf_entrada": t.get("conf_entrada"),
+                 "privado": bool(t.get("privado")), "cortesia": bool(t.get("cortesia")),
+                 "de_prosa": True}
+        if t.get("mes"):
             nuevo["mes"] = t["mes"]
         current["operacion"].append(nuevo)
         del_itinerario.setdefault(t["tour"], []).append(nuevo)
@@ -995,10 +1039,19 @@ def procesar_linea(line, current, section):
         if set(line) <= {"-"}:
             return section
 
+        # «CLIENTE SOLICITA» DENTRO DEL ITINERARIO abre su propia sección: lo que sigue
+        # es un pedido, no el itinerario de recepción. Solo desde la operación —es donde
+        # reservas lo escribe—: dentro de NOTAS, una frase que empieza así es una nota más
+        # y lo que la sigue tiene que seguir siendo nota. Ver _SOLICITA.
+        if section in ("operacion", "solicita") and _SOLICITA.match(line):
+            section = "solicita"
+
         # EL ITINERARIO SE RECONOCE SOLO. Si llega un día con su tour y nadie había
         # escrito «Operacion:», la sección empieza aquí — y esta misma línea se lee como
         # lo que es, en vez de perderse por ser la primera. Ver `_es_dia_de_itinerario`.
-        if section != "operacion" and _es_dia_de_itinerario(line):
+        # Dentro del bloque «cliente solicita» NO: sus renglones tienen la misma forma y
+        # justamente por eso se leían como un segundo itinerario.
+        if section not in ("operacion", "solicita") and _es_dia_de_itinerario(line):
             section = "operacion"
 
         m_adic = re.search(r"Adicionales:\s*(.+)", line)
@@ -1126,11 +1179,20 @@ def procesar_linea(line, current, section):
                         if solo:
                             current["rooming"].append({"nombre": solo, "pasaporte": None})
 
-        if section == "operacion":
+        if section in ("operacion", "solicita"):
+            # Los renglones del bloque «cliente solicita» se leen IGUAL que los del
+            # itinerario —mismas variantes, mismos alias, misma modalidad— pero van a su
+            # propia lista, que al final se suma sin pisar el itinerario. Ver
+            # _sumar_sin_pisar.
+            pedido = section == "solicita"
+            destino = (current.setdefault("operacion_solicitada", []) if pedido
+                       else current["operacion"])
             m_op = re.match(
                 r"(\d{1,2}):?\s*(Check ?In|Check ?Out|Ingreso|Salida|In|Out)\b\s*(.*)$",
                 line, re.IGNORECASE)
-            if m_op:
+            # El In y el Out de un pedido no son eventos: la llegada y la salida las
+            # pone el itinerario y la reserva.
+            if m_op and not pedido:
                 current["operacion"].append({"dia": m_op.group(1),
                                              "evento": m_op.group(2).upper()})
             # Si además de el evento la línea trae algo más (ej. "07: In + NW"), se
@@ -1213,7 +1275,7 @@ def procesar_linea(line, current, section):
                             pos = posicion_de.get(code)
                             if pos is not None:
                                 privado, cortesia = modalidad_antes_de(resto, pos)
-                            current["operacion"].append(
+                            destino.append(
                                 {"dia": dia, "tour": code, "conf_entrada": conf,
                                  "privado": privado, "cortesia": cortesia})
                     # Lo que sobra en la línea después de quitar tours conocidos, alias, números de
@@ -1244,7 +1306,12 @@ def procesar_linea(line, current, section):
                     # copia aquí, el día que una de las dos aprenda una forma nueva la
                     # otra seguiría sin verla.
                     if _bt.BT.search(resto):
-                        current.setdefault("traslados_extra", []).append({"dia": dia})
+                        extras = current.setdefault("traslados_extra", [])
+                        # El BT que el cliente pide y recepción ya puso es UNO: el mismo
+                        # día dos veces serían dos botes apartados.
+                        if not (pedido and any(str(x.get("dia")) == str(dia)
+                                               for x in extras)):
+                            extras.append({"dia": dia})
                     if not encontrados:
                         resto_limpio = re.sub(r"\([^)]*\)", " ", resto)
                         resto_limpio = re.sub(
