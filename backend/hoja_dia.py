@@ -532,10 +532,29 @@ def definicion(conn, fecha, resumen):
     # --- La tripulación de cada corrida ---
     # Esto el Excel del lodge no lo tenía: el capitán y el ayudante se asignan ahora en
     # Transporte, y quien lee la hoja en el muelle necesita saber quién maneja el bote.
+    #
+    # SE EMPAREJA POR RESERVA, NO POR HABITACIÓN — la misma lección del muelle y de los
+    # tours, que aquí faltaba. Lo reportó el lodge con el grupo del 25 de diciembre: las
+    # habitaciones 10, 11, 13 y 25 las dejaba un huésped y las tomaba el grupo el mismo
+    # día, y el terrestre EXTERNO de la corrida de ENTRADA del grupo salía en el renglón
+    # SALE del que se iba. Buscando por número, «10» apuntaba al último renglón con ese
+    # cuarto —el de la salida— y ahí se escribían el terrestre, el guía y el bote de una
+    # corrida que no era la suya. En la G15, donde nadie salía, se veía bien: por eso
+    # parecía un fallo de unas habitaciones y no de la regla.
+    #
+    # Si la reserva no tiene renglón (no debería pasar), se cae al número de habitación,
+    # pero SOLO a un renglón de la misma dirección: el terrestre de una entrada no puede
+    # acabar en un renglón SALE ni al revés.
+    estado_de = {"entrada": "ENTRA", "salida": "SALE"}
     corridas = _tras.corridas(conn, fecha, fecha)
     for c in corridas:
         for h in c.get("huespedes", []):
-            fila = por_hab.get(str(h.get("room_no")))
+            fila = por_conf.get(str(h.get("conf_no") or ""))
+            if not fila:
+                fila = por_hab.get(str(h.get("room_no")))
+                esperado = estado_de.get(c.get("tipo"))
+                if fila and esperado and fila["estado"] != esperado:
+                    fila = None
             if not fila:
                 continue
             if not fila["bote_t"]:

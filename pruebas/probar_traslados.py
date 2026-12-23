@@ -2102,6 +2102,65 @@ def el_terrestre_sale_en_la_hoja_del_dia(c):
     c.igual(por_hab["06"]["terrestre"], "",
             "y la de Sierpe queda vacia, que ahi es un dato: no lo pone el lodge")
 
+
+def el_terrestre_de_la_entrada_no_cae_en_el_renglon_del_que_sale(c):
+    """LO REPORTO EL LODGE con un grupo del 25 de diciembre: cuatro habitaciones las
+    dejaba un huesped y las tomaba el grupo el MISMO dia. Al grupo se le asigno terrestre
+    EXTERNO para su entrada, y en la previsualizacion salia en el renglon SALE del que se
+    iba. La hoja buscaba el renglon de cada corrida por NUMERO de habitacion, y el
+    numero apuntaba al ultimo renglon con ese cuarto: el de la salida.
+
+    En la habitacion donde nadie salia (la de guias) se veia bien, y por eso parecia un
+    fallo de unas habitaciones y no de la regla. La prueba lleva las dos.
+    """
+    import main
+    import hoja_dia
+    limpiar()
+    cargar([
+        # La 10 se deja y se toma hoy; cada uno por su corrida de Drake.
+        reserva("SALE10", "10", ddmmyy(HOY - datetime.timedelta(days=4)), ddmmyy(HOY),
+                estado="EN CASA", punto_salida="Drake", hora_vuelo_salida="13:00"),
+        reserva("ENTRA10", "10", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=3)),
+                punto_entrada="Drake", hora_vuelo_entrada="09:00"),
+        # La 25 se deja SIN punto de salida (como en Opera) y se toma con el grupo.
+        reserva("SALE25", "25", ddmmyy(HOY - datetime.timedelta(days=4)), ddmmyy(HOY),
+                estado="EN CASA"),
+        reserva("ENTRA25", "25", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=3)),
+                punto_entrada="Drake", hora_vuelo_entrada="09:00"),
+        # Y la de guias, donde nadie sale.
+        reserva("ENTRAG", "32G", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=3)),
+                punto_entrada="Drake", hora_vuelo_entrada="09:00"),
+    ])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(HOY), "entrada", "Drake", "09:00", terrestre="EXTERNO",
+                   bote="CHULIN")
+        salida = [x for x in tr.corridas(conn, iso(HOY), iso(HOY))
+                  if x["tipo"] == "salida"][0]
+        tr.asignar(conn, iso(HOY), "salida", "Drake", salida["hora"],
+                   terrestre="JONATHAN")
+    finally:
+        conn.close()
+
+    conn = conexion()
+    try:
+        d = hoja_dia.definicion(conn, iso(HOY), main._datos_del_resumen(iso(HOY)))
+    finally:
+        conn.close()
+    por_conf = {f["conf_no"]: f for f in d["filas"]}
+    c.igual(por_conf["ENTRA10"]["terrestre"], "EXTERNO",
+            "la 10 que ENTRA lleva el terrestre externo de su entrada")
+    c.igual(por_conf["SALE10"]["terrestre"], "JONATHAN",
+            "y la 10 que SALE lleva el de su salida, no el de la entrada")
+    c.igual(por_conf["ENTRA25"]["terrestre"], "EXTERNO", "la 25 que entra, el suyo")
+    c.igual(por_conf["SALE25"]["terrestre"], "",
+            "y la 25 que sale, sin corrida propia, queda vacia: el externo no se le pega")
+    c.cierto("CHULIN" in por_conf["ENTRA25"]["bote_t"],
+             "el bote de la entrada tambien va en el renglon de la entrada")
+    c.igual(por_conf["SALE25"]["bote_t"], "", "y no en el del que sale")
+    c.igual(por_conf["ENTRAG"]["terrestre"], "EXTERNO",
+            "la de guias, donde nadie sale, sigue bien")
+
     # LA COLUMNA EXISTE EN EL PAPEL, no solo en el diccionario.
     claves = [x[0] for x in hoja_dia.COLUMNAS]
     c.cierto("terrestre" in claves, "la hoja del dia tiene la columna TERRESTRE")
@@ -2306,6 +2365,7 @@ PRUEBAS = [
     por_sierpe_no_hay_transporte_terrestre,
     el_resumen_cuenta_el_terrestre_solo_donde_aplica,
     el_terrestre_sale_en_la_hoja_del_dia,
+    el_terrestre_de_la_entrada_no_cae_en_el_renglon_del_que_sale,
     la_hoja_del_dia_se_dibuja_con_la_columna_nueva,
     el_catalogo_trae_a_jonathan_y_a_externo,
     la_base_ya_instalada_recibe_la_columna_del_terrestre,
