@@ -31,7 +31,8 @@ LINEA = colors.Color(0.85, 0.82, 0.76)
 ANCHO, ALTO = letter
 MARGEN = 18 * mm
 
-# Las columnas, en el orden de la hoja. Los anchos suman el ancho útil de la página.
+# Las columnas, en el orden de la hoja. Los números son PROPORCIONES: al dibujar se
+# ajustan al ancho útil de la página (ver generar).
 COLUMNAS = [("cuenta", "CUENTA", 34), ("codigo", "CÓDIGO", 22),
             ("descripcion", "DESCRIPCIÓN", 62), ("unidad", "UNIDAD", 18),
             ("cantidad", "CANT.", 16), ("precio", "P. UNIT.", 22),
@@ -44,10 +45,44 @@ def _colones(centimos):
     return f"{round(centimos / 100):,}".replace(",", ".")
 
 
+# Lo que se reserva abajo de cada página para el pie («Página 2 de 3»).
+PIE = 16
+
+
+class _CanvasNumerado(canvas_mod.Canvas):
+    """Un lienzo que, al cerrar, escribe «Página X de N» en el pie de cada página.
+
+    El total no se sabe hasta terminar, así que cada página se guarda y se le pone el
+    pie al final. Es lo que deja comprobar en el papel que no falta ninguna: con una
+    orden de cien líneas en tres hojas, una hoja perdida en el reenvío se nota.
+    """
+
+    def __init__(self, *a, numero="", **k):
+        super().__init__(*a, **k)
+        self._paginas = []
+        self._numero = numero
+
+    def showPage(self):
+        self._paginas.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        total = len(self._paginas)
+        for estado in self._paginas:
+            self.__dict__.update(estado)
+            self.setFillColor(GRIS)
+            self.setFont("Helvetica", 7)
+            self.drawRightString(ANCHO - MARGEN, MARGEN - 8,
+                                 f"Orden N.º {self._numero}  ·  Página "
+                                 f"{self._pageNumber} de {total}")
+            super().showPage()
+        super().save()
+
+
 def generar(orden, config):
     """Devuelve el PDF de una orden de compra, ya armada por proveeduria.orden()."""
     buf = io.BytesIO()
-    c = canvas_mod.Canvas(buf, pagesize=letter)
+    c = _CanvasNumerado(buf, pagesize=letter, numero=str(orden.get("numero") or ""))
     chico = ParagraphStyle("chico", fontName="Helvetica", fontSize=7.4,
                            textColor=VERDE, leading=9)
     cabecera = ParagraphStyle("cab", fontName="Helvetica-Bold", fontSize=7.4,
@@ -149,7 +184,12 @@ def generar(orden, config):
     y = min(y, y2) - 10
 
     # --- Las líneas ---
-    anchos = [w * mm for _, _, w in COLUMNAS]
+    # LOS ANCHOS SE AJUSTAN AL ANCHO ÚTIL DE LA HOJA. Las proporciones de COLUMNAS
+    # sumaban 198 mm y entre márgenes caben 180: la columna TOTAL llegaba al borde mismo
+    # del papel, y al imprimir —toda impresora deja margen— salía cortada.
+    util = ANCHO - 2 * MARGEN
+    suma = sum(w for _, _, w in COLUMNAS)
+    anchos = [w * util / suma for _, _, w in COLUMNAS]
     datos = [[Paragraph(t, cabecera) for _, t, _ in COLUMNAS]]
     for l in orden.get("lineas", []):
         datos.append([
@@ -172,9 +212,66 @@ def generar(orden, config):
         ("LEFTPADDING", (0, 0), (-1, -1), 3),
         ("RIGHTPADDING", (0, 0), (-1, -1), 3),
     ]))
-    _ancho, alto_tabla = tabla.wrapOn(c, sum(anchos), ALTO)
-    tabla.drawOn(c, MARGEN, y - alto_tabla)
-    y = y - alto_tabla - 14
+
+    def pagina_nueva():
+        """Pasa de hoja y pone arriba una cabecera corta: de quién es y qué orden es.
+        Una hoja suelta de la segunda página, reenviada sola, tiene que decir de qué
+        orden es."""
+        c.showPage()
+        alto = ALTO - MARGEN
+        c.setFillColor(VERDE)
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(MARGEN, alto, config.get("razon_social", ""))
+        c.drawRightString(ANCHO - MARGEN, alto,
+                          f"ORDEN DE COMPRA N.º {orden['numero']} (continuación)")
+        c.setFont("Helvetica", 8)
+        c.setFillColor(GRIS)
+        c.drawRightString(ANCHO - MARGEN, alto - 11,
+                          f"{orden.get('proveedor') or ''}  ·  {orden.get('fecha', '')}")
+        c.setStrokeColor(LINEA)
+        c.line(MARGEN, alto - 17, ANCHO - MARGEN, alto - 17)
+        return alto - 26
+
+    # LA TABLA SE PARTE ENTRE PÁGINAS. Antes se dibujaba entera en la primera: con muchas
+    # líneas seguía de largo por debajo del borde del papel, y lo que no cabía no salía
+    # —lo reportó el lodge: «cuando se genera una orden con muchas líneas el PDF sale
+    # cortado o omite líneas»—. Ahora se corta donde se acaba la hoja, y cada trozo
+    # repite los títulos de columna (repeatRows=1).
+    ancho_tabla = sum(anchos)
+    pendiente = tabla
+    while pendiente is not None:
+        disponible = y - (MARGEN + PIE)
+        _a, alto_t = pendiente.wrapOn(c, ancho_tabla, disponible)
+        if alto_t <= disponible:
+            pendiente.drawOn(c, MARGEN, y - alto_t)
+            y -= alto_t
+            break
+        partes = pendiente.split(ancho_tabla, disponible)
+        if len(partes) < 2:
+            # No entra ni un renglón en lo que queda de esta hoja: se pasa de hoja. Si ya
+            # se está arriba de una hoja nueva y aun así no cabe, es un renglón más alto
+            # que una página entera; se dibuja igual antes que perderlo.
+            if disponible >= ALTO - 2 * MARGEN - PIE - 40:
+                pendiente.drawOn(c, MARGEN, y - alto_t)
+                y -= alto_t
+                break
+            y = pagina_nueva()
+            continue
+        primera, pendiente = partes[0], partes[1]
+        _a, alto_1 = primera.wrapOn(c, ancho_tabla, disponible)
+        primera.drawOn(c, MARGEN, y - alto_1)
+        y = pagina_nueva()
+    y -= 14
+
+    # LO DE ABAJO NO SE PARTE: el total, las observaciones y la firma van juntos. Si no
+    # caben en lo que queda de la hoja, pasan a la siguiente en vez de dibujarse encima
+    # del pie o fuera del papel.
+    renglones_obs = (_partir(c, orden["observaciones"], ANCHO - 2 * MARGEN, "Helvetica", 8)
+                     if orden.get("observaciones") else [])
+    hace_falta = (12 + (12 if orden.get("lineas_sin_precio") else 0)
+                  + (16 + 10 * len(renglones_obs) if renglones_obs else 0) + 26 + 14)
+    if y - hace_falta < MARGEN + PIE:
+        y = pagina_nueva() - 6
 
     # --- El total ---
     c.setFillColor(VERDE)
@@ -203,13 +300,14 @@ def generar(orden, config):
         y -= 10
         c.setFillColor(VERDE)
         c.setFont("Helvetica", 8)
-        for trozo in _partir(c, orden["observaciones"], ANCHO - 2 * MARGEN,
-                             "Helvetica", 8):
+        for trozo in renglones_obs:
             c.drawString(MARGEN, y, trozo)
             y -= 10
 
     # --- La firma ---
-    y = max(y - 26, MARGEN + 26)
+    # Ya se comprobó arriba que cabe: aquí no se la sube a la fuerza, que es lo que antes
+    # la dibujaba encima de las últimas líneas de una orden larga.
+    y -= 26
     c.setStrokeColor(LINEA)
     c.line(MARGEN, y, MARGEN + 70 * mm, y)
     c.setFillColor(GRIS)

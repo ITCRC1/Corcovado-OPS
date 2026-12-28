@@ -1495,6 +1495,79 @@ def el_PDF_dice_cuando_el_total_esta_incompleto(c):
     c.cierto("1 línea" in plano or "1 linea" in plano, "y cuantas quedan fuera")
 
 
+def una_orden_larga_sale_entera_en_varias_paginas(c):
+    """LO REPORTO EL LODGE, ordenes 1780 y 1781: «cuando se genera una orden de compra
+    con muchas lineas el PDF sale cortado o omite lineas».
+
+    La tabla se dibujaba entera en la primera hoja: con muchas lineas seguia de largo
+    por debajo del borde del papel y lo que no cabia no salia, y el total y la firma
+    quedaban encima de las ultimas lineas. Se arma una orden de 90 lineas —con
+    descripciones largas, que ocupan dos renglones como en la hoja real— y se lee el PDF
+    de verdad: cada codigo tiene que estar, dentro del papel."""
+    conn, _, _ = _importar()
+    import proveeduria as pv
+    import proveeduria_pdf as pvpdf
+    import pdfplumber
+    codigos = [f"LARGO{i:03d}" for i in range(90)]
+    for i, cod in enumerate(codigos):
+        desc = (f"Producto de prueba numero {i} con una descripcion larga que ocupa mas "
+                f"de un renglon en la columna" if i % 3 == 0 else f"Producto {i}")
+        conn.execute("INSERT INTO pv_producto (codigo, descripcion, unidad, departamento, "
+                     "valor_unitario, origen) VALUES (?,?,?,?,?,'APP')",
+                     (cod, desc, "UNIDAD", "F&B", 100000 + i))
+    conn.commit()
+    o = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                              [{"codigo": cod, "cantidad": 2} for cod in codigos],
+                              observaciones="Entregar todo junto", usuario="bodega")
+    conn.close()
+    c.igual(len(o["lineas"]), 90, "la orden tiene las 90 lineas")
+
+    buf = pvpdf.generar(o, pv.cargar_config())
+    buf.seek(0)
+    with pdfplumber.open(buf) as pdf:
+        paginas = pdf.pages
+        n = len(paginas)
+        textos = [(p.extract_text() or "") for p in paginas]
+        fuera = sum(1 for p in paginas for ch in p.chars
+                    if ch["top"] < 0 or ch["bottom"] > p.height
+                    or ch["x0"] < 0 or ch["x1"] > p.width)
+        # Y DENTRO DEL MARGEN, no solo del papel: la tabla llegaba al borde mismo de la
+        # hoja y al imprimir la columna TOTAL salia cortada. Lo dibujado mas a la derecha
+        # —letras y lineas de la tabla— tiene que quedar antes del margen derecho.
+        margen = pvpdf.MARGEN
+        borde = max([ch["x1"] for p in paginas for ch in p.chars]
+                    + [ln["x1"] for p in paginas for ln in p.lines]
+                    + [r["x1"] for p in paginas for r in p.rects])
+        ancho_hoja = paginas[0].width
+    todo = "\n".join(textos)
+    c.cierto(n >= 2, f"ocupa varias paginas ({n})")
+    faltan = [cod for cod in codigos if cod not in todo]
+    c.igual(faltan, [], "ninguna linea se pierde: estan los 90 codigos")
+    c.igual(fuera, 0, "y nada queda dibujado fuera del papel")
+    c.cierto(borde <= ancho_hoja - margen + 1,
+             f"ni pasado el margen derecho (llega a {borde:.0f} de {ancho_hoja - margen:.0f})")
+    for i, t in enumerate(textos, start=1):
+        c.cierto(f"Página {i} de {n}" in t, f"la pagina {i} dice «Página {i} de {n}»")
+    for t in textos[1:]:
+        c.cierto(f"N.º {o['numero']} (continuación)" in t,
+                 "cada hoja siguiente dice de que orden es")
+        c.cierto("DESCRIPCIÓN" in t, "y repite los titulos de las columnas")
+    c.cierto("TOTAL" in textos[-1] and "Autorizado por" in textos[-1],
+             "el total y la firma van en la ultima hoja")
+    c.cierto("Entregar todo junto" in textos[-1], "con las observaciones")
+    c.igual(sum(t.count("LARGO089") for t in textos), 1,
+            "la ultima linea sale una vez, no repetida al partir")
+
+    # Y LA CORTA SIGUE EN UNA SOLA HOJA.
+    conn = comun.conexion()
+    corta = pv.crear_orden_compra(conn, _proveedor(conn), "F&B",
+                                  [{"codigo": "ARSU", "cantidad": 1}], usuario="bodega")
+    conn.close()
+    n1, t1 = _paginas(pvpdf.generar(corta, pv.cargar_config()))
+    c.igual(n1, 1, "una orden corta sigue en una sola hoja")
+    c.cierto("Página 1 de 1" in t1, "y lo dice")
+
+
 def la_pantalla_tiene_el_ciclo_entero_de_la_compra(c):
     """De punta a punta por los endpoints, que es por donde entra desde la pantalla."""
     conn, _, _ = _importar()
@@ -5449,6 +5522,7 @@ PRUEBAS = [
     una_orden_de_compra_no_se_arma_con_cualquier_cosa,
     el_PDF_de_la_orden_lleva_la_direccion_de_ENTREGA,
     el_PDF_dice_cuando_el_total_esta_incompleto,
+    una_orden_larga_sale_entera_en_varias_paginas,
     la_pantalla_tiene_el_ciclo_entero_de_la_compra,
     la_ocupacion_sale_de_UNA_funcion_para_las_dos_pantallas,
     el_cuarto_de_guias_no_sube_la_ocupacion,
