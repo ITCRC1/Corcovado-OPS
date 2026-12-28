@@ -553,6 +553,287 @@ def el_catalogo_dice_quien_es_de_fuera(c):
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# «Verificar que lo programado como externo sí llega a vouchers» (lo pidió el lodge)
+# ---------------------------------------------------------------------------
+
+def el_guia_externo_de_un_tour_SIN_bote_tambien_pide_voucher(c):
+    """LA FUGA QUE HABIA. La lista de tours salía de la misma consulta que la pantalla de
+    Transporte, que solo trae los tours CON BOTE. Un guía EXTERNO en la caminata nocturna
+    —que no lleva bote— se programaba, se contrataba, y nunca aparecía para hacerle su
+    voucher: la factura llegaba sin papel contra qué cruzarla."""
+    limpiar()
+    cargar([reserva("V9", "05", ddmmyy(HOY), ddmmyy(HOY + datetime.timedelta(days=4)),
+                    operacion=[{"dia": 2, "tour": "NW"}])])
+    conn = conexion()
+    try:
+        fila = conn.execute(
+            "SELECT ta.fecha, tc.requiere_bote FROM tour_asignado ta "
+            "JOIN tour_catalogo tc ON tc.codigo = ta.tour_codigo "
+            "WHERE ta.conf_no = 'V9'").fetchone()
+        c.cierto(fila is not None, "la caminata quedó asignada")
+        if not fila:
+            return
+        fecha = fila[0]
+        c.igual(fila[1], 0, "y es un tour SIN bote, que es el caso que se perdía")
+        conn.execute("UPDATE tour_asignado SET guia_nombre = 'EXTERNO' WHERE conf_no = 'V9'")
+        conn.commit()
+        p = vo.pendientes(conn, fecha, fecha)
+        c.igual(len(p), 1, "el guía externo de la caminata pide voucher")
+        if p:
+            c.igual((p[0]["origen"], p[0]["recurso"]), ("tour", "guia"),
+                    "como guía de un tour")
+            c.igual(p[0]["pax"], 2, "con el pax de la reserva")
+            # Y se puede llegar al final: hacerle el voucher lo saca de pendientes.
+            vo.crear(conn, dict(p[0], **_ficha(proveedor="Guías del Sur")), usuario="pruebas")
+            c.igual(vo.pendientes(conn, fecha, fecha), [], "y al hacerle el voucher se va")
+        # La pantalla de Transporte sigue sin verlo: ella reparte botes.
+        c.igual(tr.salidas_de_tour(conn, fecha, fecha), [],
+                "Transporte sigue pidiendo solo los tours con bote")
+    finally:
+        conn.close()
+
+
+def lo_externo_del_mes_que_viene_sale_en_la_alerta_de_este(c):
+    """EL OTRO HUECO: la alerta solo miraba el mes que se estaba viendo. Un bote externo
+    programado hoy para dentro de cinco semanas no salía al abrir la pantalla —se abre en
+    el mes corriente— y es justo ahora cuando hay que pedirlo. Se prueba por el endpoint,
+    con el rango que pone la pantalla al abrir."""
+    import main
+    lejos = HOY + datetime.timedelta(days=40)
+    limpiar()
+    cargar([_entrada_por_drake("V1", "01", "09:00", dia=lejos)])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(lejos), "entrada", "Drake", "09:00", bote="EXTERNO")
+    finally:
+        conn.close()
+    d = main.vouchers_listar(user=USUARIO)
+    c.cierto(not (d["desde"] <= iso(lejos) <= d["hasta"]),
+             "la fecha cae fuera del período que se abre por defecto")
+    pend = [p for p in d["pendientes"] if p["fecha_uso"] == iso(lejos)]
+    c.igual(len(pend), 1, "y aun así el bote externo sale en la alerta")
+    if pend:
+        c.igual(pend[0]["fuera_del_periodo"], True, "marcado como fuera del período")
+
+    # Lo del período no se marca, y lo que ya tiene voucher no vuelve por la ventana.
+    conn = conexion()
+    try:
+        vo.crear(conn, dict(pend[0], **_ficha()), usuario="pruebas") if pend else None
+    finally:
+        conn.close()
+    d = main.vouchers_listar(user=USUARIO)
+    c.igual([p for p in d["pendientes"] if p["fecha_uso"] == iso(lejos)], [],
+            "con su voucher hecho deja de salir, aunque el voucher esté fuera del período")
+
+
+def lo_que_quedo_sin_voucher_el_mes_pasado_no_se_esconde(c):
+    """Al cambiar de mes, lo de semanas atrás que se quedó sin voucher seguía existiendo
+    pero dejaba de verse. Ahora sale, hasta que se haga."""
+    import main
+    atras = HOY - datetime.timedelta(days=45)
+    limpiar()
+    cargar([_entrada_por_drake("V1", "01", "09:00", dia=atras)])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(atras), "entrada", "Drake", "09:00", terrestre="EXTERNO")
+    finally:
+        conn.close()
+    d = main.vouchers_listar(user=USUARIO)
+    c.igual(len([p for p in d["pendientes"] if p["fecha_uso"] == iso(atras)]), 1,
+            "el terrestre externo de hace mes y medio sigue pidiendo voucher")
+    # Y lo de hace un año no: la ventana tiene un límite, para no arrastrar historia.
+    c.cierto(vo.DIAS_ATRAS < 365, "la ventana no mira un año atrás")
+
+
+def externo_vuelve_a_ser_de_fuera_al_migrar(c):
+    """La migración, sobre una base que YA TIENE el valor malo.
+
+    El catálogo se siembra con INSERT OR IGNORE: si en producción la fila EXTERNO quedó
+    marcada como del lodge —una versión vieja, o alguien la creó a mano antes de la
+    siembra— la siembra nunca la corrige y lo externo NUNCA llega a vouchers, sin ningún
+    error. Se pone el valor malo a mano y se corre el arranque de producción."""
+    import contextlib
+    import io
+    import init_db
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        conn.execute("UPDATE bote SET gestionado_por_hotel = 1, capacidad_max = 10 "
+                     "WHERE nombre = 'EXTERNO'")
+        conn.execute("UPDATE guia SET es_externo = 0 WHERE nombre = 'EXTERNO'")
+        conn.execute("UPDATE transporte_terrestre SET propio = 1 WHERE nombre = 'EXTERNO'")
+        conn.commit()
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO",
+                   terrestre="EXTERNO")
+        c.igual(vo.pendientes(conn, iso(MANANA), iso(MANANA)), [],
+                "con los valores viejos, lo externo no llega (el fallo que se corrige)")
+    finally:
+        conn.close()
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        init_db.init_db(reset=False)
+    conn = conexion()
+    try:
+        fuera = vo.catalogos_externos(conn)
+        c.cierto("EXTERNO" in fuera["bote"], "el bote EXTERNO vuelve a ser de fuera")
+        c.cierto("EXTERNO" in fuera["guia"], "el guía EXTERNO también")
+        c.cierto("EXTERNO" in fuera["terrestre"], "y el terrestre")
+        c.igual(sorted(p["recurso"] for p in vo.pendientes(conn, iso(MANANA), iso(MANANA))),
+                ["bote", "terrestre"], "y lo ya programado aparece pendiente")
+        c.igual(conn.execute("SELECT COUNT(*) FROM reserva").fetchone()[0], 1,
+                "sin borrar la base")
+        # PRIVADO no se toca: el huésped trae su propio transporte, no hay a quién pagar.
+        c.cierto("PRIVADO" not in fuera["bote"], "PRIVADO sigue sin pedir voucher")
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# El catálogo de proveedores («no hay forma de agregar un proveedor»)
+# ---------------------------------------------------------------------------
+
+def se_puede_agregar_un_proveedor_sin_tener_vouchers(c):
+    """El fallo tal como lo vio el lodge: con cero vouchers la lista estaba vacía y no
+    había dónde darlo de alta. Se hace por el endpoint, como la pantalla."""
+    import asyncio
+    import main
+    limpiar()
+    c.igual(main.vouchers_listar(user=USUARIO)["proveedores"], [],
+            "al empezar no hay ninguno")
+    r = asyncio.run(main.vouchers_proveedor_crear(
+        {"nombre": "Lanchas del Sierpe", "servicio": "bote", "contacto": "Capitán Uno",
+         "telefono": "8888-0000", "correo": "lanchas@ejemplo.test"}, user=USUARIO))
+    c.igual(r["proveedor"]["nombre"], "Lanchas del Sierpe", "se da de alta")
+    d = main.vouchers_listar(user=USUARIO)
+    c.igual(d["proveedores"], ["Lanchas del Sierpe"],
+            "y aparece en la lista del filtro y de la ficha, sin ningún voucher hecho")
+    cat = d["catalogo_proveedores"]
+    c.igual(len(cat), 1, "y en el catálogo")
+    if cat:
+        c.igual(cat[0]["servicio_nombre"], "Bote", "con el servicio que da")
+        c.igual(cat[0]["vouchers"], 0, "y cero vouchers")
+
+    # Hasta el final: se usa en un voucher y el catálogo lo cuenta.
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))[0]
+        vo.crear(conn, dict(p, **_ficha(proveedor="Lanchas del Sierpe")), usuario="pruebas")
+    finally:
+        conn.close()
+    cat = main.vouchers_listar(user=USUARIO)["catalogo_proveedores"]
+    c.igual(cat[0]["vouchers"] if cat else None, 1, "el catálogo cuenta su voucher")
+
+
+def el_proveedor_no_se_repite_ni_queda_sin_nombre(c):
+    """Dos «Lanchas del Sierpe» partirían en dos el reporte de un solo proveedor. Y la
+    forma de esquivarlo —cambiar mayúsculas o meter espacios— también se rechaza."""
+    import asyncio
+    from fastapi import HTTPException
+    import main
+    limpiar()
+    asyncio.run(main.vouchers_proveedor_crear({"nombre": "Lanchas del Sierpe"}, user=USUARIO))
+    for intento, por_que in (({"nombre": "LANCHAS DEL SIERPE"}, "en mayúsculas"),
+                             ({"nombre": "  Lanchas del Sierpe  "}, "con espacios"),
+                             ({"nombre": ""}, "sin nombre"),
+                             ({"nombre": "Otro", "servicio": "avion"}, "con un servicio que no existe"),
+                             ({"nombre": "Otro", "correo": "no es correo"}, "con un correo roto")):
+        try:
+            asyncio.run(main.vouchers_proveedor_crear(intento, user=USUARIO))
+            c.cierto(False, f"debería rechazarse {por_que}")
+        except HTTPException as e:
+            c.igual(e.status_code, 400, f"se rechaza {por_que}, con un 400 que se lee")
+    conn = conexion()
+    try:
+        c.igual(conn.execute("SELECT COUNT(*) FROM voucher_proveedor").fetchone()[0], 1,
+                "y queda uno solo")
+        # Renombrar uno para que choque con otro, también.
+        otro = vo.guardar_proveedor(conn, {"nombre": "Transportes Osa"})
+        try:
+            vo.guardar_proveedor(conn, {"nombre": "lanchas del sierpe"}, otro["id"])
+            c.cierto(False, "renombrar encima de otro debería rechazarse")
+        except vo.VoucherInvalido:
+            c.cierto(True, "renombrar encima de otro se rechaza")
+    finally:
+        conn.close()
+
+
+def apagar_un_proveedor_lo_saca_de_la_lista_pero_no_de_los_vouchers(c):
+    """Apagarlo deja de ofrecerlo; no se borra porque un voucher viejo lo nombra. Y
+    corregir otro dato no lo enciende ni lo apaga sin querer."""
+    import asyncio
+    import main
+    limpiar()
+    r = asyncio.run(main.vouchers_proveedor_crear(
+        {"nombre": "Guías del Sur", "servicio": "guia"}, user=USUARIO))
+    pid = r["proveedor"]["id"]
+    asyncio.run(main.vouchers_proveedor_editar(pid, {"activo": False}, user=USUARIO))
+    d = main.vouchers_listar(user=USUARIO)
+    c.igual(d["proveedores"], [], "apagado ya no se ofrece")
+    c.igual(len(d["catalogo_proveedores"]), 1, "pero sigue en el catálogo")
+    asyncio.run(main.vouchers_proveedor_editar(pid, {"telefono": "2222-0000"}, user=USUARIO))
+    d = main.vouchers_listar(user=USUARIO)
+    p = d["catalogo_proveedores"][0]
+    c.igual((p["activo"], p["telefono"], p["servicio"]), (0, "2222-0000", "guia"),
+            "corregir el teléfono no lo enciende ni borra lo demás")
+    asyncio.run(main.vouchers_proveedor_editar(pid, {"activo": True}, user=USUARIO))
+    c.igual(main.vouchers_listar(user=USUARIO)["proveedores"], ["Guías del Sur"],
+            "y encendido vuelve")
+
+
+def renombrar_un_proveedor_no_reescribe_sus_vouchers(c):
+    """El nombre de cada voucher es el que viajó en su PDF. Si renombrar lo cambiara, el
+    papel del proveedor diría una cosa y la base otra."""
+    limpiar()
+    cargar([_entrada_por_drake()])
+    conn = conexion()
+    try:
+        prov = vo.guardar_proveedor(conn, {"nombre": "Lanchas Agujitas", "servicio": "bote"})
+        tr.asignar(conn, iso(MANANA), "entrada", "Drake", "09:00", bote="EXTERNO")
+        p = vo.pendientes(conn, iso(MANANA), iso(MANANA))[0]
+        v = vo.crear(conn, dict(p, **_ficha()), usuario="pruebas")
+        vo.guardar_proveedor(conn, {"nombre": "Lanchas Agujitas S.A."}, prov["id"])
+        c.igual(conn.execute("SELECT proveedor FROM voucher_externo WHERE id = ?",
+                             (v["id"],)).fetchone()[0], "Lanchas Agujitas",
+                "el voucher conserva el nombre con que se hizo")
+        c.igual(vo.proveedores(conn), ["Lanchas Agujitas", "Lanchas Agujitas S.A."],
+                "y los dos se pueden elegir en el filtro, para encontrar el viejo")
+    finally:
+        conn.close()
+
+
+def la_pantalla_tiene_donde_agregar_proveedores(c):
+    """Que el servidor lo haga no sirve si en la pantalla no hay botón."""
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    for pieza, para_que in (
+            ("function cfVouProveedoresHtml(", "el panel de proveedores"),
+            ('onclick="cfVouProveedores()"', "el botón Proveedores en la barra"),
+            ("+ Agregar proveedor", "el botón de agregar"),
+            ("function cfVouProvGuardar(", "el guardado"),
+            ("${API}/api/vouchers/proveedores", "la llamada al servidor"),
+            ("cfVouProvActivo(", "el apagar/encender"),
+            ("cfVouProvNuevo()\"", "el «+ nuevo» dentro de la ficha del voucher"),
+            ("fuera_del_periodo", "la marca de lo que cae fuera del período")):
+        c.cierto(pieza in pantalla, f"la pantalla tiene {para_que}")
+    # Los campos del formulario, uno por uno.
+    panel = pantalla[pantalla.find("function cfVouProveedoresHtml("):]
+    panel = panel[:panel.find("\nfunction ", 10)]
+    for campo in ("vou-prov-nombre", "vou-prov-servicio", "vou-prov-contacto",
+                  "vou-prov-telefono", "vou-prov-correo", "vou-prov-notas"):
+        c.cierto(campo in panel, f"el formulario tiene {campo}")
+    # La ficha ofrece los del catálogo, no solo los ya usados.
+    c.cierto("cfVouProvsDeLaFicha(f)" in pantalla, "la ficha ofrece los del catálogo")
+    # Abrir el formulario a mitad de un voucher no borra lo escrito.
+    nuevo = pantalla[pantalla.find("function cfVouProvNuevo("):]
+    nuevo = nuevo[:nuevo.find("\n}")]
+    c.cierto("cfVouRetenerFicha()" in nuevo, "y abrir el alta no borra la ficha a medias")
+
+
 PRUEBAS = [
     elegir_un_bote_externo_crea_el_pendiente,
     quitar_el_externo_quita_el_pendiente,
@@ -572,6 +853,15 @@ PRUEBAS = [
     el_pdf_se_genera_y_lleva_lo_que_hay_que_cruzar,
     la_pantalla_tiene_el_apartado,
     el_catalogo_dice_quien_es_de_fuera,
+    el_guia_externo_de_un_tour_SIN_bote_tambien_pide_voucher,
+    lo_externo_del_mes_que_viene_sale_en_la_alerta_de_este,
+    lo_que_quedo_sin_voucher_el_mes_pasado_no_se_esconde,
+    externo_vuelve_a_ser_de_fuera_al_migrar,
+    se_puede_agregar_un_proveedor_sin_tener_vouchers,
+    el_proveedor_no_se_repite_ni_queda_sin_nombre,
+    apagar_un_proveedor_lo_saca_de_la_lista_pero_no_de_los_vouchers,
+    renombrar_un_proveedor_no_reescribe_sus_vouchers,
+    la_pantalla_tiene_donde_agregar_proveedores,
 ]
 
 

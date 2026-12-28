@@ -738,10 +738,17 @@ def catalogo_terrestre(conn):
 # lodge usa para partir un tour que no cabe en un guía o en un bote, y todas las
 # reservas del mismo grupo suben al mismo bote.
 
-def salidas_de_tour(conn, desde, hasta):
-    """Los tours que llevan bote entre dos fechas (ISO), agrupados por fecha/tour/grupo."""
+def salidas_de_tour(conn, desde, hasta, solo_con_bote=True):
+    """Los tours que llevan bote entre dos fechas (ISO), agrupados por fecha/tour/grupo.
+
+    `solo_con_bote=False` trae TODOS los tours, lleven bote o no. Lo usan los vouchers:
+    un guía EXTERNO en la caminata nocturna o en el pajareo también se factura, y con el
+    filtro de bote esos servicios no llegaban nunca a la lista de pendientes. La pantalla
+    de Transporte sigue pidiendo solo los de bote, que es lo que ella reparte.
+    """
+    con_bote = "tc.requiere_bote = 1 AND " if solo_con_bote else ""
     filas = conn.execute(
-        """SELECT ta.fecha, ta.tour_codigo, ta.grupo_operativo, ta.pax, ta.es_privado,
+        f"""SELECT ta.fecha, ta.tour_codigo, ta.grupo_operativo, ta.pax, ta.es_privado,
                   ta.conf_no,
                   ta.guia_nombre, ta.bote_nombre, ta.capitan_nombre, ta.ayudante_nombre,
                   r.room_no, r.nombre_principal,
@@ -749,7 +756,7 @@ def salidas_de_tour(conn, desde, hasta):
            FROM tour_asignado ta
            JOIN tour_catalogo tc ON tc.codigo = ta.tour_codigo
            JOIN reserva r ON r.conf_no = ta.conf_no
-           WHERE tc.requiere_bote = 1 AND ta.fecha BETWEEN ? AND ?
+           WHERE {con_bote}ta.fecha BETWEEN ? AND ?
              AND r.res_status != 'CANCELADA'
            ORDER BY ta.fecha, tc.horario_inicio, ta.tour_codigo, ta.es_privado,
                     ta.grupo_operativo, r.room_no""",

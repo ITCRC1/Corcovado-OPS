@@ -179,6 +179,33 @@ CREATE TABLE IF NOT EXISTS voucher_consecutivo (
     ultimo INTEGER NOT NULL DEFAULT 0
 );
 
+-- Los proveedores de los vouchers: a quién se le pide un bote, un guía o un transporte.
+--
+-- Lo pidió el lodge: «donde dice proveedores no hay forma de agregar un proveedor». La
+-- lista salía solo de los vouchers ya hechos, así que con cero vouchers estaba vacía y
+-- la única forma de «agregar» uno era escribirlo a mano en la ficha de un voucher, sin
+-- que nada lo dijera.
+--
+-- NO ES LA TABLA DE PROVEEDURÍA. Esa es de compras —abarrotes, limpieza, con su bodega y
+-- su correo para órdenes— y quien hace un voucher de bote no tiene por qué ver ochenta
+-- distribuidores de comida en la lista.
+--
+-- 'servicio' es para qué se le suele pedir ('bote' | 'guia' | 'terrestre'), o NULL si
+-- para varios: ordena la lista en la ficha, pero no impide elegir a otro.
+-- 'activo' en vez de borrar: un voucher viejo sigue nombrando a quien lo hizo.
+CREATE TABLE IF NOT EXISTS voucher_proveedor (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    servicio TEXT,
+    contacto TEXT,
+    telefono TEXT,
+    correo TEXT,
+    notas TEXT,
+    activo INTEGER NOT NULL DEFAULT 1,
+    creado_por TEXT,
+    creado_en TEXT DEFAULT (datetime('now'))
+);
+
 -- Catálogo de amenidades y su tarea automática asociada
 CREATE TABLE IF NOT EXISTS amenidad_catalogo (
     nombre TEXT PRIMARY KEY,

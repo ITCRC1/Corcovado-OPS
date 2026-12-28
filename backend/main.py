@@ -10103,8 +10103,10 @@ def vouchers_listar(desde: str = None, hasta: str = None, proveedor: str = None,
         return {
             "desde": desde, "hasta": hasta, "proveedor": proveedor or "",
             "vouchers": vo.listar(conn, desde, hasta, proveedor),
-            "pendientes": vo.pendientes(conn, desde, hasta),
+            # La alerta mira más allá del período: ver vouchers.pendientes_de_la_alerta.
+            "pendientes": vo.pendientes_de_la_alerta(conn, desde, hasta),
             "proveedores": vo.proveedores(conn),
+            "catalogo_proveedores": vo.catalogo_proveedores(conn),
             "siguiente_numero": vo.siguiente_numero(conn),
             "puede_escribir": bool(auth.puede(user, "controles_fin", escribir=True)),
         }
@@ -10121,6 +10123,50 @@ def vouchers_reporte(desde: str = None, hasta: str = None, proveedor: str = None
     conn = get_connection()
     try:
         return vo.reporte(conn, desde, hasta, proveedor)
+    finally:
+        conn.close()
+
+
+@app.get("/api/vouchers/proveedores")
+def vouchers_proveedores(user: dict = Depends(exige("controles_fin"))):
+    """El catálogo de proveedores de los vouchers. Ver vouchers.catalogo_proveedores."""
+    import vouchers as vo
+    conn = get_connection()
+    try:
+        return {"proveedores": vo.catalogo_proveedores(conn)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/vouchers/proveedores")
+async def vouchers_proveedor_crear(payload: dict,
+                                   user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Da de alta un proveedor. Lo pidió el lodge: no había forma de agregar uno."""
+    import vouchers as vo
+    conn = get_connection()
+    try:
+        return {"status": "ok",
+                "proveedor": vo.guardar_proveedor(conn, payload or {},
+                                                  usuario=user.get("usuario"))}
+    except vo.VoucherInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/vouchers/proveedores/{proveedor_id}")
+async def vouchers_proveedor_editar(proveedor_id: int, payload: dict,
+                                    user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Corrige un proveedor, o lo apaga/enciende con `activo`. No se borra: los vouchers
+    viejos siguen nombrándolo."""
+    import vouchers as vo
+    conn = get_connection()
+    try:
+        return {"status": "ok",
+                "proveedor": vo.guardar_proveedor(conn, payload or {}, proveedor_id,
+                                                  usuario=user.get("usuario"))}
+    except vo.VoucherInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
 

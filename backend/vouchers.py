@@ -192,7 +192,11 @@ def usos(conn, desde, hasta):
                     "actividad": que,
                 })
 
-    for t in _tras.salidas_de_tour(conn, desde, hasta):
+    # TODOS LOS TOURS, no solo los de bote: el guía EXTERNO de una caminata nocturna se
+    # factura igual. Con el filtro de bote —que es el de la pantalla de Transporte— esos
+    # servicios no llegaban nunca aquí. La clave es la misma, así que los vouchers ya
+    # hechos siguen reconociendo su servicio.
+    for t in _tras.salidas_de_tour(conn, desde, hasta, solo_con_bote=False):
         clave = clave_de_tour(t)
         que = f"{t.get('tour_nombre') or t.get('tour_codigo')}"
         if t.get("privado"):
@@ -225,6 +229,31 @@ def pendientes(conn, desde, hasta):
         (desde, hasta))}
     return [u for u in usos(conn, desde, hasta)
             if (u["origen"], u["clave"], u["recurso"]) not in hechos]
+
+
+# CUÁNTO MIRA LA ALERTA, aparte del período de la lista. Lo reportó el lodge: «verificar
+# que lo programado como externo sí está llegando». Llegaba, pero la alerta solo miraba el
+# MES que se estaba viendo: un bote externo programado hoy para el 2 de enero no aparecía
+# en la pantalla de diciembre, y uno de noviembre que se quedó sin voucher dejaba de verse
+# en cuanto cambiaba el mes. Lo externo se programa con días o semanas de anticipación,
+# y es justo cuando hay que pedirlo y hacerle el voucher.
+DIAS_ATRAS = 90
+DIAS_ADELANTE = 180
+
+
+def pendientes_de_la_alerta(conn, desde, hasta):
+    """Lo pendiente del período MÁS lo de la ventana alrededor de hoy.
+
+    Cada uno dice si está fuera del período que se mira (`fuera_del_periodo`), para que la
+    pantalla lo pueda señalar: no es un error que aparezca, es lo que se vino a arreglar.
+    """
+    hoy = reloj.hoy()
+    inicio = min(desde, (hoy - datetime.timedelta(days=DIAS_ATRAS)).isoformat())
+    fin = max(hasta, (hoy + datetime.timedelta(days=DIAS_ADELANTE)).isoformat())
+    lista = pendientes(conn, inicio, fin)
+    for u in lista:
+        u["fuera_del_periodo"] = not (desde <= (u.get("fecha_uso") or "") <= hasta)
+    return lista
 
 
 # ---------------------------------------------------------------------------
@@ -453,14 +482,100 @@ def listar(conn, desde=None, hasta=None, proveedor=None, limite=500):
 
 
 def proveedores(conn):
-    """Los que ya se usaron, para ofrecerlos al llenar la ficha y al filtrar.
+    """Los nombres que se ofrecen al llenar la ficha y al filtrar.
 
-    Sale de lo escrito y no de un catálogo aparte: escribir un proveedor una vez tiene
-    que alcanzar para que aparezca la próxima, igual que los renglones de combustible.
+    LOS DEL CATÁLOGO MÁS LOS YA USADOS. Antes eran solo los usados, así que con cero
+    vouchers la lista estaba vacía y no había forma de agregar a nadie: lo reportó el
+    lodge. Ahora se dan de alta en el catálogo (ver catalogo_proveedores). Los escritos a
+    mano en un voucher siguen saliendo, para no perder a nadie que ya se usó.
     """
-    return [r[0] for r in conn.execute(
-        "SELECT DISTINCT proveedor FROM voucher_externo "
-        "WHERE proveedor IS NOT NULL AND proveedor != '' ORDER BY proveedor")]
+    nombres = {}
+    for (n,) in conn.execute(
+            "SELECT nombre FROM voucher_proveedor WHERE activo = 1"):
+        nombres.setdefault(n.casefold(), n)
+    for (n,) in conn.execute(
+            "SELECT DISTINCT proveedor FROM voucher_externo "
+            "WHERE proveedor IS NOT NULL AND proveedor != ''"):
+        nombres.setdefault(n.casefold(), n)
+    return sorted(nombres.values(), key=str.casefold)
+
+
+# ---------------------------------------------------------------------------
+# El catálogo de proveedores
+# ---------------------------------------------------------------------------
+
+def catalogo_proveedores(conn):
+    """Todos los del catálogo, activos primero, con cuántos vouchers lleva cada uno."""
+    usados = {(r[0] or "").casefold(): r[1] for r in conn.execute(
+        "SELECT proveedor, COUNT(*) FROM voucher_externo GROUP BY LOWER(proveedor)")}
+    filas = [dict(r) for r in conn.execute(
+        "SELECT id, nombre, servicio, contacto, telefono, correo, notas, activo "
+        "FROM voucher_proveedor ORDER BY activo DESC, nombre COLLATE NOCASE")]
+    for f in filas:
+        f["vouchers"] = usados.get(f["nombre"].casefold(), 0)
+        f["servicio_nombre"] = COMO_SE_LLAMA.get(f["servicio"]) if f["servicio"] else "Varios"
+    return filas
+
+
+def guardar_proveedor(conn, datos, proveedor_id=None, usuario=None):
+    """Da de alta un proveedor o corrige uno. Devuelve la fila guardada.
+
+    Lo único obligatorio es el nombre, y no puede repetirse (sin distinguir mayúsculas):
+    dos «Transportes Osa» partirían en dos el reporte de contabilidad de un solo
+    proveedor.
+
+    RENOMBRAR NO TOCA LOS VOUCHERS YA HECHOS: el nombre de cada voucher es el que viajó
+    en su PDF, y cambiarlo después haría que el papel que tiene el proveedor dijera una
+    cosa y la base otra.
+    """
+    previo = None
+    if proveedor_id is not None:
+        previo = conn.execute("SELECT * FROM voucher_proveedor WHERE id = ?",
+                              (proveedor_id,)).fetchone()
+        if not previo:
+            raise VoucherInvalido("Ese proveedor no existe.")
+        previo = dict(previo)
+
+    def campo(nombre, tope):
+        if nombre in datos:
+            return _texto(datos.get(nombre), tope) or None
+        return (previo or {}).get(nombre)
+
+    nombre = campo("nombre", 160)
+    if not nombre:
+        raise VoucherInvalido("Falta el nombre del proveedor.")
+    servicio = campo("servicio", 20)
+    if servicio and servicio not in RECURSOS:
+        raise VoucherInvalido("El servicio es bote, guía, terrestre o varios.")
+    correo = campo("correo", 160)
+    if correo and ("@" not in correo or " " in correo):
+        raise VoucherInvalido("El correo no parece un correo.")
+    if "activo" in datos:
+        activo = 0 if datos["activo"] in (False, 0, "0", "false") else 1
+    else:
+        activo = previo["activo"] if previo else 1
+
+    otro = conn.execute(
+        "SELECT id FROM voucher_proveedor WHERE nombre = ? COLLATE NOCASE AND id != ?",
+        (nombre, proveedor_id or 0)).fetchone()
+    if otro:
+        raise VoucherInvalido(f"Ya hay un proveedor llamado «{nombre}».")
+
+    valores = (nombre, servicio, campo("contacto", 160), campo("telefono", 60), correo,
+               campo("notas", 1000), activo)
+    if previo is None:
+        cur = conn.execute(
+            "INSERT INTO voucher_proveedor (nombre, servicio, contacto, telefono, correo, "
+            "notas, activo, creado_por) VALUES (?,?,?,?,?,?,?,?)", valores + (usuario,))
+        proveedor_id = cur.lastrowid
+    else:
+        conn.execute(
+            "UPDATE voucher_proveedor SET nombre = ?, servicio = ?, contacto = ?, "
+            "telefono = ?, correo = ?, notas = ?, activo = ? WHERE id = ?",
+            valores + (proveedor_id,))
+    conn.commit()
+    return dict(conn.execute("SELECT * FROM voucher_proveedor WHERE id = ?",
+                             (proveedor_id,)).fetchone())
 
 
 def reporte(conn, desde=None, hasta=None, proveedor=None):

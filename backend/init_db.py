@@ -624,6 +624,7 @@ def _migrar(conn):
     _sin_tumbar_el_arranque(conn, _quitar_las_filas_repetidas_del_itinerario)
     _sin_tumbar_el_arranque(conn, _pasar_los_desayunos_a_la_tabla_de_comidas)
     _sin_tumbar_el_arranque(conn, _limpiar_los_nombres_del_rooming)
+    _sin_tumbar_el_arranque(conn, _externo_es_siempre_de_fuera)
     _purgar_sesiones(conn)
     # Al final, con las tablas ya creadas y los duplicados ya limpios.
     _crear_indices(conn)
@@ -949,6 +950,36 @@ def _limpiar_los_nombres_del_rooming(conn):
         print(f"Rooming limpio: {quitadas} filas que no eran un huésped quitadas, "
               f"{cambiadas} nombres corregidos")
     return quitadas + cambiadas
+
+
+def _externo_es_siempre_de_fuera(conn):
+    """«EXTERNO» queda marcado como de fuera en los tres catálogos, aunque la base diga otra cosa.
+
+    LOS VOUCHERS DEPENDEN DE ESTA MARCA: un servicio pide voucher porque su nombre está
+    marcado como de fuera (bote no gestionado por el hotel, guía externo, terrestre no
+    propio). Ver vouchers.catalogos_externos.
+
+    Y LA SIEMBRA NO LA CORRIGE. Los catálogos se siembran con INSERT OR IGNORE: si en una
+    base el EXTERNO ya existía con la marca de fábrica de la tabla —un bote «gestionado
+    por el hotel», un guía «no externo»—, porque se creó a mano desde Catálogo o antes de
+    que existiera la columna, la siembra lo deja como estaba. Y entonces nada de lo que se
+    programa como EXTERNO llega a vouchers, sin ningún aviso. Lo pidió verificar el lodge.
+
+    Solo toca la fila que se llama EXTERNO, que por definición no es del lodge. Los demás
+    nombres se marcan desde Catálogo.
+    """
+    cambiadas = 0
+    for sql in ("UPDATE bote SET gestionado_por_hotel = 0, capacidad_max = NULL "
+                "WHERE UPPER(nombre) = 'EXTERNO' AND gestionado_por_hotel != 0",
+                "UPDATE guia SET es_externo = 1 "
+                "WHERE UPPER(nombre) = 'EXTERNO' AND es_externo != 1",
+                "UPDATE transporte_terrestre SET propio = 0 "
+                "WHERE UPPER(nombre) = 'EXTERNO' AND propio != 0"):
+        cambiadas += conn.execute(sql).rowcount or 0
+    if cambiadas:
+        conn.commit()
+        print(f"EXTERNO marcado como de fuera en {cambiadas} catálogo(s)")
+    return cambiadas
 
 
 def _sin_tumbar_el_arranque(conn, limpieza):
