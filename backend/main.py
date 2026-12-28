@@ -3198,14 +3198,16 @@ def confirmar_grupo(grupo_id: int, confirmar: bool = True, user: dict = Depends(
     """Confirma un grupo, o lo deshace si confirmar=false."""
     import sugerencias
     conn = get_connection()
-    if confirmar:
-        conn.execute("UPDATE grupo SET confirmado_por_recepcion = 1 WHERE id = ?", (grupo_id,))
-    else:
-        # Deshacerlo también descarta la sospecha que lo originó: si alguien lo separó
-        # es porque estaba mal, y volver a proponérselo mañana sería discutirle.
-        sugerencias.deshacer(conn, grupo_id, user.get("username"))
-    conn.commit()
-    conn.close()
+    try:
+        if confirmar:
+            conn.execute("UPDATE grupo SET confirmado_por_recepcion = 1 WHERE id = ?", (grupo_id,))
+        else:
+            # Deshacerlo también descarta la sospecha que lo originó: si alguien lo separó
+            # es porque estaba mal, y volver a proponérselo mañana sería discutirle.
+            sugerencias.deshacer(conn, grupo_id, user.get("username"))
+        conn.commit()
+    finally:
+        conn.close()
     return {"status": "ok"}
 
 

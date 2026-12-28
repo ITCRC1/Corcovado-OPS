@@ -20,6 +20,41 @@ Este módulo existe para que haya UNA definición y todas las pantallas digan lo
 import unicodedata
 
 
+def _quienes_apuntan_a_grupo(conn):
+    """Cada (tabla, columna) que tiene una clave foránea hacia grupo(id).
+
+    Se pregunta a la base en vez de escribir la lista: hoy son reserva.grupo_id y
+    sugerencia_grupo.grupo_id, y la tabla que se agregue mañana con una referencia a
+    grupo no puede volver a romper el borrado sin que nadie se acuerde de este sitio.
+    """
+    for (tabla,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchall():
+        for fk in conn.execute(f'PRAGMA foreign_key_list("{tabla}")').fetchall():
+            if fk[2] == "grupo":
+                yield tabla, fk[3]
+
+
+def borrar_grupo(conn, grupo_id, pasar_a=None):
+    """Borra un grupo SOLTANDO antes todo lo que apunta a él.
+
+    POR QUÉ HACE FALTA. Las claves foráneas están encendidas, y un grupo no se puede
+    borrar mientras algo lo nombre. Se borraba igual —al juntar dos grupos en uno, al
+    deshacer uno, al limpiar los sueltos— y las sugerencias ya contestadas seguían
+    apuntándole: el borrado fallaba con «FOREIGN KEY constraint failed», el servidor
+    respondía 500 y el botón «Sí, son grupo» no hacía nada visible. Lo reportó el lodge
+    con las cuatro habitaciones BLAKE: dos parejas ya confirmadas por separado, y la
+    pregunta por las cuatro no se podía contestar.
+
+    Con `pasar_a`, las referencias se mudan a ese grupo (es lo que pasa al juntar dos);
+    sin él, quedan vacías.
+    """
+    for tabla, columna in list(_quienes_apuntan_a_grupo(conn)):
+        conn.execute(f'UPDATE "{tabla}" SET "{columna}" = ? WHERE "{columna}" = ?',
+                     (pasar_a, grupo_id))
+    conn.execute("DELETE FROM grupo WHERE id = ?", (grupo_id,))
+
+
 def apellido_de(nombre_principal):
     """'Lopez Martinez, Ana' -> 'LOPEZ MARTINEZ'.
 

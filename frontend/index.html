@@ -1213,8 +1213,18 @@ function verGrupo(confNo) {
   document.body.appendChild(fondo);
 }
 
+// LO QUE EL SERVIDOR DIJO AL FALLAR, se diga como se diga. Leerlo con `res.json()` a
+// secas reventaba cuando la respuesta no era JSON —un 500 llega como texto—, la
+// excepción se perdía y el botón no hacía nada visible. Así se vio «Sí, son grupo» en
+// las habitaciones BLAKE: el servidor fallaba y la pantalla callaba.
+async function errorDelServidor(res) {
+  const d = await res.json().catch(() => null);
+  return (d && d.detail) || `No se pudo guardar (error ${res.status}). Probá de nuevo o avisá.`;
+}
+
 async function confirmarGrupoDesdePanel(grupoId, confirmar) {
-  await fetchAuth(`${API}/api/grupos/${grupoId}/confirmar?confirmar=${confirmar}`, { method: "POST" });
+  const res = await fetchAuth(`${API}/api/grupos/${grupoId}/confirmar?confirmar=${confirmar}`, { method: "POST" });
+  if (!res.ok) { avisar(await errorDelServidor(res), true); return; }
   document.getElementById("modal-grupo")?.remove();
   avisar(confirmar ? "Grupo confirmado" : "Grupo desvinculado");
   await cargarGrupos();
@@ -2460,7 +2470,7 @@ async function responderSugerencia(id, esGrupo) {
     `${API}/api/grupos/sugerencias/${id}/${esGrupo ? "confirmar" : "descartar"}`,
     { method: "POST" });
   if (!res.ok) {
-    avisar((await res.json()).detail || "No se pudo guardar", true);
+    avisar(await errorDelServidor(res), true);
     loadReservas();
     return;
   }
@@ -2479,7 +2489,7 @@ async function responderCambioHabitacion(id, esCambio) {
     `${API}/api/estadias/cambios/${id}/${esCambio ? "confirmar" : "descartar"}`,
     { method: "POST" });
   if (!res.ok) {
-    avisar((await res.json()).detail || "No se pudo guardar", true);
+    avisar(await errorDelServidor(res), true);
     loadReservas();
     return;
   }
@@ -2936,7 +2946,8 @@ async function ligarHabitaciones() {
 }
 
 async function confirmarGrupo(grupoId, confirmar) {
-  await fetchAuth(`${API}/api/grupos/${grupoId}/confirmar?confirmar=${confirmar}`, { method: "POST" });
+  const res = await fetchAuth(`${API}/api/grupos/${grupoId}/confirmar?confirmar=${confirmar}`, { method: "POST" });
+  if (!res.ok) { avisar(await errorDelServidor(res), true); loadReservas(); return; }
   avisar(confirmar ? "Grupo confirmado" : "Grupo desvinculado");
   loadReservas();
 }

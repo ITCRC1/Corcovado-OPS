@@ -195,6 +195,142 @@ def decir_que_no_descarta_tambien_las_parejas_escondidas(c):
     c.igual(_pendientes(), [], "ni después de recargar de Opera")
 
 
+def _confirmar_pareja_vieja(main, a, b):
+    """Una pareja guardada y contestada «sí» como se hacía antes del cambio."""
+    conn = conexion()
+    try:
+        conn.execute(
+            "INSERT INTO sugerencia_grupo (clave, conf_nos, motivo, detalle, confianza) "
+            "VALUES (?,?,?,?,?)",
+            (f"{a}+{b}", json.dumps([a, b]), "apellido", "x", "MEDIA"))
+        conn.commit()
+        sid = conn.execute("SELECT id FROM sugerencia_grupo WHERE clave = ?",
+                           (f"{a}+{b}",)).fetchone()[0]
+    finally:
+        conn.close()
+    return main.confirmar_sugerencia(sid, user=USUARIO)["grupo_id"]
+
+
+def con_dos_parejas_ya_ligadas_el_si_por_las_cuatro_funciona(c):
+    """EL ESTADO REAL DE PRODUCCIÓN, que la prueba de arriba no tenía. Lo volvió a
+    reportar el lodge con una captura: «aún siguen sin poder ligarse».
+
+    Antes del arreglo de las parejas, recepción contestó «sí» a parejas sueltas: la 09
+    con la 11 quedaron en un grupo, la 20 con la 21 en otro. Al proponerse las cuatro
+    juntas, «sí» tiene que juntar DOS grupos en uno — y al borrar el que sobra, la
+    sugerencia ya contestada seguía apuntándole: «FOREIGN KEY constraint failed», un 500,
+    y la pantalla sin decir nada. Se reconstruye ese estado y se contesta por el
+    endpoint, como la pantalla."""
+    import main
+    _sembrar()
+    g1 = _confirmar_pareja_vieja(main, "810001", "810002")
+    g2 = _confirmar_pareja_vieja(main, "810003", "810004")
+    c.cierto(g1 and g2 and g1 != g2, "quedan dos grupos, uno por pareja (como en producción)")
+
+    p = _pendientes()
+    c.igual(len(p), 1, "y se pregunta por las cuatro")
+    if not p:
+        return
+    c.igual(len(p[0]["miembros"]), 4, "con las cuatro habitaciones")
+    r = main.confirmar_sugerencia(p[0]["id"], user=USUARIO)
+    c.igual(r["status"], "ok", "el «sí» ya no revienta")
+
+    conn = conexion()
+    try:
+        grupos_ = {g for (g,) in conn.execute(
+            "SELECT grupo_id FROM reserva WHERE conf_no LIKE '81000%'")}
+        c.igual(grupos_, {r["grupo_id"]}, "las cuatro quedan en UN grupo")
+        c.igual(conn.execute("SELECT COUNT(*) FROM grupo").fetchone()[0], 1,
+                "el grupo que sobraba se borró")
+        apuntan = {g for (g,) in conn.execute(
+            "SELECT DISTINCT grupo_id FROM sugerencia_grupo WHERE grupo_id IS NOT NULL")}
+        c.igual(apuntan, {r["grupo_id"]},
+                "las sugerencias ya contestadas apuntan al grupo que quedó")
+        c.igual(conn.execute("PRAGMA foreign_key_check").fetchall(), [],
+                "y no queda ninguna referencia rota")
+    finally:
+        conn.close()
+    c.igual(_pendientes(), [], "y no queda nada por preguntar")
+
+
+def deshacer_un_grupo_contestado_no_revienta(c):
+    """La otra puerta con el mismo defecto: «No vincular» / desvincular un grupo que vino
+    de una sugerencia contestada. Borraba el grupo con la sugerencia apuntándole."""
+    import main
+    _sembrar()
+    p = _pendientes()
+    gid = main.confirmar_sugerencia(p[0]["id"], user=USUARIO)["grupo_id"]
+    r = main.confirmar_grupo(gid, confirmar=False, user=USUARIO)
+    c.igual(r["status"], "ok", "desvincular se guarda")
+    conn = conexion()
+    try:
+        c.igual({g for (g,) in conn.execute(
+            "SELECT grupo_id FROM reserva WHERE conf_no LIKE '81000%'")}, {None},
+            "las cuatro quedan sueltas")
+        c.igual(conn.execute("SELECT estado, grupo_id FROM sugerencia_grupo WHERE id = ?",
+                             (p[0]["id"],)).fetchone()[:], ("DESCARTADA", None),
+                "la sugerencia queda descartada y sin apuntar a un grupo que ya no existe")
+        c.igual(conn.execute("PRAGMA foreign_key_check").fetchall(), [], "sin referencias rotas")
+    finally:
+        conn.close()
+    c.igual(_pendientes(), [], "y no se vuelve a preguntar: ya se dijo que no")
+
+
+def la_limpieza_del_arranque_no_tumba_por_una_sugerencia(c):
+    """Al arrancar se borran los grupos de una sola habitación sin confirmar. Si una
+    sugerencia les apuntaba, el borrado fallaba igual. Se prueba sobre una base que ya
+    tiene ese estado, puesto a mano, que es el camino de producción."""
+    _sembrar()
+    conn = conexion()
+    try:
+        gid = conn.execute("INSERT INTO grupo (conf_no_principal, origen_vinculo, confianza, "
+                           "confirmado_por_recepcion) VALUES ('810001','nota_rsv','MEDIA',0)"
+                           ).lastrowid
+        conn.execute("UPDATE reserva SET grupo_id = ? WHERE conf_no = '810001'", (gid,))
+        conn.execute("INSERT INTO sugerencia_grupo (clave, conf_nos, motivo, estado, grupo_id) "
+                     "VALUES ('x+y', '[\"x\",\"y\"]', 'nota_rsv', 'CONFIRMADA', ?)", (gid,))
+        conn.commit()
+    finally:
+        conn.close()
+    import init_db
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        init_db.init_db(reset=False)
+    conn = conexion()
+    try:
+        c.igual(conn.execute("SELECT COUNT(*) FROM grupo WHERE id = ?", (gid,)).fetchone()[0], 0,
+                "el grupo suelto se limpió")
+        c.igual(conn.execute("PRAGMA foreign_key_check").fetchall(), [], "sin referencias rotas")
+    finally:
+        conn.close()
+
+
+def la_pantalla_dice_cuando_el_servidor_falla(c):
+    """El fallo se vio como «no hace nada» porque la pantalla leía el error con
+    res.json() a secas: un 500 llega como texto, eso revienta y nadie se entera. Y dos
+    botones ni miraban la respuesta: anunciaban «Grupo desvinculado» pasara lo que
+    pasara."""
+    with open(os.path.join(comun.RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+
+    def fn(nombre):
+        t = pantalla[pantalla.find(nombre):]
+        return t[:t.find("\n}")]
+
+    e = fn("async function errorDelServidor(")
+    c.cierto(".catch(" in e and "res.status" in e,
+             "el error se lee aunque no sea JSON, y dice el código")
+    for nombre in ("async function responderSugerencia(", "async function confirmarGrupo(",
+                   "async function confirmarGrupoDesdePanel(",
+                   "async function responderCambioHabitacion("):
+        cuerpo = fn(nombre)
+        c.cierto("res.ok" in cuerpo and "errorDelServidor(res)" in cuerpo,
+                 f"{nombre} avisa cuando el servidor falla")
+        c.cierto("(await res.json()).detail" not in cuerpo,
+                 f"{nombre} ya no lee el error de la forma que revienta")
+
+
 def dos_familias_distintas_del_mismo_apellido_no_se_mezclan(c):
     """Para lo que existe la regla: el mismo apellido en fechas que no se tocan no es
     un grupo, aunque se junten conjuntos."""
@@ -218,6 +354,10 @@ PRUEBAS = [
     las_parejas_viejas_no_se_quedan_preguntando,
     una_pareja_vieja_contestada_sola_tambien_cierra_las_cubiertas,
     decir_que_no_descarta_tambien_las_parejas_escondidas,
+    con_dos_parejas_ya_ligadas_el_si_por_las_cuatro_funciona,
+    deshacer_un_grupo_contestado_no_revienta,
+    la_limpieza_del_arranque_no_tumba_por_una_sugerencia,
+    la_pantalla_dice_cuando_el_servidor_falla,
     dos_familias_distintas_del_mismo_apellido_no_se_mezclan,
 ]
 

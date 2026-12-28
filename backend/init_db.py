@@ -1216,9 +1216,11 @@ def _limpiar_grupos_sueltos(conn):
         """SELECT g.id FROM grupo g
            WHERE g.confirmado_por_recepcion = 0
              AND (SELECT COUNT(*) FROM reserva r WHERE r.grupo_id = g.id) < 2""")]
+    import grupos
     for gid in sueltos:
-        conn.execute("UPDATE reserva SET grupo_id = NULL WHERE grupo_id = ?", (gid,))
-        conn.execute("DELETE FROM grupo WHERE id = ?", (gid,))
+        # Soltando antes TODO lo que lo nombra, no solo las reservas: con una sugerencia
+        # que le apuntara, el borrado fallaba por la clave foránea. Ver grupos.borrar_grupo.
+        grupos.borrar_grupo(conn, gid)
     if sueltos:
         conn.commit()
         print(f"Grupos de una sola habitación eliminados: {len(sueltos)}")

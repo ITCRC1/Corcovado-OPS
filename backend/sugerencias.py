@@ -320,8 +320,9 @@ def ligar(conn, conf_nos, motivo="manual", confianza="ALTA"):
     if existentes:
         grupo_id = existentes[0]
         for otro in existentes[1:]:
-            conn.execute("UPDATE reserva SET grupo_id = ? WHERE grupo_id = ?", (grupo_id, otro))
-            conn.execute("DELETE FROM grupo WHERE id = ?", (otro,))
+            # Las reservas Y las sugerencias ya contestadas pasan al grupo que queda. Ver
+            # grupos.borrar_grupo: borrarlo sin mudarlas fallaba por la clave foránea.
+            grupos.borrar_grupo(conn, otro, pasar_a=grupo_id)
         conn.execute("UPDATE grupo SET confirmado_por_recepcion = 1 WHERE id = ?", (grupo_id,))
     else:
         cur = conn.execute(
@@ -384,5 +385,4 @@ def deshacer(conn, grupo_id, usuario=None):
         """UPDATE sugerencia_grupo SET estado = 'DESCARTADA',
            resuelto_en = datetime('now'), resuelto_por = ? WHERE grupo_id = ?""",
         (usuario, grupo_id))
-    conn.execute("UPDATE reserva SET grupo_id = NULL WHERE grupo_id = ?", (grupo_id,))
-    conn.execute("DELETE FROM grupo WHERE id = ?", (grupo_id,))
+    grupos.borrar_grupo(conn, grupo_id)
