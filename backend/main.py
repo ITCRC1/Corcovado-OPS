@@ -1642,7 +1642,42 @@ def proveeduria_compras(estado: str = None, desde: str = None, hasta: str = None
             "cuentas": [dict(r) for r in conn.execute(
                 "SELECT id, codigo FROM pv_cuenta ORDER BY codigo")],
             "config": pv.cargar_config(),
+            # Las órdenes que esta persona empezó y no terminó. Ver pv.borradores_de_compra.
+            "borradores": pv.borradores_de_compra(conn, _quien_escribe(user)),
         }
+    finally:
+        conn.close()
+
+
+def _quien_escribe(user):
+    return (user or {}).get("usuario") or (user or {}).get("username") or ""
+
+
+@app.post("/api/proveeduria/borradores")
+def proveeduria_guardar_borrador(payload: dict,
+                                 user: dict = Depends(exige("proveeduria", escribir=True))):
+    """Guarda lo que se está armando en la ventana de «Nueva orden», mientras se escribe.
+
+    Sin `id` crea el borrador; con `id` lo actualiza si es de quien escribe."""
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        return {"status": "ok", "borrador": pv.guardar_borrador_compra(
+            conn, _quien_escribe(user), payload.get("datos") or {},
+            borrador_id=payload.get("id"))}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/proveeduria/borradores/{borrador_id}")
+def proveeduria_borrar_borrador(borrador_id: int,
+                                user: dict = Depends(exige("proveeduria", escribir=True))):
+    import proveeduria as pv
+    conn = get_connection()
+    try:
+        if not pv.borrar_borrador_compra(conn, _quien_escribe(user), borrador_id):
+            raise HTTPException(status_code=404, detail="Ese borrador ya no está")
+        return {"status": "ok"}
     finally:
         conn.close()
 
@@ -1666,7 +1701,12 @@ def proveeduria_crear_compra(payload: dict,
             fecha=(payload.get("fecha") or "").strip() or None,
             solicitado_por=payload.get("solicitado_por") or "",
             observaciones=payload.get("observaciones") or "",
-            usuario=user.get("usuario"))
+            usuario=user.get("usuario"),
+            cuenta_id=payload.get("cuenta_id"))
+        # EL BORRADOR SE VA CON LA ORDEN QUE SALIÓ DE ÉL, y solo si salió: si la orden
+        # rebota, lo escrito sigue guardado para corregirlo.
+        if payload.get("borrador_id"):
+            pv.borrar_borrador_compra(conn, _quien_escribe(user), payload["borrador_id"])
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:

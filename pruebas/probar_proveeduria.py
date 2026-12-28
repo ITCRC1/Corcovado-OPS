@@ -3959,20 +3959,17 @@ def la_cuenta_se_busca_escribiendo(c):
     funcion de busqueda con solo escribir las letras del nombre».
 
     EL PLAN DE CUENTAS DEL LODGE SON RENGLONES LARGOS -- «50000 - Cost of Sale - F&B» -- y
-    en un desplegable eso es bajar con la rueda leyendo uno por uno, EN CADA LINEA de la
-    orden. Escribiendo «sale» quedan tres."""
+    en un desplegable eso es bajar con la rueda leyendo uno por uno. Escribiendo «sale»
+    quedan tres."""
     with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()
     c.cierto('<datalist id="pv-l-cuentas">' in pantalla,
              "las cuentas van en una lista que el navegador filtra al escribir")
     c.cierto('list="pv-l-cuentas"' in pantalla, "y el campo la usa")
-    # UNA SOLA LISTA PARA TODAS LAS LINEAS: repetida por linea, una orden de cuarenta
-    # renglones metia cuarenta copias del plan de cuentas en la pantalla.
-    i = pantalla.find('<datalist id="pv-l-cuentas">')
-    j = pantalla.find("${n.lineas.map(")
-    c.cierto(0 < i < j, "la lista se escribe una vez, fuera del bucle de las lineas")
+    c.igual(pantalla.count('<datalist id="pv-l-cuentas">'), 1,
+            "la lista se escribe una sola vez")
 
-    fn = pantalla[pantalla.find("function cuentaDeLineaPv("):]
+    fn = pantalla[pantalla.find("function cuentaDeOrdenPv("):]
     fn = fn[:fn.find("\n}")]
     c.cierto("includes(texto.toLowerCase())" in fn,
              "escribir un pedazo alcanza si no hay dudas")
@@ -3982,6 +3979,240 @@ def la_cuenta_se_busca_escribiendo(c):
     c.cierto("avisar(" in fn, "y lo que no coincide se avisa, no se vacia callado")
     c.cierto("escribí un poco más" in fn,
              "diciendo que hace falta escribir mas cuando hay varias")
+
+
+def _segunda_cuenta(conn):
+    conn.execute("INSERT INTO pv_cuenta (codigo, grupo, nombre, detalle) VALUES (?,?,?,?)",
+                 ("51000 - Cost of Sale - Bar", "BAR", "51000", "Detalle"))
+    conn.commit()
+    return [r[0] for r in conn.execute("SELECT id FROM pv_cuenta ORDER BY codigo")]
+
+
+def la_cuenta_es_una_para_toda_la_orden(c):
+    """LO PIDIO EL LODGE, 2026-12-28: «que la cuenta a elegir no sea por producto, sino
+    una sola cuenta para toda la orden».
+
+    Se sigue guardando en cada linea —ahi la leen Controles y el PDF—, pero se elige una
+    vez y vale para todas, aunque alguna linea traiga otra."""
+    conn, _, _ = _importar()
+    prov = _proveedor(conn)
+    f_b, bar = _segunda_cuenta(conn)
+    conn.close()
+    import main
+
+    r = main.proveeduria_crear_compra(
+        {"proveedor_id": prov, "departamento": "F&B", "cuenta_id": bar,
+         "lineas": [{"codigo": "ARSU", "cantidad": 2},
+                    {"codigo": "KALE", "cantidad": 3, "cuenta_id": f_b},
+                    {"codigo": "MIXTO", "cantidad": 1}]}, user=USUARIO)
+    lineas = main.proveeduria_ver_compra(r["orden"]["id"], user=USUARIO)["lineas"]
+    c.igual(len(lineas), 3, "las tres lineas entran")
+    c.igual({l["cuenta_id"] for l in lineas}, {bar},
+            "todas llevan la cuenta de la orden, aunque una traia otra")
+    c.igual({l["cuenta"] for l in lineas}, {"51000 - Cost of Sale - Bar"},
+            "y es la que sale en la orden y en el PDF")
+
+    # Sin cuenta de la orden, sigue valiendo la de cada linea: es lo que manda el lote
+    # del pedido sugerido.
+    r2 = main.proveeduria_crear_compra(
+        {"proveedor_id": prov, "departamento": "F&B",
+         "lineas": [{"codigo": "ARSU", "cantidad": 2, "cuenta_id": f_b},
+                    {"codigo": "KALE", "cantidad": 1}]}, user=USUARIO)
+    l2 = main.proveeduria_ver_compra(r2["orden"]["id"], user=USUARIO)["lineas"]
+    c.igual(sorted([l["cuenta_id"] or 0 for l in l2]), sorted([f_b, 0]),
+            "sin cuenta de orden, cada linea conserva la suya (o ninguna)")
+
+    # Una cuenta que no existe se rechaza: no se guarda una orden con la cuenta rota.
+    try:
+        main.proveeduria_crear_compra(
+            {"proveedor_id": prov, "departamento": "F&B", "cuenta_id": 999999,
+             "lineas": [{"codigo": "ARSU", "cantidad": 1}]}, user=USUARIO)
+        c.cierto(False, "una cuenta inexistente tenia que rechazarse")
+    except Exception as e:
+        c.igual(getattr(e, "status_code", None), 400, "una cuenta inexistente da 400")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    fn = pantalla[pantalla.find("function pintarNuevaCompraPv("):]
+    fn = fn[:fn.find("\n}")]
+    c.cierto("pv-l-cuentas" not in fn and "<th>Cuenta</th>" not in fn,
+             "la tabla de lineas ya no tiene una columna de cuenta")
+    ab = pantalla[pantalla.find("function abrirNuevaCompraPv("):]
+    ab = ab[:ab.find("\n}")]
+    c.cierto('id="pv-nc-cuenta" list="pv-l-cuentas"' in ab,
+             "la cuenta se elige una vez, en la cabecera de la orden")
+    g = pantalla[pantalla.find("async function guardarNuevaCompraPv("):]
+    g = g[:g.find("\n}")]
+    c.cierto("cuenta_id: n.cuenta_id" in g, "y se manda con la orden")
+    c.cierto("cuenta_id: l.cuenta_id" not in g, "no por linea")
+
+
+def la_orden_a_medio_armar_queda_como_borrador(c):
+    """LO PIDIO EL LODGE, 2026-12-28: «cuando se esta creando una orden y por alguna razon
+    no se termine o se cambie a otra pestaña del sistema, necesito que se guarde como un
+    borrador para seguir trabajandola posterior, no que se pierda la informacion»."""
+    conn, _, _ = _importar()
+    prov = _proveedor(conn)
+    _, bar = _segunda_cuenta(conn)
+    ordenes_antes = conn.execute("SELECT COUNT(*) FROM pv_documento").fetchone()[0]
+    conn.close()
+    import main
+
+    ana = _usuario_con(usuario="ana", proveeduria="escribir")
+    luis = _usuario_con(usuario="luis", proveeduria="escribir")
+    datos = {"proveedor": prov, "depto": "F&B", "quien": "Chef", "obs": "urgente",
+             "cuenta_id": bar,
+             "lineas": [{"codigo": "ARSU", "descripcion": "Arroz Sushi", "unidad": "KG",
+                         "stock": 4, "cantidad": "5", "precio": "3200"},
+                        # Una cantidad a medio escribir es parte del borrador.
+                        {"codigo": "KALE", "descripcion": "Kale", "cantidad": "",
+                         "precio": ""}]}
+    b = main.proveeduria_guardar_borrador({"datos": datos}, user=ana)["borrador"]
+    c.cierto(b["id"], "el borrador se guarda")
+    c.igual(b["proveedor"], "BELCA", "con el nombre del proveedor para la lista")
+    c.igual(b["lineas"], 2, "y cuantas lineas lleva")
+
+    # VUELVE AL ABRIR ÓRDENES DE COMPRA, con todo lo escrito.
+    lista = main.proveeduria_compras(user=ana)["borradores"]
+    c.igual([x["id"] for x in lista], [b["id"]], "sale en la lista de quien lo empezo")
+    d = lista[0]["datos"]
+    c.igual((d["proveedor"], d["depto"], d["quien"], d["obs"], d["cuenta_id"]),
+            (prov, "F&B", "Chef", "urgente", bar), "con proveedor, bodega, quien, notas y cuenta")
+    c.igual([(l["codigo"], l["cantidad"], l["precio"]) for l in d["lineas"]],
+            [("ARSU", "5", "3200"), ("KALE", "", "")], "y cada linea tal cual se dejo")
+
+    # NO ES UNA ORDEN: no tiene numero ni cuenta como «en camino».
+    conn = comun.conexion()
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_documento").fetchone()[0], ordenes_antes,
+            "un borrador no crea ninguna orden")
+    conn.close()
+
+    # Seguir escribiendo actualiza el MISMO borrador, no uno nuevo.
+    datos["lineas"][1]["cantidad"] = "2"
+    b2 = main.proveeduria_guardar_borrador({"id": b["id"], "datos": datos}, user=ana)["borrador"]
+    c.igual(b2["id"], b["id"], "seguir escribiendo actualiza el mismo borrador")
+    c.igual(len(main.proveeduria_compras(user=ana)["borradores"]), 1, "y no lo duplica")
+
+    # ES DE QUIEN LO EMPEZÓ. Luis no lo ve, y si intenta escribir sobre ese id no lo toca.
+    c.igual(main.proveeduria_compras(user=luis)["borradores"], [],
+            "otra persona no ve los borradores ajenos")
+    otro = main.proveeduria_guardar_borrador(
+        {"id": b["id"], "datos": {"proveedor": prov, "lineas": []}}, user=luis)["borrador"]
+    c.cierto(otro["id"] != b["id"], "escribir sobre un id ajeno crea uno propio")
+    c.igual(main.proveeduria_compras(user=ana)["borradores"][0]["lineas"], 2,
+            "y el de Ana queda intacto")
+    try:
+        main.proveeduria_borrar_borrador(b["id"], user=luis)
+        c.cierto(False, "Luis no tenia que poder descartar el borrador de Ana")
+    except Exception as e:
+        c.igual(getattr(e, "status_code", None), 404, "descartar uno ajeno da 404")
+    main.proveeduria_borrar_borrador(otro["id"], user=luis)
+
+    # UNA ORDEN QUE REBOTA NO SE LLEVA EL BORRADOR: lo escrito sigue para corregirlo.
+    try:
+        main.proveeduria_crear_compra(
+            {"proveedor_id": prov, "departamento": "F&B", "borrador_id": b["id"],
+             "lineas": [{"codigo": "NOEXISTE", "cantidad": 1}]}, user=ana)
+        c.cierto(False, "un codigo inexistente tenia que rebotar")
+    except Exception as e:
+        c.igual(getattr(e, "status_code", None), 400, "la orden con un error rebota")
+    c.igual(len(main.proveeduria_compras(user=ana)["borradores"]), 1,
+            "y el borrador sigue ahi")
+
+    # LA ORDEN QUE SALE DEL BORRADOR SE LO LLEVA, con todo lo que traia.
+    r = main.proveeduria_crear_compra(
+        {"proveedor_id": prov, "departamento": "F&B", "borrador_id": b["id"],
+         "cuenta_id": bar, "solicitado_por": "Chef", "observaciones": "urgente",
+         "lineas": [{"codigo": "ARSU", "cantidad": "5", "precio": "3200"},
+                    {"codigo": "KALE", "cantidad": "2"}]}, user=ana)
+    c.igual(r["orden"]["estado"], "Solicitado", "la orden se crea")
+    c.igual(main.proveeduria_compras(user=ana)["borradores"], [],
+            "y el borrador desaparece al crearla")
+    try:
+        main.proveeduria_borrar_borrador(b["id"], user=ana)
+        c.cierto(False, "el borrador ya no tenia que existir")
+    except Exception as e:
+        c.igual(getattr(e, "status_code", None), 404, "ya no existe")
+
+    # Descartar a mano tambien lo borra.
+    b3 = main.proveeduria_guardar_borrador({"datos": datos}, user=ana)["borrador"]
+    main.proveeduria_borrar_borrador(b3["id"], user=ana)
+    c.igual(main.proveeduria_compras(user=ana)["borradores"], [], "descartar lo borra")
+
+
+def la_tabla_de_borradores_nace_en_una_base_que_ya_existia(c):
+    """Producción arranca con su base de siempre: la tabla nueva tiene que aparecer al
+    migrar, sin borrar nada."""
+    conn, _, _ = _importar()
+    conn.execute("DROP TABLE IF EXISTS pv_borrador_compra")
+    conn.commit()
+    ordenes = conn.execute("SELECT COUNT(*) FROM pv_documento").fetchone()[0]
+    conn.close()
+    import init_db
+    init_db.init_db(reset=False)
+    conn = comun.conexion()
+    c.cierto(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'pv_borrador_compra'")
+             .fetchone(), "la tabla aparece al migrar")
+    c.igual(conn.execute("SELECT COUNT(*) FROM pv_documento").fetchone()[0], ordenes,
+            "y lo que habia sigue ahi")
+    conn.close()
+    import main
+    b = main.proveeduria_guardar_borrador({"datos": {"lineas": []}, }, user=USUARIO)
+    c.cierto(b["borrador"]["id"], "y se puede guardar un borrador enseguida")
+
+
+def la_pantalla_guarda_el_borrador_mientras_se_escribe(c):
+    """La ventana se cierra por muchos caminos —Cerrar, tocar fuera, Esc, otra pantalla
+    que cierra todas las ventanas—. Si el borrador se guardara solo al apretar «Cerrar»,
+    los otros caminos seguirian perdiendo lo escrito."""
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+
+    def fn(nombre):
+        t = pantalla[pantalla.find(nombre):]
+        return t[:t.find("\n}")]
+
+    ab = fn("function abrirNuevaCompraPv(")
+    for campo in ("pv-nc-prov", "pv-nc-depto", "pv-nc-quien", "pv-nc-obs"):
+        trozo = ab[ab.find(f'id="{campo}"'):]
+        trozo = trozo[:trozo.find(">")]
+        c.cierto("guardarBorradorCompraPvLuego()" in trozo,
+                 f"{campo} se guarda en el borrador al cambiar")
+    c.cierto("cerrarNuevaCompraPv()" in ab and "fondo.remove()" not in ab,
+             "tocar fuera de la ventana pasa por el cierre que guarda")
+    for nombre in ("function agregarLineaCompraPv(", "function campoLineaCompraPv(",
+                   "function quitarLineaCompraPv(", "function cuentaDeOrdenPv("):
+        c.cierto("guardarBorradorCompraPvLuego()" in fn(nombre),
+                 f"{nombre} guarda el borrador")
+    pinta = fn("function pintarNuevaCompraPv(")
+    c.cierto("oninput=\"campoLineaCompraPv" in pinta and "onchange=\"campoLineaCompraPv" not in pinta,
+             "la cantidad se toma al escribirla, no al salir del campo")
+
+    # EL GUARDADO LEE DEL ESTADO, NO DEL FORMULARIO: cuando corre, la ventana puede ya
+    # no existir (Esc la quita sin preguntar).
+    g = fn("function guardarBorradorCompraPv(")
+    c.cierto("getElementById(\"pv-nc-" not in g.replace('getElementById("pv-nc-guardado")', ""),
+             "el guardado no lee los campos de la ventana")
+    c.cierto("_pvBorradorCola" in g, "los guardados van en fila: no nacen dos borradores")
+
+    # CREAR LA ORDEN CIERRA EL BORRADOR ANTES de mandarla.
+    cr = fn("async function guardarNuevaCompraPv(")
+    i, j = cr.find("n.terminada = true"), cr.find("/api/proveeduria/compras")
+    c.cierto(0 < i < j, "el borrador se cierra antes de mandar la orden")
+    c.cierto("borrador_id: n.borrador_id" in cr, "y la orden dice de que borrador sale")
+    c.cierto("n.terminada = false" in cr, "si la orden rebota, el borrador sigue vivo")
+
+    # SI NO SE PUDO GUARDAR, NO SE CIERRA.
+    ce = fn("async function cerrarNuevaCompraPv(")
+    i, j = ce.find("if (n.sinGuardar)"), ce.rfind('getElementById("modal-pv-nueva")?.remove()')
+    c.cierto(0 < i < j, "sin guardar, la ventana no se cierra")
+
+    # Y LOS BORRADORES SE VEN DONDE SE ARMAN LAS ÓRDENES.
+    c.cierto("borradoresComprasHtml(d)" in fn("function pintarComprasPv("),
+             "la lista de ordenes enseña los borradores")
+    lista = fn("function borradoresComprasHtml(")
+    c.cierto("abrirNuevaCompraPv(" in lista and "descartarBorradorCompraPv(" in lista,
+             "con Seguir y Descartar")
 
 
 def el_estado_de_la_orden_cambia_con_el_avance(c):
@@ -5286,6 +5517,10 @@ PRUEBAS = [
     el_conteo_fisico_se_sube_desde_un_excel,
     la_nota_de_credito_se_escribe_en_cantidades,
     la_cuenta_se_busca_escribiendo,
+    la_cuenta_es_una_para_toda_la_orden,
+    la_orden_a_medio_armar_queda_como_borrador,
+    la_tabla_de_borradores_nace_en_una_base_que_ya_existia,
+    la_pantalla_guarda_el_borrador_mientras_se_escribe,
     el_estado_de_la_orden_cambia_con_el_avance,
     el_paso_de_facturada_ya_no_existe,
     la_prueba_del_envio_por_correo_es_el_pdf_de_la_orden,

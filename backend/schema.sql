@@ -1517,6 +1517,21 @@ CREATE TABLE IF NOT EXISTS pv_paso (
 );
 CREATE INDEX IF NOT EXISTS idx_pv_paso_doc ON pv_paso(documento_id);
 
+-- EL BORRADOR DE UNA ORDEN DE COMPRA que se estaba armando y no se termino. Lo pidio el
+-- lodge (2026-12-28): que lo escrito no se pierda al cerrar la ventana o cambiar de
+-- pantalla. No es un pv_documento a proposito: una orden «Solicitado» ya tiene numero y
+-- cuenta como «en camino» en el pedido sugerido; un borrador todavia no es nada de eso.
+-- 'datos' es el JSON de la ventana (proveedor, bodega, cuenta, lineas). Es de quien lo
+-- empezo: cada persona ve y sigue los suyos. Se borra solo al crear la orden.
+CREATE TABLE IF NOT EXISTS pv_borrador_compra (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    usuario TEXT NOT NULL,
+    datos TEXT NOT NULL,
+    creado_en TEXT,
+    actualizado_en TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pv_borrador_usuario ON pv_borrador_compra(usuario);
+
 -- QUE LINEAS PASARON, Y CUANTO LLEGO DE CADA UNA.
 --
 -- 'cantidad' es lo que quien verifica CONTO, no lo que la orden pedia. Es la misma regla

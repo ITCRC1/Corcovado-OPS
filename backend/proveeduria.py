@@ -1418,13 +1418,21 @@ TIPO_COMPRA = "ORDEN DE COMPRA"
 
 
 def crear_orden_compra(conn, proveedor_id, departamento, lineas, fecha=None,
-                       solicitado_por="", observaciones="", usuario=None):
+                       solicitado_por="", observaciones="", usuario=None,
+                       cuenta_id=None):
     """Arma una orden de compra. Nace como «Solicitado» y NO suma stock todavía.
 
     `lineas` es [{'codigo', 'cantidad', 'precio'(opcional), 'cuenta_id'(opcional)}]. El
     precio se guarda EN LA LÍNEA y no se lee del catálogo cada vez: lo que se le pidió al
     proveedor es lo que decía la orden ese día, y el catálogo cambia. Si no se escribe,
     se copia el del catálogo como punto de partida.
+
+    UNA SOLA CUENTA PARA TODA LA ORDEN. Lo pidió el lodge, 2026-12-28: «que la cuenta a
+    elegir no sea por producto, sino una sola cuenta para toda la orden». Con `cuenta_id`
+    se escribe la misma en cada línea —y manda sobre la que traiga la línea—. Se sigue
+    guardando EN LA LÍNEA porque ahí la leen Controles financieros y el PDF; lo que
+    cambia es que se elige una vez. Sin `cuenta_id` vale la de cada línea, que es lo que
+    usan las órdenes en lote del pedido sugerido.
     """
     departamento = normalizar_texto(departamento).upper()
     if not departamento:
@@ -1435,6 +1443,16 @@ def crear_orden_compra(conn, proveedor_id, departamento, lineas, fecha=None,
                         (proveedor_id,)).fetchone() if proveedor_id else None
     if not prov:
         raise ValueError("Elegí el proveedor al que se le compra.")
+    if str(cuenta_id or "").strip() == "":
+        cuenta_id = None
+    else:
+        # UNA CUENTA QUE NO EXISTE NO SE GUARDA COMO SI FUERA BUENA: la orden saldría
+        # con la cuenta en blanco en el PDF y en Controles, y nadie sabría por qué.
+        fila = conn.execute("SELECT id FROM pv_cuenta WHERE id = ?",
+                            (cuenta_id,)).fetchone()
+        if not fila:
+            raise ValueError("Esa cuenta no está en el plan de cuentas.")
+        cuenta_id = fila["id"]
 
     preparadas = []
     for linea in lineas:
@@ -1454,7 +1472,8 @@ def crear_orden_compra(conn, proveedor_id, departamento, lineas, fecha=None,
                   if str(linea.get("precio") or "").strip() != ""
                   else prod["valor_unitario"])
         preparadas.append((codigo, prod["descripcion"], cantidad, precio,
-                           linea.get("cuenta_id")))
+                           cuenta_id if cuenta_id is not None
+                           else (linea.get("cuenta_id") or None)))
 
     numero = siguiente_numero(conn)
     cur = conn.execute(
@@ -1514,6 +1533,122 @@ def crear_ordenes_en_lote(conn, grupos, usuario=None):
         o.pop("pasos", None)
         creadas.append(o)
     return {"creadas": creadas, "fallos": fallos}
+
+
+# ---------------------------------------------------------------------------
+# El borrador de la orden de compra
+# ---------------------------------------------------------------------------
+#
+# Lo pidió el lodge, 2026-12-28: «cuando se está creando una orden y por alguna razón no
+# se termine o se cambie a otra pestaña del sistema, necesito que se guarde como un
+# borrador para seguir trabajándola posterior, no que se pierda la información».
+#
+# POR QUÉ NO ES UNA ORDEN «Solicitado». Una orden solicitada ya tiene número, cuenta como
+# «en camino» en el pedido sugerido y sale en la lista que se le manda al proveedor. Lo
+# que se está armando todavía no es nada de eso: puede no tener cantidades, ni siquiera
+# líneas. Meterlo en pv_documento ensuciaría el inventario esperado con pedidos que
+# nadie hizo.
+#
+# POR QUÉ EN EL SERVIDOR Y NO EN EL NAVEGADOR. La ventana se cierra por muchos caminos
+# —Cerrar, tocar fuera, Esc, recargar, otra pantalla que cierra las ventanas— y en el
+# lodge la misma persona empieza en la computadora de la bodega y termina en otra.
+# Guardado solo en el navegador, el borrador se quedaba en la máquina donde se empezó.
+#
+# ES DE QUIEN LO EMPEZÓ. Dos personas escribiendo sobre el mismo borrador se pisarían sin
+# saberlo: cada una ve los suyos.
+
+TOPE_LINEAS_BORRADOR = 500
+
+
+def _numero_o_nada(valor):
+    try:
+        return int(valor) if str(valor or "").strip() != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _datos_del_borrador(datos):
+    """Lo que se guarda de un borrador: solo los campos de la ventana, y limpios.
+
+    Se guarda lo que la persona escribió TAL CUAL —una cantidad a medio escribir es
+    parte del borrador—: validar es cosa de crear la orden, no de guardarla."""
+    datos = datos or {}
+    lineas = []
+    for l in (datos.get("lineas") or [])[:TOPE_LINEAS_BORRADOR]:
+        if not isinstance(l, dict):
+            continue
+        codigo = normalizar_codigo(l.get("codigo"))
+        if not codigo:
+            continue
+        lineas.append({
+            "codigo": codigo,
+            "descripcion": normalizar_texto(l.get("descripcion"))[:200],
+            "unidad": normalizar_texto(l.get("unidad"))[:40],
+            "stock": l.get("stock") if isinstance(l.get("stock"), (int, float)) else 0,
+            "cantidad": str(l.get("cantidad") if l.get("cantidad") is not None else "")[:20],
+            "precio": str(l.get("precio") if l.get("precio") is not None else "")[:20],
+        })
+    return {
+        "proveedor": _numero_o_nada(datos.get("proveedor")),
+        "depto": normalizar_texto(datos.get("depto"))[:60],
+        "quien": normalizar_texto(datos.get("quien"))[:80],
+        "obs": str(datos.get("obs") or "")[:200],
+        "cuenta_id": _numero_o_nada(datos.get("cuenta_id")),
+        "lineas": lineas,
+    }
+
+
+def _borrador(conn, fila):
+    datos = json.loads(fila["datos"] or "{}")
+    prov = (conn.execute("SELECT nombre FROM pv_proveedor WHERE id = ?",
+                         (datos.get("proveedor"),)).fetchone()
+            if datos.get("proveedor") else None)
+    return {"id": fila["id"], "usuario": fila["usuario"],
+            "creado_en": fila["creado_en"], "actualizado_en": fila["actualizado_en"],
+            "proveedor": prov["nombre"] if prov else "",
+            "lineas": len(datos.get("lineas") or []),
+            "datos": datos}
+
+
+def borradores_de_compra(conn, usuario):
+    """Los borradores de esta persona, el último que tocó primero."""
+    return [_borrador(conn, f) for f in conn.execute(
+        """SELECT * FROM pv_borrador_compra WHERE usuario = ?
+            ORDER BY actualizado_en DESC, id DESC""", (usuario or "",))]
+
+
+def guardar_borrador_compra(conn, usuario, datos, borrador_id=None):
+    """Crea el borrador, o lo actualiza si ya es suyo.
+
+    UN ID QUE YA NO EXISTE NO PIERDE LO ESCRITO: si el borrador se descartó desde otra
+    pestaña mientras la ventana seguía abierta, lo que se siga escribiendo se guarda en
+    uno nuevo en vez de rebotar. El de otra persona no se toca nunca: también va a uno
+    nuevo, de quien lo escribe."""
+    usuario = usuario or ""
+    limpio = json.dumps(_datos_del_borrador(datos), ensure_ascii=False)
+    ahora = reloj.ahora().isoformat(timespec="seconds")
+    fila = (conn.execute("SELECT id FROM pv_borrador_compra WHERE id = ? AND usuario = ?",
+                         (borrador_id, usuario)).fetchone()
+            if _numero_o_nada(borrador_id) else None)
+    if fila:
+        conn.execute("UPDATE pv_borrador_compra SET datos = ?, actualizado_en = ? "
+                     "WHERE id = ?", (limpio, ahora, fila["id"]))
+        nuevo_id = fila["id"]
+    else:
+        nuevo_id = conn.execute(
+            """INSERT INTO pv_borrador_compra (usuario, datos, creado_en, actualizado_en)
+               VALUES (?,?,?,?)""", (usuario, limpio, ahora, ahora)).lastrowid
+    conn.commit()
+    return _borrador(conn, conn.execute(
+        "SELECT * FROM pv_borrador_compra WHERE id = ?", (nuevo_id,)).fetchone())
+
+
+def borrar_borrador_compra(conn, usuario, borrador_id):
+    """Descarta un borrador suyo. Devuelve si había algo que borrar."""
+    n = conn.execute("DELETE FROM pv_borrador_compra WHERE id = ? AND usuario = ?",
+                     (_numero_o_nada(borrador_id), usuario or "")).rowcount
+    conn.commit()
+    return n > 0
 
 
 def orden(conn, doc_id):

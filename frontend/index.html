@@ -12930,6 +12930,7 @@ function pintarComprasPv() {
     <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 8px;">
       Una orden NO suma al inventario hasta que se recibe. Se puede recibir a medias:
       el bote trae lo que cabe y el resto queda para el viaje siguiente.</p>
+    ${puede ? borradoresComprasHtml(d) : ""}
 
     <!-- EL FILTRO, con la barra de siempre. Arriba CUÁNDO —día, flechas, hoy o rango—,
          abajo QUÉ. «Esperando mercadería» no es un adorno al lado del día: una orden se
@@ -13733,37 +13734,212 @@ async function darPasoPv(id, paso) {
   verComprasPv();
 }
 
-function abrirNuevaCompraPv() {
+// ─────────── El borrador de la orden ───────────
+// Lo pidió el lodge, 2026-12-28: «cuando se está creando una orden y por alguna razón no
+// se termine o se cambie a otra pestaña del sistema, necesito que se guarde como un
+// borrador para seguir trabajándola posterior, no que se pierda la información».
+//
+// SE GUARDA MIENTRAS SE ESCRIBE, no al cerrar. La ventana se cierra por demasiados
+// caminos —Cerrar, tocar fuera, Esc, recargar, otra pantalla que cierra todas las
+// ventanas— y esperar a «cerrar» para guardar es acordarse de todos y olvidarse de uno.
+// Por eso TODO lo de la ventana vive en window._pvNueva y nada se lee del formulario al
+// guardar: cuando el guardado corre, la ventana puede ya no existir.
+//
+// EN EL SERVIDOR, para que se pueda seguir desde otra computadora. Ver
+// proveeduria.guardar_borrador_compra.
+let _pvBorradorTimer = null;
+let _pvBorradorCola = Promise.resolve();
+
+function borradorValePv(n) {
+  // Una ventana abierta y cerrada sin escribir nada no deja un borrador vacío.
+  return !!(n && (n.borrador_id || n.lineas.length || (n.quien || "").trim()
+                  || (n.obs || "").trim() || n.cuenta_id));
+}
+
+function guardarBorradorCompraPvLuego() {
+  clearTimeout(_pvBorradorTimer);
+  const n = window._pvNueva;
+  _pvBorradorTimer = setTimeout(() => guardarBorradorCompraPv(n), 700);
+}
+
+// EN FILA, uno detrás del otro. Dos guardados a la vez del primer borrador —sin id todavía—
+// crearían dos borradores de la misma orden.
+function guardarBorradorCompraPv(n = window._pvNueva) {
+  clearTimeout(_pvBorradorTimer);
+  _pvBorradorTimer = null;
+  _pvBorradorCola = _pvBorradorCola.then(async () => {
+    if (!n || n.terminada || !borradorValePv(n)) return;
+    const marca = document.getElementById("pv-nc-guardado");
+    let res = null;
+    try {
+      res = await fetchAuth(`${API}/api/proveeduria/borradores`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: n.borrador_id, datos: {
+          proveedor: n.proveedor, depto: n.depto, quien: n.quien, obs: n.obs,
+          cuenta_id: n.cuenta_id, lineas: n.lineas } }),
+      });
+    } catch (e) { res = null; }
+    if (!res || !res.ok) {
+      // SE DICE. Un borrador que no se guardó y parece guardado es justo lo que se pidió
+      // evitar: que la información se pierda sin que nadie se entere. Con el internet
+      // del lodge pasa; el próximo cambio lo vuelve a intentar.
+      n.sinGuardar = true;
+      if (marca) marca.innerHTML = `<span style="color:var(--danger-text);">No se pudo guardar el borrador${res ? "" : " (sin señal)"}</span>`;
+      return;
+    }
+    n.sinGuardar = false;
+    const b = (await res.json()).borrador;
+    n.borrador_id = b.id;
+    if (marca) marca.textContent = `Borrador guardado ${horaCortaPv(b.actualizado_en)}`;
+    const d = window._pvCompras;
+    if (d) {
+      d.borradores = [b, ...(d.borradores || []).filter(x => String(x.id) !== String(b.id))];
+      repintarBorradoresPv();
+    }
+  }).catch(() => {});
+  return _pvBorradorCola;
+}
+
+function horaCortaPv(iso) {
+  const s = String(iso || "");
+  if (!s) return "";
+  const hora = s.slice(11, 16);
+  return s.slice(0, 10) === hoyISO() ? `hoy ${hora}` : `${s.slice(8, 10)}-${s.slice(5, 7)} ${hora}`;
+}
+
+// La lista de borradores se repinta con la de órdenes, si es la que está a la vista.
+function repintarBorradoresPv() {
+  const caja = document.getElementById("pv-movimientos");
+  if (caja && caja.dataset.vista === "compras") pintarComprasPv();
+}
+
+async function cerrarNuevaCompraPv() {
+  const n = window._pvNueva;
+  if (!n || n.terminada || !borradorValePv(n)) {
+    document.getElementById("modal-pv-nueva")?.remove();
+    return;
+  }
+  await guardarBorradorCompraPv(n);
+  // SI NO SE PUDO GUARDAR, LA VENTANA NO SE CIERRA: cerrarla sería perder lo escrito,
+  // que es justo lo que se pidió evitar.
+  if (n.sinGuardar) {
+    avisar("No se pudo guardar el borrador (¿sin señal?). La ventana queda abierta para no perder lo escrito.", true);
+    return;
+  }
+  document.getElementById("modal-pv-nueva")?.remove();
+  avisar("La orden quedó como borrador: seguila desde «Borradores» en Órdenes de compra");
+}
+
+async function descartarBorradorCompraPv(id) {
+  const n = window._pvNueva;
+  const abierta = n && !n.terminada && document.getElementById("modal-pv-nueva")
+                  && (id == null || String(n.borrador_id) === String(id));
+  // Una ventana en la que no se escribió nada se cierra sin preguntar.
+  if (abierta && !borradorValePv(n)) {
+    n.terminada = true;
+    document.getElementById("modal-pv-nueva")?.remove();
+    return;
+  }
+  if (!confirm("¿Descartar este borrador? Lo que tiene escrito se pierde.")) return;
+  if (abierta) {
+    n.terminada = true;
+    clearTimeout(_pvBorradorTimer);
+    await _pvBorradorCola;
+    id = n.borrador_id;
+    document.getElementById("modal-pv-nueva")?.remove();
+  }
+  if (id != null) {
+    const res = await fetchAuth(`${API}/api/proveeduria/borradores/${encodeURIComponent(id)}`,
+                                { method: "DELETE" });
+    if (!res.ok && res.status !== 404) { avisar("No se pudo descartar el borrador", true); return; }
+    const d = window._pvCompras;
+    if (d) d.borradores = (d.borradores || []).filter(x => String(x.id) !== String(id));
+    repintarBorradoresPv();
+  }
+  avisar("Borrador descartado");
+}
+
+function borradoresComprasHtml(d) {
+  const bs = d.borradores || [];
+  if (!bs.length) return "";
+  return `<div id="pv-borradores" style="border:1px dashed var(--border);border-radius:8px;padding:8px 10px;margin:6px 0 10px;">
+    <p style="font-weight:600;margin:0 0 4px;font-size:calc(var(--t-sm) * var(--escala));">
+      Borradores sin terminar (${bs.length})
+      <span style="font-weight:400;color:var(--muted);">— todavía no son órdenes: no tienen número ni le salen al proveedor</span></p>
+    ${bs.map(b => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:3px 0;
+                               font-size:calc(var(--t-sm) * var(--escala));">
+      <span style="flex:1;min-width:200px;">${escaparHTML(b.proveedor || "(sin proveedor)")}
+        ${b.datos && b.datos.depto ? ` · ${escaparHTML(b.datos.depto)}` : ""}
+        · ${b.lineas} línea(s)
+        <span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">· guardado ${escaparHTML(horaCortaPv(b.actualizado_en))}</span></span>
+      <button class="btn btn-primary" style="padding:2px 10px;font-size:calc(var(--t-xs) * var(--escala));"
+              onclick="abrirNuevaCompraPv(${Number(b.id)})">Seguir</button>
+      <button class="btn" style="padding:2px 10px;font-size:calc(var(--t-xs) * var(--escala));"
+              onclick="descartarBorradorCompraPv(${Number(b.id)})">Descartar</button>
+    </div>`).join("")}
+  </div>`;
+}
+
+function abrirNuevaCompraPv(borradorId) {
   const d = window._pvCompras || {};
+  // Lo que quedaba por guardar de la ventana anterior se guarda antes de cambiarla.
+  if (_pvBorradorTimer) guardarBorradorCompraPv(window._pvNueva);
+  const b = borradorId != null
+    ? (d.borradores || []).find(x => String(x.id) === String(borradorId)) : null;
+  const datos = (b && b.datos) || {};
+  const provs = d.proveedores || [];
+  const provGuardado = datos.proveedor != null
+    && provs.some(p => String(p.id) === String(datos.proveedor));
   window._pvNueva = {
-    proveedor: (d.proveedores || [])[0] ? String(d.proveedores[0].id) : "",
-    depto: window._pvDepto || ((window._pvData || {}).departamentos || [])[0] || "",
-    lineas: [], buscado: "", resultados: [],
+    borrador_id: b ? b.id : null,
+    proveedor: provGuardado ? String(datos.proveedor) : (provs[0] ? String(provs[0].id) : ""),
+    depto: datos.depto || window._pvDepto || ((window._pvData || {}).departamentos || [])[0] || "",
+    quien: datos.quien || "", obs: datos.obs || "",
+    cuenta_id: datos.cuenta_id || "",
+    lineas: (datos.lineas || []).map(l => ({ ...l })),
+    buscado: "", resultados: [], terminada: false,
   };
+  const n = window._pvNueva;
+  const cuentaTexto = (d.cuentas || []).find(ct => String(ct.id) === String(n.cuenta_id))?.codigo || "";
+  document.getElementById("modal-pv-nueva")?.remove();
   const fondo = document.createElement("div");
   fondo.className = "modal-fondo"; fondo.id = "modal-pv-nueva";
-  fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
+  fondo.onclick = (e) => { if (e.target === fondo) cerrarNuevaCompraPv(); };
   fondo.innerHTML = `<div class="modal-caja" style="max-width:700px;">
     <div class="modal-encabezado">
-      <div><p class="title">Nueva orden de compra</p>
+      <div><p class="title">${b ? "Seguir el borrador" : "Nueva orden de compra"}</p>
         <p class="subtitle">No suma al inventario: la bodega la recibe cuando llegue.</p></div>
-      <button class="btn" onclick="document.getElementById('modal-pv-nueva').remove()">Cerrar</button>
+      <button class="btn" onclick="cerrarNuevaCompraPv()">Cerrar</button>
     </div>
     <div class="modal-cuerpo">
+      <!-- UNA SOLA LISTA DE CUENTAS, y un solo campo. -->
+      <datalist id="pv-l-cuentas">${(d.cuentas || []).map(
+        ct => `<option value="${escaparAtributo(ct.codigo)}">`).join("")}</datalist>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px;">
         <label style="font-size:calc(var(--t-sm) * var(--escala));font-weight:600;">Proveedor<br>
-          <select id="pv-nc-prov" onchange="window._pvNueva.proveedor=this.value;pintarNuevaCompraPv()"
+          <select id="pv-nc-prov" onchange="window._pvNueva.proveedor=this.value;pintarNuevaCompraPv();guardarBorradorCompraPvLuego()"
                   style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:6px 8px;min-width:230px;">
-            ${(d.proveedores || []).map(p => `<option value="${p.id}">${escaparHTML(p.nombre)}</option>`).join("")}
+            ${provs.map(p => `<option value="${p.id}" ${String(p.id) === n.proveedor ? "selected" : ""}>${escaparHTML(p.nombre)}</option>`).join("")}
           </select></label>
         <label style="font-size:calc(var(--t-sm) * var(--escala));font-weight:600;">Departamento<br>
-          <select id="pv-nc-depto" onchange="window._pvNueva.depto=this.value"
+          <select id="pv-nc-depto" onchange="window._pvNueva.depto=this.value;guardarBorradorCompraPvLuego()"
                   style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:6px 8px;min-width:160px;">
             ${((window._pvData || {}).departamentos || []).map(x => `<option value="${escaparAtributo(x)}"
-              ${x === window._pvNueva.depto ? "selected" : ""}>${escaparHTML(x)}</option>`).join("")}
+              ${x === n.depto ? "selected" : ""}>${escaparHTML(x)}</option>`).join("")}
           </select></label>
         <label style="font-size:calc(var(--t-sm) * var(--escala));font-weight:600;">Solicitado por<br>
-          <input id="pv-nc-quien" style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:5px 8px;width:130px;"></label>
+          <input id="pv-nc-quien" value="${escaparAtributo(n.quien)}"
+                 oninput="window._pvNueva.quien=this.value;guardarBorradorCompraPvLuego()"
+                 style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:5px 8px;width:130px;"></label>
+        <!-- UNA SOLA CUENTA PARA TODA LA ORDEN. Lo pidió el lodge, 2026-12-28: «que la
+             cuenta a elegir no sea por producto, sino una sola cuenta para toda la
+             orden». Se escribe y se busca, como antes en cada línea: el plan de cuentas
+             son renglones largos («50000 - Cost of Sale - F&B»). -->
+        <label style="font-size:calc(var(--t-sm) * var(--escala));font-weight:600;">Cuenta
+          <span style="font-weight:400;color:var(--muted);">— de toda la orden</span><br>
+          <input id="pv-nc-cuenta" list="pv-l-cuentas" value="${escaparAtributo(cuentaTexto)}"
+                 placeholder="escribí para buscar" onchange="cuentaDeOrdenPv(this)"
+                 style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:5px 8px;width:220px;"></label>
       </div>
       <p id="pv-nc-condicion" style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 8px;"></p>
       <input id="pv-nc-busca" type="search" autocomplete="off"
@@ -13776,15 +13952,26 @@ function abrirNuevaCompraPv() {
       <div id="pv-nc-lineas"></div>
       <label style="display:block;font-size:calc(var(--t-sm) * var(--escala));font-weight:600;margin:12px 0 4px;">
         Observaciones <span style="font-weight:400;color:var(--muted);">— salen en el PDF</span></label>
-      <input id="pv-nc-obs" type="text" maxlength="200"
+      <input id="pv-nc-obs" type="text" maxlength="200" value="${escaparAtributo(n.obs)}"
+             oninput="window._pvNueva.obs=this.value;guardarBorradorCompraPvLuego()"
              style="width:100%;font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:6px 9px;
                     border:1px solid var(--border);border-radius:8px;
                     background:var(--card);color:inherit;">
-      <p style="margin-top:14px;">
+      <p style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <button class="btn btn-primary" onclick="guardarNuevaCompraPv()">Crear la orden</button>
+        <button class="btn" onclick="cerrarNuevaCompraPv()"
+                title="Cerrar y seguirla después desde «Borradores»">Dejar como borrador</button>
+        <span id="pv-nc-guardado" style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${b
+          ? `Borrador guardado ${escaparHTML(horaCortaPv(b.actualizado_en))}`
+          : "Se guarda sola como borrador mientras escribís"}</span>
+        <button class="btn btn-peligro" style="margin-left:auto;" onclick="descartarBorradorCompraPv()">Descartar</button>
       </p>
     </div></div>`;
   document.body.appendChild(fondo);
+  // Lo que se ve es lo que se manda: si la bodega guardada ya no está en la lista, el
+  // desplegable enseña la primera, y esa es la que vale.
+  const sel = document.getElementById("pv-nc-depto");
+  if (sel && sel.value) n.depto = sel.value;
   pintarNuevaCompraPv();
 }
 
@@ -13814,12 +14001,14 @@ function agregarLineaCompraPv(codigo) {
                   // le pidió al proveedor es lo que decía la orden ese día.
                   precio: p.valor_unitario == null ? "" : (p.valor_unitario / 100).toFixed(2) });
   pintarNuevaCompraPv();
+  guardarBorradorCompraPvLuego();
 }
 
 function campoLineaCompraPv(codigo, campo, valor) {
   const l = window._pvNueva.lineas.find(x => x.codigo === codigo);
   if (l) l[campo] = valor;
   if (campo === "cantidad" || campo === "precio") pintarTotalCompraPv();
+  guardarBorradorCompraPvLuego();
 }
 
 function pintarTotalCompraPv() {
@@ -13870,33 +14059,21 @@ function pintarNuevaCompraPv() {
   if (!caja) return;
   caja.innerHTML = !n.lineas.length ? `
     <p class="empty" style="padding:12px 0;">Buscá productos arriba y agregalos.</p>` : `
-    <!-- UNA SOLA LISTA PARA TODAS LAS LÍNEAS. Repetida por línea, una orden de cuarenta
-         renglones metía cuarenta copias del plan de cuentas en la pantalla. -->
-    <datalist id="pv-l-cuentas">${(d.cuentas || []).map(
-      ct => `<option value="${escaparAtributo(ct.codigo)}">`).join("")}</datalist>
+    <!-- SIN COLUMNA DE CUENTA: la cuenta es una para toda la orden y está arriba. -->
     <table style="margin-top:10px;">
-      <tr><th>Producto</th><th>Hay</th><th>Cantidad</th><th>Precio unit.</th>
-        <th>Cuenta</th><th></th></tr>
+      <tr><th>Producto</th><th>Hay</th><th>Cantidad</th><th>Precio unit.</th><th></th></tr>
       ${n.lineas.map(l => `<tr>
         <td>${escaparHTML(l.descripcion)}
           <span style="color:var(--muted);font-family:monospace;font-size:calc(var(--t-xs) * var(--escala));">${escaparHTML(l.codigo)}</span></td>
-        <td style="color:var(--muted);">${l.stock}</td>
+        <td style="color:var(--muted);">${escaparHTML(String(l.stock ?? 0))}</td>
+        <!-- oninput y no onchange: «change» llega al salir del campo, y quien escribe la
+             cantidad y cierra la ventana con Esc la perdía del borrador. -->
         <td><input inputmode="decimal" value="${escaparAtributo(l.cantidad)}"
-              onchange="campoLineaCompraPv('${escaparAtributo(l.codigo)}','cantidad',this.value)"
+              oninput="campoLineaCompraPv('${escaparAtributo(l.codigo)}','cantidad',this.value)"
               style="width:74px;text-align:right;font-size:calc(var(--t-sm) * var(--escala));padding:3px 6px;"></td>
         <td><input inputmode="decimal" value="${escaparAtributo(l.precio)}"
-              onchange="campoLineaCompraPv('${escaparAtributo(l.codigo)}','precio',this.value)"
+              oninput="campoLineaCompraPv('${escaparAtributo(l.codigo)}','precio',this.value)"
               style="width:88px;text-align:right;font-size:calc(var(--t-sm) * var(--escala));padding:3px 6px;"></td>
-        <!-- LA CUENTA SE ESCRIBE, NO SE BUSCA EN UNA LISTA. Lo pidió el lodge: «aplicá
-             la función de búsqueda con solo escribir las letras del nombre». El plan de
-             cuentas del lodge tiene decenas de renglones largos («50000 - Cost of Sale -
-             F&B»), y en un desplegable eso es bajar con la rueda leyendo uno por uno, en
-             cada línea de la orden. Escribiendo «sale» quedan tres. -->
-        <td><input list="pv-l-cuentas" value="${escaparAtributo(
-              (d.cuentas || []).find(ct => String(ct.id) === String(l.cuenta_id))?.codigo || "")}"
-              placeholder="escribí para buscar"
-              onchange="cuentaDeLineaPv('${escaparAtributo(l.codigo)}', this)"
-              style="font-size:calc(var(--t-xs) * var(--escala));padding:2px 4px;max-width:170px;"></td>
         <td><button class="btn" style="padding:2px 8px;font-size:calc(var(--t-xs) * var(--escala));"
               onclick="quitarLineaCompraPv('${escaparAtributo(l.codigo)}')">Quitar</button></td>
       </tr>`).join("")}
@@ -13905,16 +14082,17 @@ function pintarNuevaCompraPv() {
   pintarTotalCompraPv();
 }
 
-// La cuenta escrita a mano, de vuelta a su id.
+// La cuenta de la orden escrita a mano, de vuelta a su id.
 //
 // SE ACEPTA LO QUE COINCIDE Y SE AVISA DE LO QUE NO. Vaciar el campo en silencio porque
-// alguien escribió «5000» en vez de «50000 - …» haría que la línea saliera sin cuenta y
+// alguien escribió «5000» en vez de «50000 - …» haría que la orden saliera sin cuenta y
 // nadie lo notaría hasta cerrar el mes. Vacío sí quiere decir «sin cuenta», que es
-// legítimo: no todas las líneas llevan una.
-function cuentaDeLineaPv(codigo, campo) {
+// legítimo: no todas las órdenes llevan una.
+function cuentaDeOrdenPv(campo) {
+  const fijar = (id) => { window._pvNueva.cuenta_id = id; guardarBorradorCompraPvLuego(); };
   const texto = (campo.value || "").trim();
   const cuentas = (window._pvCompras || {}).cuentas || [];
-  if (!texto) { campoLineaCompraPv(codigo, "cuenta_id", ""); return; }
+  if (!texto) { fijar(""); return; }
   const exacta = cuentas.find(ct => ct.codigo === texto);
   // Si escribió un pedazo y hay UNA sola que lo contiene, es esa: es lo que haría
   // cualquiera al escribir «sale» esperando «50000 - Cost of Sale - F&B».
@@ -13926,40 +14104,54 @@ function cuentaDeLineaPv(codigo, campo) {
       ? `«${texto}» coincide con ${parciales.length} cuentas: escribí un poco más`
       : `No hay ninguna cuenta con «${texto}»`, true);
     campo.value = "";
-    campoLineaCompraPv(codigo, "cuenta_id", "");
+    fijar("");
     return;
   }
   campo.value = elegida.codigo;
-  campoLineaCompraPv(codigo, "cuenta_id", elegida.id);
+  fijar(elegida.id);
 }
 
 function quitarLineaCompraPv(codigo) {
   window._pvNueva.lineas = window._pvNueva.lineas.filter(x => x.codigo !== codigo);
   pintarNuevaCompraPv();
+  guardarBorradorCompraPvLuego();
 }
 
 async function guardarNuevaCompraPv() {
   const n = window._pvNueva;
   const lineas = n.lineas
     .filter(l => String(l.cantidad).trim() !== "")
-    .map(l => ({ codigo: l.codigo, cantidad: l.cantidad, precio: l.precio,
-                 cuenta_id: l.cuenta_id || null }));
+    .map(l => ({ codigo: l.codigo, cantidad: l.cantidad, precio: l.precio }));
   if (!lineas.length) { avisar("Poné la cantidad de al menos un producto", true); return; }
+  // EL BORRADOR SE CIERRA ANTES DE MANDAR: un guardado que quedara en espera y corriera
+  // después de crear la orden haría renacer el borrador de una orden que ya existe. Lo
+  // que estaba en camino se deja terminar, para saber qué borrador se lleva la orden.
+  n.terminada = true;
+  clearTimeout(_pvBorradorTimer);
+  await _pvBorradorCola;
   const res = await fetchAuth(`${API}/api/proveeduria/compras`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       proveedor_id: parseInt(n.proveedor, 10),
-      departamento: (document.getElementById("pv-nc-depto") || {}).value || n.depto,
-      solicitado_por: (document.getElementById("pv-nc-quien") || {}).value || "",
-      observaciones: (document.getElementById("pv-nc-obs") || {}).value || "",
+      departamento: n.depto,
+      solicitado_por: n.quien || "",
+      observaciones: n.obs || "",
+      cuenta_id: n.cuenta_id || null,
+      borrador_id: n.borrador_id || null,
       lineas,
     }),
   });
   if (!res.ok) {
+    // La orden no salió: el borrador sigue vivo y se sigue guardando.
+    n.terminada = false;
+    guardarBorradorCompraPvLuego();
     avisar((await res.json().catch(() => ({}))).detail || "No se pudo crear", true);
     return;
   }
   const d = await res.json();
+  if (window._pvCompras && n.borrador_id != null)
+    window._pvCompras.borradores = (window._pvCompras.borradores || [])
+      .filter(x => String(x.id) !== String(n.borrador_id));
   document.getElementById("modal-pv-nueva")?.remove();
   avisar(`Orden nº ${d.orden.numero} creada · todavía no suma al inventario`);
   window._pvVista = "compras";
