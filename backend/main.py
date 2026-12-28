@@ -10100,11 +10100,17 @@ def vouchers_listar(desde: str = None, hasta: str = None, proveedor: str = None,
     desde, hasta = _vouchers_rango(desde, hasta)
     conn = get_connection()
     try:
+        # LO PENDIENTE RESPETA EL FILTRO DE FECHAS. La primera versión de la ventana amplia
+        # los mezclaba en la misma tabla, y el lodge lo vio como lo que parecía: «al
+        # seleccionar un rango de fechas continúa mostrando todas las fechas». Ahora la
+        # tabla es del período, y lo que cae fuera va APARTE —contado y a un clic— para no
+        # volver a esconder lo del mes que viene. Ver vouchers.pendientes_de_la_alerta.
+        alerta = vo.pendientes_de_la_alerta(conn, desde, hasta)
         return {
             "desde": desde, "hasta": hasta, "proveedor": proveedor or "",
             "vouchers": vo.listar(conn, desde, hasta, proveedor),
-            # La alerta mira más allá del período: ver vouchers.pendientes_de_la_alerta.
-            "pendientes": vo.pendientes_de_la_alerta(conn, desde, hasta),
+            "pendientes": [p for p in alerta if not p["fuera_del_periodo"]],
+            "pendientes_fuera": [p for p in alerta if p["fuera_del_periodo"]],
             "proveedores": vo.proveedores(conn),
             "catalogo_proveedores": vo.catalogo_proveedores(conn),
             "siguiente_numero": vo.siguiente_numero(conn),

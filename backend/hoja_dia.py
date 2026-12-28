@@ -49,7 +49,6 @@ def etiqueta_tour(t):
 # Cuánto cabe de cada cosa en la casilla de NOTAS. Lo escrito a mano no entra en ningún
 # recorte: ver `nota_de_la_fila`.
 TOPE_NOTA_AUTO = 110     # la nota libre que viene de Opera
-TOPE_AVISO = 200         # una alerta de Opera (mediana medida: 106; el 81% entra entera)
 
 # Lo que dice el renglón de quien se mueve hoy y no se sabe por dónde. Corto a propósito:
 # la casilla de NOTAS mide 46 mm y esto tiene que entrar entero, delante de todo lo demás.
@@ -91,22 +90,21 @@ def _componer_nota(f):
          sabe si el bote va a Sierpe o a la pista de Drake. Antes esto no se decía — el
          pax se imprimía en la columna DRAKE por descarte y la hoja se leía como segura.
          Ver columna_del_punto.
-      2. EL AVISO DE OPERA. Es lo que el lodge escribe para que no se pase por alto, y
-         hasta ahora no llegaba a esta hoja: medido, 43 de las 51 reservas con alerta
-         tenían su texto en 'nota_en_casa', que la hoja del día no usa. Lo reportó el
-         lodge con la reserva 600382440 —«te adjunto una que se omitió por completo»—.
-      3. El VUELO con su hora de avión.
-      4. El BT, que es un bote apartado a una hora.
-      5. La nota libre de la reserva, que es la única que se recorta.
+      2. El VUELO con su hora de avión.
+      3. El BT, que es un bote apartado a una hora.
+      4. La nota libre de la reserva, que es la única que se recorta.
+
+    LAS ALERTAS DE OPERA YA NO VAN AQUÍ. Entraron en noviembre (reserva 600382440, «una
+    que se omitió por completo») con un «AVISO:» delante, y el lodge pidió después lo
+    contrario: «eliminemos estas notas de alerta de la previsualización, que solo
+    aparezcan notas reales». Las alertas siguen en la ficha de la reserva y en la lista de
+    avisos del Dashboard, que es donde se leen; la hoja lleva las notas. Ver
+    `_sin_frases_de_alerta`, que además las quita de la nota de la reserva, por donde
+    también se colaban.
     """
     partes = []
     if f.get("falta_punto"):
         partes.append(FALTA_EL_MUELLE)
-    for texto in (f.get("avisos") or []):
-        texto = str(texto).strip()
-        if texto:
-            partes.append("AVISO: " + (texto[:TOPE_AVISO - 1] + "…"
-                                       if len(texto) > TOPE_AVISO else texto))
     for clave in ("vuelo", "bt"):
         if f.get(clave):
             partes.append(str(f[clave]))
@@ -173,30 +171,77 @@ def nota_de_la_fila(f):
     return " · ".join(x for x in _piezas_de_la_nota(f) if x)
 
 
-def avisos_de_opera(conn):
-    """{conf_no: [texto, …]} con las alertas de Opera que siguen sin resolver.
+def alertas_de_opera(conn):
+    """{conf_no: [texto, …]} con TODAS las alertas de Opera de cada reserva.
 
-    SE LEEN DE LA TABLA DE AVISOS, no de las notas de la reserva. El texto de la alerta
-    también se suma a las notas —para que los detectores de amenidades y de alergias lo
-    vean— pero ahí lo clasifica el repartidor de frases y acaba casi siempre en
-    'nota_en_casa', que la hoja del día no usa: medido, 43 de 51. Leyéndolo del aviso se
-    sabe además que es una ALERTA y no una frase más de la nota, que es justo lo que hay
-    que distinguir en el papel.
-
-    Una sola consulta para toda la hoja: son 60 filas en la base del lodge.
+    Ya no es para imprimirlas: es para saber qué frases NO poner. Se toman también las
+    resueltas: marcar una alerta como vista no saca su texto de la nota de la reserva.
+    Una sola consulta para toda la hoja.
     """
     import alertas_opera as _al
 
     salida = {}
     for f in conn.execute(
             """SELECT referencia_texto, mensaje FROM alerta
-                WHERE tipo = 'ALERTA_OPERA' AND resuelto = 0
-                  AND referencia_texto IS NOT NULL
+                WHERE tipo = 'ALERTA_OPERA' AND referencia_texto IS NOT NULL
                 ORDER BY id"""):
         texto = _al.solo_el_texto(f["mensaje"])
         if texto:
             salida.setdefault(str(f["referencia_texto"]), []).append(texto)
     return salida
+
+
+# El «ATENCIÓN FRONT DESK:» con que el lodge empieza sus alertas, ya en forma plana. Se
+# quita en CUALQUIER parte y no solo al principio: al sumarse a la nota, las alertas van
+# una detrás de otra y el encabezado de la segunda queda a mitad de frase.
+_ENCABEZADO_PLANO = re.compile(
+    r"\b(?:atencion|attention)\b\s*:?\s*"
+    r"(?:front desk|guest service(?: operations)?|recepcion|cocina)?\s*:?\s*")
+
+
+def _plano(texto):
+    """Para comparar frases: sin mayúsculas, tildes, signos ni encabezado de alerta."""
+    t = unicodedata.normalize("NFKD", str(texto or "").casefold())
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    t = re.sub(r"[^\w$:]+", " ", t)
+    return " ".join(_ENCABEZADO_PLANO.sub(" ", t).replace(":", " ").split())
+
+
+# Por frase, como el repartidor de notas, Y por renglón: la alerta entra a la nota en un
+# renglón propio, y una nota real sin punto final quedaría pegada a ella.
+_FRASE = re.compile(r"(?<=[.!?])\s+|\s*\n\s*")
+
+
+def _sin_frases_de_alerta(nota, alertas):
+    """La nota de la reserva SIN las frases que son de una alerta de Opera.
+
+    POR QUÉ HACE FALTA, además de no imprimir el «AVISO:». El texto de las alertas se suma
+    a las notas de la reserva al cargarla —para que los detectores de amenidades y
+    alergias lo lean con las mismas reglas— y el repartidor de frases lo manda a la nota
+    de ingreso o de salida cuando una frase dice «llegada», «check out» o parecido. Esa
+    nota es la que pone la hoja, así que sin esto la alerta volvía a salir, ahora sin
+    marca, mezclada con las notas reales.
+
+    Se compara POR FRASE —el repartidor parte por «.», «!» y «?», y aquí se parte igual—
+    y sin mayúsculas ni tildes. La primera frase de una alerta suele llevar el
+    «ATENCIÓN FRONT DESK:» que el aviso guardado ya no tiene, así que se mira sin él.
+    """
+    if not nota or not alertas:
+        return nota
+    # Cada alerta, y TODAS SEGUIDAS: se suman a la nota una detrás de otra y sin punto
+    # entre ellas, así que una «frase» de la nota puede empezar en una alerta y terminar
+    # en la siguiente. Pasó con la prueba: «… RECOGERLO EL 15 A su llegada cobrar…».
+    textos = [_plano(a) for a in alertas if a] + [_plano(" ".join(a for a in alertas if a))]
+    quedan = []
+    for frase in _FRASE.split(str(nota).strip()):
+        p = _plano(frase)
+        # El mínimo de largo es para que un «Gracias.» suelto, que también puede estar
+        # dentro de una alerta, no se lleve por delante la misma palabra de la nota real.
+        if len(p) >= 10 and any(p in t for t in textos):
+            continue
+        if frase.strip():
+            quedan.append(frase.strip())
+    return " ".join(quedan).strip() or None
 
 
 def _notas_con_marcado(f, escape):
@@ -399,10 +444,10 @@ def definicion(conn, fecha, resumen):
     # del pantallazo dirían cosas distintas. Ver notas_hoja.py.
     mano = _mano.leer(conn, fecha)
 
-    # Las ALERTAS que el lodge escribió en Opera para que no se pasen por alto. Entran
-    # aquí, en la casilla de la habitación de la que hablan, y no en una caja aparte: son
-    # un hecho de ESE huésped, y quien lee la hoja en el muelle lee su renglón.
-    avisos = avisos_de_opera(conn)
+    # Las ALERTAS de Opera NO van en esta hoja: lo pidió el lodge, «que solo aparezcan
+    # notas reales». Se leen para quitar sus frases de la nota de la reserva, por donde
+    # se colaban. Ver _sin_frases_de_alerta.
+    alertas = alertas_de_opera(conn)
 
     # --- Una fila por habitación, igual que la hoja del lodge ---
     por_conf, por_hab = {}, {}
@@ -438,9 +483,9 @@ def definicion(conn, fecha, resumen):
             # Y tiene razón en algo más que el ruido: una hoja que repite cuatro días lo
             # mismo enseña a no leer esa columna, y el día que ahí ponga algo que sí hay
             # que hacer, nadie lo va a mirar.
-            "avisos": avisos.get(str(clave), []) if estado == "ENTRA" else [],
             "vuelo": "", "bt": "",
-            "nota_opera": _notas.solo_lo_operativo(_nota_del_estado(r, estado)),
+            "nota_opera": _notas.solo_lo_operativo(_sin_frases_de_alerta(
+                _nota_del_estado(r, estado), alertas.get(str(clave)))),
             "notas": "",
             # Lo escrito a mano va en SU PROPIO campo y no pegado al de arriba: esa
             # columna la reescribe la carga de Opera, así que mezclarlos haría que la

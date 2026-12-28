@@ -8823,8 +8823,12 @@ function pintarControlesFin() {
     // Los vouchers de servicios externos van en su propio grupo: no son un reporte de
     // FinPlan como los de la izquierda, son papeles que genera el lodge. El número entre
     // paréntesis es lo pendiente, para que no haya que entrar a ver si hay trabajo.
-    [["vouchers", "Vouchers externos" + (s.vou && s.vou.datos && s.vou.datos.pendientes.length
-        ? ` (${s.vou.datos.pendientes.length})` : "")]]];
+    // Cuenta TODO lo pendiente, también lo que cae fuera de las fechas filtradas.
+    [["vouchers", "Vouchers externos" + (() => {
+      const dv = s.vou && s.vou.datos;
+      const n = dv ? (dv.pendientes || []).length + (dv.pendientes_fuera || []).length : 0;
+      return n ? ` (${n})` : "";
+    })()]]];
   if (r && r.es_admin) grupos.push([["asignar", "Asignar departamentos"]]);
   const subs = grupos.flat();
   // Una sub-pestaña recordada que este usuario no tiene (p. ej. otra persona en el mismo
@@ -8949,8 +8953,21 @@ async function cfVouFiltrar() {
 // La ficha en blanco de un servicio pendiente. La FECHA se pone sola —la de hoy, el día
 // de la solicitud, como lo pidió el lodge— y el PAX viene de la reserva: ya se sabe
 // cuánta gente viaja y volver a escribirlo es una oportunidad de equivocarse.
+// Lo pendiente que se ve: el del período y, si se pidió, también lo de fuera. La ficha
+// se abre por la posición en ESTA lista, así que las dos cosas salen de aquí.
+function cfVouPendientesVisibles() {
+  const v = window._cf.vou, d = v.datos || {};
+  return (d.pendientes || []).concat(v.verFuera ? (d.pendientes_fuera || []) : []);
+}
+
+function cfVouVerFuera() {
+  const v = window._cf.vou;
+  v.verFuera = !v.verFuera;
+  pintarControlesFin();
+}
+
 function cfVouNuevo(i) {
-  const v = window._cf.vou, p = (v.datos.pendientes || [])[i];
+  const v = window._cf.vou, p = cfVouPendientesVisibles()[i];
   if (!p) return;
   v.ficha = {
     id: null, origen: p.origen, clave: p.clave, recurso: p.recurso, nombre: p.nombre,
@@ -9115,7 +9132,8 @@ function cfVouchers() {
   const s = window._cf, v = s.vou, d = v.datos;
   if (!d) return `<p class="subtitle">Cargando los vouchers…</p>`;
   const puedo = d.puede_escribir;
-  const pend = d.pendientes || [];
+  const pend = cfVouPendientesVisibles();
+  const fuera = d.pendientes_fuera || [];
   const lista = d.vouchers || [];
 
   const filtros = `
@@ -9140,15 +9158,23 @@ function cfVouchers() {
   // la lista de abajo es historia, esto es trabajo. Si no hay nada pendiente se dice que
   // está al día, en vez de no enseñar nada — una sección que desaparece es
   // indistinguible de una que se rompió.
+  // LO QUE CAE FUERA DE LAS FECHAS va aparte y contado, no mezclado en la tabla: el filtro
+  // de fechas tiene que filtrar —lo reportó el lodge: «continúa mostrando todas las
+  // fechas»—, pero lo del mes que viene no puede volver a quedar escondido.
+  const avisoFuera = fuera.length ? `
+      <p style="margin:8px 0 0;font-size:calc(var(--t-xs) * var(--escala));display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span>${v.verFuera ? "Se muestran también" : "Además hay"} <strong>${fuera.length}</strong>
+          sin voucher fuera de estas fechas
+          (${escaparHTML(fuera.map(p => p.fecha_uso).sort()[0])}${fuera.length > 1 ? ` a ${escaparHTML(fuera.map(p => p.fecha_uso).sort().slice(-1)[0])}` : ""}).</span>
+        <button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));" onclick="cfVouVerFuera()">
+          ${v.verFuera ? "Ocultarlos" : "Mostrarlos"}</button></p>` : "";
   const pendientes = pend.length ? `
     <div style="background:var(--warn-bg);color:var(--warn-text);border-radius:var(--r-sm, 8px);padding:12px 14px;margin-bottom:14px;">
       <p style="margin:0 0 2px;font-weight:600;font-size:calc(var(--t-md) * var(--escala));">
         ⚠ ${pend.length} servicio${pend.length === 1 ? "" : "s"} externo${pend.length === 1 ? "" : "s"} sin voucher</p>
       <p style="margin:0 0 8px;font-size:calc(var(--t-xs) * var(--escala));opacity:.85;">
         Aparecen solos al elegir un bote, un guía o un transporte terrestre EXTERNO en
-        Transporte o en la Agenda. Dejan de aparecer en cuanto se les hace el voucher.
-        Incluye lo programado para los próximos meses y lo que quedó sin voucher en los
-        anteriores, aunque caiga fuera de las fechas de arriba.</p>
+        Transporte o en la Agenda. Dejan de aparecer en cuanto se les hace el voucher.</p>
       <table style="font-size:calc(var(--t-sm) * var(--escala));background:var(--card, #fff);border-radius:6px;">
         <tr><th style="width:92px;">Fecha</th><th style="width:150px;">Servicio</th>
             <th>Cuál</th><th style="width:120px;">Habitaciones</th>
@@ -9166,9 +9192,10 @@ function cfVouchers() {
                   onclick="cfVouNuevo(${i})">Hacer voucher</button>` : ""}</td>
         </tr>`).join("")}
       </table>
+      ${avisoFuera}
     </div>`
     : `<div style="background:var(--ok-bg, #E6F0E4);color:var(--ok-text, #2C4A3E);border-radius:var(--r-sm, 8px);padding:10px 14px;margin-bottom:14px;font-size:calc(var(--t-sm) * var(--escala));">
-        ✓ No hay servicios externos sin voucher, ni en este período ni en los próximos meses.</div>`;
+        ✓ Todos los servicios externos de estas fechas tienen su voucher.${avisoFuera}</div>`;
 
   const provs = v.provs ? cfVouProveedoresHtml(d, puedo) : "";
   const ficha = v.ficha ? cfVouFicha(v.ficha) : "";

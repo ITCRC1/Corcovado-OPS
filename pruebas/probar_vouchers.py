@@ -611,20 +611,49 @@ def lo_externo_del_mes_que_viene_sale_en_la_alerta_de_este(c):
     d = main.vouchers_listar(user=USUARIO)
     c.cierto(not (d["desde"] <= iso(lejos) <= d["hasta"]),
              "la fecha cae fuera del período que se abre por defecto")
-    pend = [p for p in d["pendientes"] if p["fecha_uso"] == iso(lejos)]
-    c.igual(len(pend), 1, "y aun así el bote externo sale en la alerta")
+    pend = [p for p in d["pendientes_fuera"] if p["fecha_uso"] == iso(lejos)]
+    c.igual(len(pend), 1, "y aun así el bote externo llega, en la lista de fuera")
     if pend:
         c.igual(pend[0]["fuera_del_periodo"], True, "marcado como fuera del período")
 
-    # Lo del período no se marca, y lo que ya tiene voucher no vuelve por la ventana.
+    # Lo que ya tiene voucher no vuelve por la ventana.
     conn = conexion()
     try:
         vo.crear(conn, dict(pend[0], **_ficha()), usuario="pruebas") if pend else None
     finally:
         conn.close()
     d = main.vouchers_listar(user=USUARIO)
-    c.igual([p for p in d["pendientes"] if p["fecha_uso"] == iso(lejos)], [],
+    c.igual([p for p in d["pendientes"] + d["pendientes_fuera"]
+             if p["fecha_uso"] == iso(lejos)], [],
             "con su voucher hecho deja de salir, aunque el voucher esté fuera del período")
+
+
+def el_filtro_de_fechas_filtra_lo_pendiente(c):
+    """LO REPORTÓ EL LODGE tras la ventana amplia: «al seleccionar un rango de fechas
+    continúa mostrando todas las fechas». La tabla de pendientes mezclaba lo de fuera.
+    Ahora la tabla es SOLO del rango elegido, y lo de fuera llega aparte."""
+    import main
+    dentro, fuera = HOY + datetime.timedelta(days=3), HOY + datetime.timedelta(days=20)
+    limpiar()
+    cargar([_entrada_por_drake("V1", "01", "09:00", dia=dentro),
+            _entrada_por_drake("V2", "02", "14:30", dia=fuera)])
+    conn = conexion()
+    try:
+        tr.asignar(conn, iso(dentro), "entrada", "Drake", "09:00", bote="EXTERNO")
+        tr.asignar(conn, iso(fuera), "entrada", "Drake", "14:30", bote="EXTERNO")
+    finally:
+        conn.close()
+    d = main.vouchers_listar(desde=iso(dentro), hasta=iso(dentro), user=USUARIO)
+    c.igual([p["fecha_uso"] for p in d["pendientes"]], [iso(dentro)],
+            "con un rango de un día, la tabla trae solo ese día")
+    c.igual([p["fecha_uso"] for p in d["pendientes_fuera"]], [iso(fuera)],
+            "y el otro llega aparte, para el aviso «además hay…»")
+    d = main.vouchers_listar(desde=iso(fuera), hasta=iso(fuera), user=USUARIO)
+    c.igual([p["fecha_uso"] for p in d["pendientes"]], [iso(fuera)],
+            "y cambiando el rango, al revés")
+    # La forma de esquivarlo: que todo caiga en «dentro» con cualquier rango.
+    c.cierto(all(d["desde"] <= p["fecha_uso"] <= d["hasta"] for p in d["pendientes"]),
+             "nada de la tabla cae fuera del rango pedido")
 
 
 def lo_que_quedo_sin_voucher_el_mes_pasado_no_se_esconde(c):
@@ -640,7 +669,7 @@ def lo_que_quedo_sin_voucher_el_mes_pasado_no_se_esconde(c):
     finally:
         conn.close()
     d = main.vouchers_listar(user=USUARIO)
-    c.igual(len([p for p in d["pendientes"] if p["fecha_uso"] == iso(atras)]), 1,
+    c.igual(len([p for p in d["pendientes_fuera"] if p["fecha_uso"] == iso(atras)]), 1,
             "el terrestre externo de hace mes y medio sigue pidiendo voucher")
     # Y lo de hace un año no: la ventana tiene un límite, para no arrastrar historia.
     c.cierto(vo.DIAS_ATRAS < 365, "la ventana no mira un año atrás")
@@ -818,7 +847,9 @@ def la_pantalla_tiene_donde_agregar_proveedores(c):
             ("${API}/api/vouchers/proveedores", "la llamada al servidor"),
             ("cfVouProvActivo(", "el apagar/encender"),
             ("cfVouProvNuevo()\"", "el «+ nuevo» dentro de la ficha del voucher"),
-            ("fuera_del_periodo", "la marca de lo que cae fuera del período")):
+            ("fuera_del_periodo", "la marca de lo que cae fuera del período"),
+            ("pendientes_fuera", "lo de fuera de las fechas, aparte"),
+            ("function cfVouVerFuera(", "el botón para mostrar lo de fuera")):
         c.cierto(pieza in pantalla, f"la pantalla tiene {para_que}")
     # Los campos del formulario, uno por uno.
     panel = pantalla[pantalla.find("function cfVouProveedoresHtml("):]
@@ -855,6 +886,7 @@ PRUEBAS = [
     el_catalogo_dice_quien_es_de_fuera,
     el_guia_externo_de_un_tour_SIN_bote_tambien_pide_voucher,
     lo_externo_del_mes_que_viene_sale_en_la_alerta_de_este,
+    el_filtro_de_fechas_filtra_lo_pendiente,
     lo_que_quedo_sin_voucher_el_mes_pasado_no_se_esconde,
     externo_vuelve_a_ser_de_fuera_al_migrar,
     se_puede_agregar_un_proveedor_sin_tener_vouchers,

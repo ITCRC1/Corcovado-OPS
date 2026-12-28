@@ -1054,53 +1054,97 @@ def la_hoja_del_dia_deja_fuera_las_notas_de_plata(c):
              "pero la hora a la que tiene que registrarse para el vuelo SI")
 
 
-def una_alerta_de_opera_llega_a_la_hoja_del_dia(c):
-    """EL FALLO QUE ESTA PRUEBA EVITA NO DA ERROR: la alerta existe, esta guardada, y el
-    papel que circula no la dice.
+def las_alertas_de_opera_no_salen_en_la_hoja_del_dia(c):
+    """Lo pidio el lodge: «en las reservas se refleja la alerta en la ficha tecnica, lo
+    que esta bien, pero tambien en las notas de la previsualizacion; eliminemos estas
+    notas de alerta, que solo aparezcan notas reales».
 
-    Lo reporto el lodge con la reserva 600382440 —«te adjunto una que se omitio por
-    completo»—: dos alertas de Opera, «los clientes van a dejar el equipaje en la oficina
-    de Picolina» y «el transporte llega entre 1 y 1:30, el capitan es Dago», y ninguna
-    aparecia en la hoja. El texto de la alerta SI se guardaba, pero el repartidor de
-    frases lo mandaba a 'nota_en_casa' y la hoja del dia solo usa 'nota_ingreso' y
-    'nota_salida'. Medido sobre la base del lodge: 43 de las 51 reservas con alerta
-    tenian su texto justo ahi, o sea que el 84% no llegaba al papel.
+    Revierte lo de noviembre (reserva 600382440), que las metio con un «AVISO:» delante.
+
+    LA TRAMPA ES LA SEGUNDA PUERTA. El texto de la alerta tambien se suma a las notas de
+    la reserva —para los detectores de amenidades— y el repartidor de frases manda a la
+    nota de INGRESO las que dicen «llegada» o «check in». Quitar solo el «AVISO:» dejaba
+    esas frases saliendo igual, sin marca. Por eso aqui la alerta habla de la llegada.
     """
     import hoja_dia
     import main
+    USUARIO = {"usuario": "pruebas", "rol": "ADMIN"}
+
+    import alertas_opera
 
     conn = comun.base_limpia()
     llega = HOY
+    alertas = [
+        {"codigo": "FRONT_DESK", "para_cocina": False,
+         "texto": "ATENCION FRONT DESK: LOS CLIENTES DEJAN EL EQUIPAJE EN "
+                  "PICOLINA, RECOGERLO EL 15"},
+        {"codigo": "FRONT_DESK", "para_cocina": False,
+         "texto": "A su llegada cobrar saldo pendiente. El capitan es Dago"}]
+    # COMO LO HACE opera_mapeo.incorporar_detalle: el texto de las alertas se suma a las
+    # notas de la reserva antes de repartirlas por frases.
     r = dict(reserva(74010, "17", ddmmyy(llega),
                      ddmmyy(llega + datetime.timedelta(days=3)), adl=2),
-             alertas_opera=[
-                 {"codigo": "FRONT_DESK", "para_cocina": False,
-                  "texto": "ATENCION FRONT DESK: LOS CLIENTES DEJAN EL EQUIPAJE EN "
-                           "PICOLINA, RECOGERLO EL 15"},
-                 {"codigo": "FRONT_DESK", "para_cocina": False,
-                  "texto": "El transporte llega entre 1 y 1:30 pm. El capitan es Dago"}])
+             notas=("Celebran aniversario, poner flores en la habitacion.\n"
+                    + alertas_opera.texto_para_amenidades(alertas)),
+             alertas_opera=alertas)
     cargar([r], vistas=[r])
+
+    # Que la puerta trasera exista de verdad en la prueba: el texto de la alerta tiene
+    # que haber llegado a la nota de ingreso de la reserva.
+    nota_ingreso = conn.execute("SELECT nota_ingreso FROM reserva WHERE conf_no = '74010'"
+                                ).fetchone()[0] or ""
+    c.cierto("cobrar saldo" in nota_ingreso.lower(),
+             "la frase de la alerta SI cae en la nota de ingreso (la puerta trasera)")
 
     d = hoja_dia.definicion(conn, HOY.isoformat(), main._datos_del_resumen(HOY.isoformat()))
     fila = next((f for f in d["filas"] if str(f["conf_no"]) == "74010"), None)
     c.cierto(fila, "la reserva esta en la hoja")
     if fila:
         casilla = hoja_dia.nota_de_la_fila(fila)
-        c.cierto("PICOLINA" in casilla, "la primera alerta sale en su renglon")
-        c.cierto("Dago" in casilla, "y la segunda tambien")
-        # Marcadas como lo que son: en una casilla que mezcla la nota de Opera con el
-        # vuelo y el BT, hay que poder ver cual es la alerta.
-        c.cierto(casilla.count("AVISO:") == 2, "las dos van marcadas como aviso")
-        # Y SIN el encabezado con el que se guardan: la habitacion ya es el renglon.
-        c.cierto("Hab. 17 ·" not in casilla,
-                 "sin repetir la habitacion dentro de su propia casilla")
-        c.cierto("ATENCION FRONT DESK" not in casilla,
-                 "y sin el «atencion front desk», que se repite en casi todas")
+        c.cierto("AVISO" not in casilla, "no sale ningun «AVISO:»")
+        c.cierto("PICOLINA" not in casilla.upper(), "ni la primera alerta")
+        c.cierto("cobrar saldo" not in casilla.lower(),
+                 "ni la frase de la alerta que se colaba por la nota de ingreso")
+        c.cierto("Dago" not in casilla, "ni el resto de esa alerta")
+
+    # LO QUE SI SIGUE: la alerta en la ficha de la reserva, que es donde el lodge la
+    # quiere, y en la vista previa con sus notas a mano.
+    ficha = main.detalle_reserva("74010", user=USUARIO)
+    textos = " ".join(str(a.get("mensaje") or a) if isinstance(a, dict) else str(a)
+                      for a in ficha.get("alertas_opera") or [])
+    c.cierto("PICOLINA" in textos.upper(), "la alerta sigue en la ficha de la reserva")
+
+    notas = main.notas_hoja_leer(HOY.isoformat(), user=USUARIO)
+    auto = next((f["auto"] for f in notas["filas"] if str(f["conf_no"]) == "74010"), "")
+    c.cierto("PICOLINA" not in (auto or "").upper() and "AVISO" not in (auto or ""),
+             "y el panel de notas de la vista previa tampoco la trae")
 
     paginas, texto = _paginas(hoja_dia.pdf(d))
-    c.igual(paginas, 1, "la hoja con avisos sigue siendo UNA pagina")
-    c.cierto("PICOLINA" in texto, "y el aviso esta impreso")
+    c.cierto("PICOLINA" not in texto.upper(), "ni el PDF impreso")
     conn.close()
+
+
+def una_nota_real_que_no_es_alerta_sigue_saliendo(c):
+    """Para cualquier protección, la prueba de como se esquiva — o aqui, de cuanto se
+    lleva de mas. Quitar las frases de la alerta no puede comerse la nota real del
+    huesped, ni una frase que solo se PARECE."""
+    import hoja_dia
+    alertas = ["Cobrar saldo pendiente de $250 al llegar"]
+    nota = ("Llegan en el vuelo de la tarde. Cobrar saldo pendiente de $250 al llegar. "
+            "Cobrar el spa al salir.")
+    queda = hoja_dia._sin_frases_de_alerta(nota, alertas)
+    c.cierto("vuelo de la tarde" in queda, "la nota real se queda")
+    c.cierto("spa al salir" in queda, "y una frase parecida pero distinta, tambien")
+    c.cierto("$250" not in queda, "solo se va la frase de la alerta")
+    c.igual(hoja_dia._sin_frases_de_alerta(nota, None), nota, "sin alertas no toca nada")
+    # Una nota real SIN punto final, con la alerta sumada en el renglon siguiente como lo
+    # hace la carga de Opera: no se pegan en una sola frase.
+    pegada = "Llegan con un bebe\nCobrar saldo pendiente de $250 al llegar"
+    c.igual(hoja_dia._sin_frases_de_alerta(pegada, alertas), "Llegan con un bebe",
+            "la nota real sin punto se queda y la alerta se va")
+    c.igual(hoja_dia._sin_frases_de_alerta("COBRAR SALDO PENDIENTE DE $250 AL LLEGAR.",
+                                           alertas), None,
+            "y se reconoce aunque cambien las mayusculas")
 
 
 def lo_del_check_in_sale_el_dia_del_check_in_y_no_toda_la_estadia(c):
@@ -1137,8 +1181,10 @@ def lo_del_check_in_sale_el_dia_del_check_in_y_no_toda_la_estadia(c):
 
     estado_llegada, texto_llegada = casilla(llego)
     c.igual(estado_llegada, "ENTRA", "el dia que llega, su renglon dice ENTRA")
-    c.cierto("transporte llega" in texto_llegada,
-             "y ese dia SI sale el aviso de Opera")
+    # Las alertas de Opera ya no van en la hoja NINGUN dia (lo pidio el lodge despues):
+    # ver las_alertas_de_opera_no_salen_en_la_hoja_del_dia.
+    c.cierto("transporte llega" not in texto_llegada,
+             "ni el dia de llegada sale la alerta de Opera")
 
     estado_hoy, texto_hoy = casilla(HOY)
     c.igual(estado_hoy, "EN CASA", "dos dias despues solo esta alojado")
@@ -1163,7 +1209,7 @@ def lo_del_check_in_sale_el_dia_del_check_in_y_no_toda_la_estadia(c):
     conn.close()
 
 
-def un_aviso_largo_no_empuja_fuera_el_vuelo_ni_el_BT(c):
+def una_nota_larga_no_empuja_fuera_el_vuelo_ni_el_BT(c):
     """EL ORDEN DE LA CASILLA ES UNA REGLA, no una preferencia.
 
     Antes, la casilla era una cadena a la que cada cosa se pegaba por detras y el dibujo
@@ -1174,21 +1220,21 @@ def un_aviso_largo_no_empuja_fuera_el_vuelo_ni_el_BT(c):
     import hoja_dia
 
     fila = {
-        "avisos": ["EL TRANSPORTE LLEGA ENTRE 1 Y 1:30 PM PARA INTERCAMBIAR CLIENTES, "
-                   "EL CAPITAN ES DAGO, " + "x" * 300],
         "vuelo": "VUELO RZ1116 · avión 9:10",
         "bt": "BT 11:00 · Dorado / Willy",
         "nota_opera": "y" * 400,
     }
     casilla = hoja_dia._componer_nota(fila)
-    c.cierto("VUELO RZ1116" in casilla, "el vuelo sobrevive a un aviso largo")
+    c.cierto("VUELO RZ1116" in casilla, "el vuelo sobrevive a una nota larga")
     c.cierto("avión 9:10" in casilla, "con su hora de avion")
     c.cierto("BT 11:00" in casilla, "y el BT tambien")
-    c.cierto(casilla.startswith("AVISO:"), "el aviso va delante de todo")
     c.cierto(casilla.index("VUELO") < casilla.index("yyy"),
              "y la nota libre de Opera va la ultima, que es la que se recorta")
-    c.cierto(len(fila["avisos"][0]) > hoja_dia.TOPE_AVISO and "…" in casilla,
-             "un aviso larguisimo se recorta, pero se ve que sigue")
+    c.cierto(casilla.count("y") <= hoja_dia.TOPE_NOTA_AUTO + 2,
+             "y se recorta a su tope")
+    # Un «avisos» que llegara por error ya no se imprime.
+    c.cierto("AVISO" not in hoja_dia._componer_nota(dict(fila, avisos=["COBRAR $678"])),
+             "las alertas no entran a la casilla aunque vengan en la fila")
 
 
 def la_hoja_se_mira_como_imagen_porque_android_no_dibuja_el_pdf(c):
@@ -1289,9 +1335,10 @@ PRUEBAS = [
     el_titular_no_desaparece_de_su_propio_renglon,
     una_habitacion_que_cambia_de_huesped_no_mezcla_sus_horas,
     la_hoja_del_dia_deja_fuera_las_notas_de_plata,
-    una_alerta_de_opera_llega_a_la_hoja_del_dia,
+    las_alertas_de_opera_no_salen_en_la_hoja_del_dia,
+    una_nota_real_que_no_es_alerta_sigue_saliendo,
     lo_del_check_in_sale_el_dia_del_check_in_y_no_toda_la_estadia,
-    un_aviso_largo_no_empuja_fuera_el_vuelo_ni_el_BT,
+    una_nota_larga_no_empuja_fuera_el_vuelo_ni_el_BT,
     la_hoja_se_mira_como_imagen_porque_android_no_dibuja_el_pdf,
     un_area_inventada_se_rechaza,
 ]
