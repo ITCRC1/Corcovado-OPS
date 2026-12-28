@@ -5017,6 +5017,145 @@ async function vistaPreviaAlergias(fecha) {
   });
 }
 
+// ---------- EL RESUMEN BRIEFING ----------
+//
+// Lo pidió el lodge, 2026-12-28: en Resumen de operación, «una previsualización con este
+// tipo de información, similar a la tabla de alergias del restaurante (que sea como una
+// ficha), que se llame resumen briefing». Es el resumen que escriben a mano cada noche
+// para el grupo del staff: desayunos, tours, ingresos, la actividad de la tarde y
+// almuerzos. La ficha la arma el servidor (backend/briefing.py) y aquí se mira con el
+// mismo visor que la de alergias.
+//
+// Dos cosas se escriben aquí porque el sistema no las puede saber: si el desayuno es
+// CARTA o BUFFET, y la nota de la tarde, que va EN BLANCO —«no siempre es sunset
+// activity»—. Las dos quedan guardadas por día.
+//
+// SE MUEVE DE FECHA POR DENTRO, como la hoja de operación: «que se filtre por fechas».
+window._brief = null;
+
+async function traerBriefing(fecha) {
+  try {
+    const res = await fetchAuth(`${API}/api/briefing?fecha=${encodeURIComponent(fecha)}`);
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.status);
+    const datos = await res.json();
+    const img = await fetchAuth(`${API}/api/export/briefing?fecha=${encodeURIComponent(fecha)}`);
+    if (!img.ok) throw new Error((await img.json().catch(() => ({}))).detail || img.status);
+    return { datos, blob: await img.blob() };
+  } catch (e) {
+    avisar("No se pudo armar el briefing: " + (e.message || e), true);
+    return null;
+  }
+}
+
+function tituloBriefing(fecha) {
+  return `Resumen briefing · ${fecha} ${etiquetaFecha(fecha)}`;
+}
+
+async function vistaPreviaBriefing(fecha) {
+  avisar("Preparando el briefing…");
+  const t = await traerBriefing(fecha);
+  if (!t) return;
+  window._brief = { fecha, datos: t.datos };
+  window._brief.visor = mostrarImagen({
+    blob: t.blob,
+    titulo: tituloBriefing(fecha),
+    subtitulo: "La operación del día para el grupo del staff. El desayuno y la nota de la "
+               + "tarde se eligen abajo; lo demás sale del sistema.",
+    archivo: `briefing-${fecha}.png`,
+    pdf: `${API}/api/export/briefing?fecha=${fecha}&formato=pdf`,
+    barra: `<div class="filterbar" style="margin:6px 0 0;">
+        <button class="btn" onclick="briefingIrA(shiftDate(window._brief.fecha,-1))">‹</button>
+        <input type="date" id="brief-fecha" value="${escaparAtributo(fecha)}" onchange="briefingIrA(this.value)">
+        <button class="btn" onclick="briefingIrA(shiftDate(window._brief.fecha,1))">›</button>
+        <button class="btn" onclick="briefingIrA(hoyISO())">Hoy</button>
+        <button class="btn" onclick="briefingIrA(masDiasISO(1))">Mañana</button>
+      </div>`,
+    panel: panelBriefing(t.datos),
+    alCerrar: () => { window._brief = null; },
+  });
+}
+
+// La nota escrita y todavía sin guardar no se pierde en silencio al cambiar de día.
+function briefingNotaSinGuardar() {
+  const b = window._brief, caja = document.getElementById("brief-nota");
+  return !!(b && caja && caja.value.trim() !== (b.datos.nota || "").trim());
+}
+
+async function briefingIrA(fecha) {
+  const b = window._brief;
+  if (!b || !fecha) return;
+  if (briefingNotaSinGuardar()
+      && !confirm("La nota de este día no está guardada. ¿Cambiar de día igual?")) {
+    const campo = document.getElementById("brief-fecha");
+    if (campo) campo.value = b.fecha;
+    return;
+  }
+  const t = await traerBriefing(fecha);
+  if (!t || !window._brief) return;
+  pintarBriefing(fecha, t);
+}
+
+function pintarBriefing(fecha, t) {
+  const b = window._brief;
+  b.fecha = fecha; b.datos = t.datos;
+  b.visor.cambiar(t.blob, {
+    titulo: tituloBriefing(fecha), archivo: `briefing-${fecha}.png`,
+    pdf: `${API}/api/export/briefing?fecha=${fecha}&formato=pdf`,
+  });
+  b.visor.ponerPanel(panelBriefing(t.datos));
+  const campo = document.getElementById("brief-fecha");
+  if (campo) campo.value = fecha;
+}
+
+function panelBriefing(d) {
+  const puede = puedeEscribir("resumen");
+  const modo = (m) => `<button class="btn${d.desayuno.modo === m ? " btn-primary" : ""}"
+      ${puede ? "" : "disabled"} onclick="briefingGuardar({desayuno:'${m}'})">${m === "BUFFET" ? "Buffet" : "Carta"}</button>`;
+  const quien = d.actualizado_en
+    ? `Guardado ${escaparHTML(String(d.actualizado_en).slice(0, 16).replace("T", " "))}${d.actualizado_por ? " por " + escaparHTML(d.actualizado_por) : ""}`
+    : "";
+  return `<div class="detail-panel" style="margin-top:12px;">
+    <p style="margin:0 0 6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <strong>Desayuno · ${d.desayuno.pax} pax</strong> ${modo("BUFFET")} ${modo("CARTA")}
+      ${d.desayuno.elegido ? "" : `<span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">nadie lo eligió todavía: sale Buffet</span>`}</p>
+    <label for="brief-nota" style="display:block;font-weight:600;margin:12px 0 4px;">Nota / actividad de la tarde
+      <span style="font-weight:400;color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">— cambia cada día: escribila como debe salir. La primera línea sale en negrita. En blanco, la ficha deja el espacio para escribirla a mano.</span></label>
+    <textarea id="brief-nota" rows="3" maxlength="${d.limite_nota || 600}" ${puede ? "" : "readonly"}
+      placeholder="Por ejemplo: SUNSET ACTIVITY · V.7 · 4 PAX"
+      style="width:100%;font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:inherit;">${escaparHTML(d.nota || "")}</textarea>
+    ${d.pista_nota ? `<p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:4px 0 0;">
+      En el sistema hay: <strong>${escaparHTML(d.pista_nota)}</strong>
+      ${puede ? `· <a href="#" style="color:var(--forest);" onclick="document.getElementById('brief-nota').value=${escaparAtributo(JSON.stringify(d.pista_nota))};return false;">usar este texto</a>` : ""}</p>` : ""}
+    <p style="margin:8px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      ${puede ? `<button class="btn btn-primary" onclick="briefingGuardar({nota: document.getElementById('brief-nota').value})">Guardar nota</button>` : ""}
+      <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${quien}</span></p>
+  </div>`;
+}
+
+async function briefingGuardar(cambios) {
+  const b = window._brief;
+  if (!b) return;
+  // Cambiar el desayuno no puede llevarse la nota a medio escribir: se manda con ella.
+  if (!("nota" in cambios) && briefingNotaSinGuardar())
+    cambios.nota = document.getElementById("brief-nota").value;
+  try {
+    const res = await fetchAuth(`${API}/api/briefing`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fecha: b.fecha, ...cambios }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.status);
+  } catch (e) {
+    avisar("No se pudo guardar: " + (e.message || e), true);
+    return;
+  }
+  // LA FICHA SE VUELVE A PEDIR: lo que queda dibujado sale de la base, no de lo que se
+  // acaba de teclear. Si algo no se guardó, se ve al instante en la ficha.
+  const t = await traerBriefing(b.fecha);
+  if (!t || !window._brief) return;
+  pintarBriefing(b.fecha, t);
+  avisar("Guardado en el briefing.");
+}
+
 // EL VISOR, UNO SOLO para todo lo que se mira y se imprime: la hoja de operación y la
 // tarjeta de cocina. Si cada pantalla armara el suyo, una acabaría sin liberar el objeto
 // al cerrar —son megabytes por cada vez que se abre— o imprimiendo la página entera.
@@ -15228,6 +15367,7 @@ function vistaResumenDia(d, fecha, F) {
           ${barraFechasResumen(F, fecha)}
           <div class="filterbar" style="margin-top:6px;justify-content:flex-end;">
             <button class="btn btn-primary" onclick="vistaPreviaHoja('${fecha}')">👁 Vista previa</button>
+            <button class="btn btn-primary" onclick="vistaPreviaBriefing('${fecha}')">📋 Resumen briefing</button>
             <button class="btn" onclick="descargar('resumen-operacion', {fecha:'${fecha}'}, 'xlsx')">⬇ Excel</button>
             <button class="btn" onclick="descargar('resumen-operacion', {fecha:'${fecha}'}, 'pdf')">⬇ PDF</button>
           </div>
@@ -15420,6 +15560,8 @@ function vistaResumenPeriodo(d, F) {
           ${barraFechasResumen(F, null)}
           <div class="filterbar" style="margin-top:6px;justify-content:flex-end;">
             <button class="btn btn-primary" onclick="vistaPreviaHoja(null,'${d.desde}','${d.hasta}')">👁 Vista previa</button>
+            <!-- La ficha es de UN día: abre en el primero del rango y se pasa de día por dentro. -->
+            <button class="btn btn-primary" onclick="vistaPreviaBriefing('${d.desde}')">📋 Resumen briefing</button>
             <button class="btn" onclick="descargar('resumen-operacion', {desde:'${d.desde}', hasta:'${d.hasta}'}, 'xlsx')">⬇ Excel</button>
             <button class="btn" onclick="descargar('resumen-operacion', {desde:'${d.desde}', hasta:'${d.hasta}'}, 'pdf')">⬇ PDF</button>
           </div>

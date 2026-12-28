@@ -1517,6 +1517,17 @@ CREATE TABLE IF NOT EXISTS pv_paso (
 );
 CREATE INDEX IF NOT EXISTS idx_pv_paso_doc ON pv_paso(documento_id);
 
+-- LO QUE SE ESCRIBE A MANO EN EL «RESUMEN BRIEFING» DE UN DIA (2026-12-28): si el
+-- desayuno es BUFFET o CARTA, y la nota de la tarde, que el lodge escribe porque cambia
+-- («no siempre es sunset activity»). Lo demas de la ficha se calcula. Ver briefing.py.
+CREATE TABLE IF NOT EXISTS briefing_dia (
+    fecha TEXT PRIMARY KEY,           -- YYYY-MM-DD
+    desayuno TEXT,                    -- BUFFET / CARTA; NULL = nadie lo eligio todavia
+    nota TEXT,
+    actualizado_por TEXT,
+    actualizado_en TEXT
+);
+
 -- EL BORRADOR DE UNA ORDEN DE COMPRA que se estaba armando y no se termino. Lo pidio el
 -- lodge (2026-12-28): que lo escrito no se pierda al cerrar la ventana o cambiar de
 -- pantalla. No es un pv_documento a proposito: una orden «Solicitado» ya tiene numero y

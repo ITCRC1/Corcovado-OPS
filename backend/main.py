@@ -6662,6 +6662,58 @@ def export_alergias_cocina(fecha: str, formato: str = "png",
                            adjunto=False)
 
 
+# ---------------------------------------------------------------------------
+# El «Resumen briefing»: la ficha del día para el grupo del staff. Ver briefing.py.
+# ---------------------------------------------------------------------------
+
+def _definicion_briefing(fecha):
+    import briefing
+    try:
+        datetime.date.fromisoformat(str(fecha))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="La fecha no se entiende")
+    resumen = _datos_del_resumen(fecha)
+    conn = get_connection()
+    try:
+        return briefing.definicion(conn, fecha, resumen)
+    finally:
+        conn.close()
+
+
+@app.get("/api/briefing")
+def briefing_leer(fecha: str, user: dict = Depends(exige("resumen"))):
+    """Los datos de la ficha de un día: lo calculado y lo escrito a mano."""
+    return _definicion_briefing(fecha)
+
+
+@app.post("/api/briefing")
+def briefing_guardar(payload: dict, user: dict = Depends(exige("resumen", escribir=True))):
+    """Guarda el modo del desayuno y/o la nota de un día. Lo que no venga, no se toca."""
+    import briefing
+    fecha = str(payload.get("fecha") or "")
+    conn = get_connection()
+    try:
+        briefing.guardar(conn, fecha, desayuno=payload.get("desayuno"),
+                         nota=payload.get("nota"),
+                         usuario=user.get("usuario") or user.get("username"))
+    except briefing.BriefingInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    return _definicion_briefing(fecha)
+
+
+@app.get("/api/export/briefing")
+def export_briefing(fecha: str, formato: str = "png",
+                    user: dict = Depends(exige("resumen"))):
+    """La ficha como imagen (para mirarla y reenviarla) o en PDF."""
+    import briefing
+    d = _definicion_briefing(fecha)
+    if formato == "pdf":
+        return export_response(briefing.pdf(d), f"briefing-{fecha}", "pdf")
+    return export_response(briefing.imagen(d), f"briefing-{fecha}", "png", adjunto=False)
+
+
 @app.get("/api/export/restaurantes")
 def export_restaurantes(fecha: str = None, desde: str = None, hasta: str = None,
                         formato: str = "xlsx",
