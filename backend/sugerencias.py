@@ -134,9 +134,24 @@ def _propuestas(filas):
         if len(ap) >= 3:
             por_apellido.setdefault(ap, []).append(r)
 
+    # SE PROPONEN JUNTAS, NO DE A PAREJAS. Lo reportó el lodge con cuatro habitaciones a
+    # nombre de «BLAKE» que llegaban el mismo día: salían SEIS sugerencias —todas las
+    # parejas posibles—, casi iguales a la vista. Al contestar «sí» a una quedaban las
+    # otras cinco con los mismos nombres, y parecía que el botón no hacía nada. Ahora las
+    # parejas que cumplen la regla se juntan (si A va con B y B con C, van las tres) y se
+    # pregunta UNA vez por el conjunto.
     for ap, miembros in por_apellido.items():
         if len(miembros) < 2:
             continue
+        padre = {m["conf_no"]: m["conf_no"] for m in miembros}
+
+        def raiz(x):
+            while padre[x] != x:
+                padre[x] = padre[padre[x]]
+                x = padre[x]
+            return x
+
+        razones = {}
         for i, a in enumerate(miembros):
             for b in miembros[i + 1:]:
                 if not _se_solapan(a, b):
@@ -145,10 +160,55 @@ def _propuestas(filas):
                 misma_agencia = bool(_agencia(a)) and _agencia(a) == _agencia(b)
                 if not (misma_llegada or misma_agencia):
                     continue
-                razon = "llegan el mismo día" if misma_llegada else "vienen por la misma agencia"
-                salida.append(([a["conf_no"], b["conf_no"]], "apellido",
-                               f"Mismo apellido {ap.title()}, {razon}", "MEDIA"))
+                ra, rb = raiz(a["conf_no"]), raiz(b["conf_no"])
+                if ra != rb:
+                    padre[rb] = ra
+                razones[a["conf_no"]] = razones[b["conf_no"]] = (
+                    "llegan el mismo día" if misma_llegada else "vienen por la misma agencia")
+        conjuntos = {}
+        for c in razones:
+            conjuntos.setdefault(raiz(c), []).append(c)
+        for confs in conjuntos.values():
+            if len(confs) < 2:
+                continue
+            motivos = {razones[c] for c in confs}
+            razon = motivos.pop() if len(motivos) == 1 else "coinciden en fechas"
+            salida.append((confs, "apellido", f"Mismo apellido {ap.title()}, {razon}",
+                           "MEDIA"))
     return salida
+
+
+def _contenida(chica, grande):
+    """Si una sugerencia está dentro de otra (sus reservas son parte de las de la otra)."""
+    return set(chica) <= set(grande)
+
+
+def _cerrar_las_cubiertas(conn, usuario="sistema"):
+    """Cierra las sospechas pendientes cuyas reservas YA viajan juntas.
+
+    Pasa al confirmar una sugerencia que contiene a otras —las parejas viejas de un
+    mismo apellido, que pueden seguir guardadas de antes de que se propusieran por
+    conjunto— o cuando recepción liga a mano. Sin esto seguían preguntando «¿son grupo?»
+    por habitaciones que ya lo eran, y contestar no cambiaba nada que se viera.
+    """
+    filas = {r["conf_no"]: dict(r) for r in conn.execute(
+        "SELECT conf_no, grupo_id, block_code FROM reserva")}
+    cerradas = 0
+    for s in conn.execute(
+            "SELECT id, conf_nos FROM sugerencia_grupo WHERE estado = 'PENDIENTE'").fetchall():
+        confs = json.loads(s["conf_nos"])
+        if any(c not in filas for c in confs):
+            continue
+        claves = {grupos.clave_de(filas[c]) for c in confs}
+        if len(claves) != 1:
+            continue
+        grupo_id = filas[confs[0]].get("grupo_id")
+        conn.execute(
+            """UPDATE sugerencia_grupo SET estado = 'CONFIRMADA', grupo_id = ?,
+               resuelto_en = datetime('now'), resuelto_por = ? WHERE id = ?""",
+            (grupo_id, usuario, s["id"]))
+        cerradas += 1
+    return cerradas
 
 
 def detectar(conn):
@@ -162,6 +222,10 @@ def detectar(conn):
         return 0
     por_conf = {r["conf_no"]: r for r in filas}
     conocidas = {r["clave"] for r in conn.execute("SELECT clave FROM sugerencia_grupo")}
+    # Lo que recepción ya dijo que NO va junto. Un conjunto que contenga una de esas
+    # parejas no se propone: sería volver a preguntar lo ya contestado, con otro envoltorio.
+    descartadas = [json.loads(r["conf_nos"]) for r in conn.execute(
+        "SELECT conf_nos FROM sugerencia_grupo WHERE estado = 'DESCARTADA'")]
 
     nuevas = 0
     for conf_nos, motivo, detalle, confianza in _propuestas(filas):
@@ -174,12 +238,15 @@ def detectar(conn):
         clave = clave_de(conf_nos)
         if clave in conocidas:
             continue
+        if any(_contenida(d, conf_nos) for d in descartadas):
+            continue
         conn.execute(
             """INSERT INTO sugerencia_grupo (clave, conf_nos, motivo, detalle, confianza)
                VALUES (?,?,?,?,?)""",
             (clave, json.dumps(conf_nos), motivo, detalle, confianza))
         conocidas.add(clave)
         nuevas += 1
+    _cerrar_las_cubiertas(conn)
     return nuevas
 
 
@@ -202,11 +269,19 @@ def pendientes(conn):
            FROM reserva WHERE res_status != 'CANCELADA'""").fetchall()}
 
     salida = []
-    for s in conn.execute(
-            "SELECT * FROM sugerencia_grupo WHERE estado = 'PENDIENTE' ORDER BY confianza, id"):
+    pendientes_ = [dict(s) for s in conn.execute(
+        "SELECT * FROM sugerencia_grupo WHERE estado = 'PENDIENTE' ORDER BY confianza, id")]
+    vivas = [json.loads(s["conf_nos"]) for s in pendientes_
+             if all(c in filas for c in json.loads(s["conf_nos"]))]
+    for s in pendientes_:
         confs = json.loads(s["conf_nos"])
         # Si alguna reserva se canceló o desapareció, la sospecha ya no tiene sentido.
         if any(c not in filas for c in confs):
+            continue
+        # Una pareja que está DENTRO de otra sugerencia pendiente no se enseña aparte: es
+        # la misma pregunta dos veces. Quedan así las parejas guardadas antes de que se
+        # propusieran por conjunto. Contestar la grande las cierra (ver confirmar/descartar).
+        if any(_contenida(confs, otra) and len(otra) > len(confs) for otra in vivas):
             continue
         miembros = [filas[c] for c in confs]
         miembros.sort(key=lambda x: int(x["room_no"]) if (x["room_no"] or "").isdigit() else 999)
@@ -272,15 +347,31 @@ def confirmar(conn, sugerencia_id, usuario=None):
         """UPDATE sugerencia_grupo SET estado = 'CONFIRMADA', grupo_id = ?,
            resuelto_en = datetime('now'), resuelto_por = ? WHERE id = ?""",
         (grupo_id, usuario, sugerencia_id))
+    # Las que quedaron cubiertas —las parejas dentro de este conjunto, u otra que ya solo
+    # nombra habitaciones de este grupo— se cierran solas.
+    _cerrar_las_cubiertas(conn, usuario or "sistema")
     return grupo_id
 
 
 def descartar(conn, sugerencia_id, usuario=None):
-    """Recepción dice que no. No se vuelve a preguntar."""
-    conn.execute(
-        """UPDATE sugerencia_grupo SET estado = 'DESCARTADA',
-           resuelto_en = datetime('now'), resuelto_por = ? WHERE id = ?""",
-        (usuario, sugerencia_id))
+    """Recepción dice que no. No se vuelve a preguntar.
+
+    Tampoco por las parejas que están DENTRO de este conjunto: si no, al decir «no» a las
+    cuatro habitaciones reaparecerían las seis parejas que estaban escondidas detrás.
+    """
+    s = conn.execute("SELECT conf_nos FROM sugerencia_grupo WHERE id = ?",
+                     (sugerencia_id,)).fetchone()
+    ids = [sugerencia_id]
+    if s:
+        grande = json.loads(s["conf_nos"])
+        ids += [r["id"] for r in conn.execute(
+            "SELECT id, conf_nos FROM sugerencia_grupo WHERE estado = 'PENDIENTE'")
+            if r["id"] != sugerencia_id and _contenida(json.loads(r["conf_nos"]), grande)]
+    for i in ids:
+        conn.execute(
+            """UPDATE sugerencia_grupo SET estado = 'DESCARTADA',
+               resuelto_en = datetime('now'), resuelto_por = ? WHERE id = ?""",
+            (usuario, i))
 
 
 def deshacer(conn, grupo_id, usuario=None):
