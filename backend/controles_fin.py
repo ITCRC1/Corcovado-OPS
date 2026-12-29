@@ -84,18 +84,26 @@ def _con_cache(clave: str, segundos: int, fn):
     return valor
 
 
-def refrescar(conn) -> None:
+def refrescar(conn, anio: int | None = None, mes: int | None = None) -> None:
     """Olvida lo leído de FinPlan y del Daily Report: lo próximo se vuelve a pedir.
 
     Owner, 2026-12-16: «al actualizar los gastos en FinPlan… debes darme un botón para
     darle refresh». Solo lee de nuevo; no toca nada en las otras apps. Los ingresos
     guardados no se borran (sirven si el Daily Report no contesta): los de los últimos
     días se marcan como viejos para que se vuelvan a pedir.
+
+    Con año y mes se vuelve a pedir ese mes ENTERO (owner, 2026-12-29): una corrección en
+    el Daily de un día de más de tres días no llegaba nunca, porque ese día ya estaba
+    guardado. `leido_en` vacío quiere decir «hay que volver a pedirlo»; el monto se queda
+    por si el Daily no contesta.
     """
     with _CACHE_LOCK:
         _CACHE.clear()
     conn.execute("UPDATE controles_fin_ingreso_dia SET leido_en = datetime('now', '-1 day') WHERE fecha >= ?",
                  ((reloj.hoy() - timedelta(days=3)).isoformat(),))
+    if anio and mes:
+        conn.execute("UPDATE controles_fin_ingreso_dia SET leido_en = NULL WHERE fecha LIKE ?",
+                     (f"{anio:04d}-{mes:02d}-%",))
     conn.commit()
 
 
@@ -118,10 +126,25 @@ def es_admin(user: dict) -> bool:
     return auth.puede(user, "usuarios", escribir=True)
 
 
+def como_empleado(user: dict, dept: str) -> dict:
+    """El mismo usuario, con los permisos de un empleado que solo ve `dept`.
+
+    Owner, 2026-12-29: «cómo me pongo en modo empleados». Lo recorta el servidor, con las
+    mismas reglas que a un empleado de verdad; esconder cosas en la pantalla enseñaría
+    otra. Solo sirve a quien administra: a los demás los deja igual, así que con esto
+    nadie puede ver un departamento que no tenga.
+    """
+    if not es_admin(user) or not dept.isalnum():
+        return user
+    return {**dict(user), "permisos_json": '{"controles_fin": "ver"}', "solo_depto": dept}
+
+
 def areas_de(conn, user: dict) -> list[str] | None:
     """Los departamentos de FinPlan que ve el usuario. None = todos."""
     if es_admin(user):
         return None
+    if user.get("solo_depto"):
+        return [user["solo_depto"]]
     return [r["dept"] for r in conn.execute(
         "SELECT dept FROM controles_fin_area WHERE usuario_id = ? ORDER BY dept", (user["id"],))]
 
@@ -264,7 +287,7 @@ def pedidos(conn, anio: int, info: dict) -> dict:
             f"""SELECT d.numero, d.fecha, d.departamento AS dep_doc, pr.nombre AS proveedor,
                        m.descripcion, m.cantidad, m.cantidad_recibida, m.estado,
                        m.departamento AS dep_lin, m.recibido_en,
-                       COALESCE(m.valor_unitario, p.valor_unitario) AS vu, c.codigo AS cuenta_pv
+                       COALESCE(m.valor_unitario, p.valor_unitario) AS vu, c.codigo AS cuenta_pv, p.unidad
                   FROM pv_movimiento m JOIN pv_documento d ON d.id = m.documento_id
                   LEFT JOIN pv_producto p ON p.codigo = m.codigo
                   LEFT JOIN pv_cuenta c ON c.id = m.cuenta_id
@@ -313,7 +336,7 @@ def pedidos(conn, anio: int, info: dict) -> dict:
         lineas.setdefault(f"{dept}|{cuenta}", []).append({
             "mes": mes, "mes_orden": mes_orden, "fecha": f["fecha"],
             "recibido": cuando if recibido and f["recibido_en"] else None, "orden": f["numero"], "proveedor": f["proveedor"] or "",
-            "articulo": f["descripcion"] or "", "cantidad": cant, "estado": f["estado"],
+            "articulo": f["descripcion"] or "", "cantidad": cant, "unidad": f["unidad"] or "", "estado": f["estado"],
             "usd": round(usd, 2), "sin_precio": f["vu"] is None})
     return {"por_dept": por_dept, "lineas": lineas, "sin_precio": sin_precio,
             "pares": sorted(pares.values(), key=lambda x: (x["dept"] is not None, -x["usd"]))}
@@ -721,21 +744,24 @@ def semanas(anio: int) -> dict:
 
 
 # ───────────────────────────── food cost y beverage cost ─────────────────────────────
-def _dia_dailyops(conn, d: date) -> dict:
+def _dia_dailyops(conn, d: date, preguntar: bool = True) -> dict:
     """Lo que el Daily Report dice de un día: ingreso de A&B y habitaciones comp.
 
     Se guarda en `controles_fin_ingreso_dia`. Un día cargado y con más de tres días de
     viejo ya no cambia: se usa lo guardado. Los recientes se vuelven a pedir si lo
-    guardado tiene más de diez minutos.
+    guardado tiene más de diez minutos. Con `leido_en` vacío (el botón Actualizar) se
+    vuelve a pedir aunque sea viejo. `preguntar=False`: el Daily está caído, solo lo guardado.
     """
     k = d.isoformat()
     g = conn.execute("SELECT *, (julianday('now') - julianday(leido_en)) * 1440 AS minutos "
                      "FROM controles_fin_ingreso_dia WHERE fecha = ?", (k,)).fetchone()
     viejo = d < reloj.hoy() - timedelta(days=3)
-    if g and ((g["cargado"] and viejo) or (g["minutos"] is not None and g["minutos"] < 10)):
+    if g and ((g["cargado"] and viejo and g["leido_en"]) or (g["minutos"] is not None and g["minutos"] < 10)):
         return _fila_ingreso(g)
     if not DAILYOPS_URL:
         return {"cargado": False, "error": True}
+    if not preguntar:
+        return {**_fila_ingreso(g), "error": True} if g else {"cargado": False, "error": True}
     try:
         r = _pedir(f"{DAILYOPS_URL}/revenue/{k}", timeout=60)
     except FuenteError:
@@ -770,7 +796,11 @@ def costos_ayb(conn, anio: int, mes: int) -> dict:
     # Uno por uno: el Daily-Ops arma el reporte entero por cada día y, pedido en
     # paralelo, se traba (medido 2026-12-11: 11 días en paralelo, 61 s; uno por uno,
     # 0,6 s cada uno). Los días viejos salen de lo guardado.
-    dop = {d: _dia_dailyops(conn, d) for d in con_dato}
+    # Dos fallas seguidas = está caído: no se espera hasta un minuto por cada día que falta.
+    dop, fallas = {}, 0
+    for d in con_dato:
+        dop[d] = _dia_dailyops(conn, d, preguntar=fallas < 2)
+        fallas = fallas + 1 if dop[d].get("error") else (fallas if fallas >= 2 else 0)
     guardados = {r["fecha"]: dict(r) for r in conn.execute(
         "SELECT fecha, costo_food, costo_bev, nota, actualizado_por, actualizado_en "
         "FROM controles_fin_costo_ayb WHERE fecha BETWEEN ? AND ?",
