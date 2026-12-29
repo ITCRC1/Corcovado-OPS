@@ -429,8 +429,11 @@ def reserva_de_token(conn, conf_no, token):
         return None
     if not secrets.compare_digest(str(dict(fila)["token"]), str(token)):
         return None
+    # adl y chl: con ellos la página sabe si el rooming ya nombra a todo el cuarto. Ver
+    # hoja_dia._nombre_legible.
     r = conn.execute(
-        """SELECT conf_no, room_no, nombre_principal, arr_date, dep_date, res_status
+        """SELECT conf_no, room_no, nombre_principal, arr_date, dep_date, res_status,
+                  adl, chl
            FROM reserva WHERE conf_no = ?""", (conf_no,)).fetchone()
     if not r or (dict(r)["res_status"] or "").upper() == "CANCELADA":
         return None

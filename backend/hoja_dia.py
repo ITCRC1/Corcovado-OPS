@@ -20,6 +20,7 @@ import io
 import re
 import unicodedata
 
+import nombres_huesped as _nh
 import notas as _notas
 import notas_hoja as _mano
 
@@ -347,7 +348,10 @@ def _persona(bruto):
     como «Portnoy/Alex»— se imprimía con la barra puesta: «PORTNOY/ALEX» en la hoja que
     se lee en el muelle.
     """
-    texto = " ".join(str(bruto or "").split())
+    # Sin el código del grupo delante («NH-Jennifer…»). nombres_huesped ya lo quita al
+    # guardar; se repite aquí para lo que se guardó antes de esa regla y todavía no pasó
+    # por la limpieza del arranque. Ver nombres_huesped.sin_prefijo_de_grupo.
+    texto = _nh.sin_prefijo_de_grupo(" ".join(str(bruto or "").split()))
     if "/" in texto:
         apellido, nombre = texto.split("/", 1)
         texto = f"{nombre.strip()} {apellido.strip()}".strip()
@@ -367,7 +371,24 @@ def _llave_de_persona(nombre):
     return tuple(sorted(p for p in re.split(r"[^A-Z0-9]+", base) if p))
 
 
-def _nombre_legible(acompanantes, principal, mayusculas=True):
+def _es_la_misma_persona(a, b):
+    """Dos llaves de `_llave_de_persona` que nombran a la misma persona.
+
+    Iguales, o una DENTRO de la otra: el titular de la reserva suele venir corto
+    —«Gibbens/Jennifer»— y el rooming con el nombre entero —«Jennifer Wall Gibbens»—.
+    Comparando solo llaves iguales eran dos personas, y la hoja escribía a Jennifer dos
+    veces en su propio renglón. Se exige que la corta tenga al menos dos palabras: con
+    una sola («Jennifer») cualquiera que se llame igual parecería ella.
+    """
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    corta, larga = (a, b) if len(a) <= len(b) else (b, a)
+    return len(corta) >= 2 and set(corta) <= set(larga)
+
+
+def _nombre_legible(acompanantes, principal, mayusculas=True, pax=None):
     """«Johnson/Derek» -> «DEREK JOHNSON», y los demás del cuarto unidos por Y.
 
     Es como lo escribe el lodge en su hoja —«DEREK JOHNSON Y ANDREA OGG»— y no es un
@@ -389,20 +410,51 @@ def _nombre_legible(acompanantes, principal, mayusculas=True):
     que la lee el huésped y no el staff: ahí las mayúsculas se leen como un grito. La
     COMPOSICIÓN es la misma a propósito —quién va en el cuarto y en qué orden— para que
     la hoja y el enlace no nombren a gente distinta.
+
+    CON `pax`, SE SABE SI EL ROOMING YA TRAE A TODO EL CUARTO. Lo reportó el lodge con el
+    grupo NH: los nombres salían duplicados. Las dos fuentes no significan lo mismo —la
+    lista del PDF o de la nota de la agencia nombra a todo el cuarto; los
+    `accompanyGuests` de Opera, solo a los otros—, y la regla de arriba suponía siempre
+    la segunda. Cuando el titular venía escrito distinto en la lista completa
+    —«Libby Penman» y «Elizabeth Jane Penman», o con el código del grupo delante— no se
+    reconocía y salía dos veces; y cuando quien reservó no viaja —«Kriegler/Lauren», un
+    cuarto que ocupan Blakely y Graham— la hoja nombraba a alguien que no está.
+
+    Así que: si el rooming trae TANTOS NOMBRES COMO PAX, es la lista del cuarto entero y
+    se escribe ella sola (con el titular primero si se le reconoce dentro). Si trae
+    menos, son los acompañantes y el titular va delante, como siempre. Sin `pax` se
+    sigue la regla de siempre.
     """
     titular = _persona(principal)
-    # El marcador de «no hay nombre» no se escribe al lado de gente de verdad: ahí lo que
-    # falta es el titular, y ponerlo delante solo estorba a quien lee la fila.
-    cabeza = [] if titular.lower().startswith(SIN_NOMBRE) else [titular]
+    llave_titular = _llave_de_persona(titular)
+    sin_nombre = titular.lower().startswith(SIN_NOMBRE)
 
-    nombres, vistos = [], set()
-    for bruto in cabeza + list(acompanantes or []):
+    # El rooming, sin repetidos.
+    rooming, llaves = [], []
+    for bruto in list(acompanantes or []):
         persona = _persona(bruto)
         llave = _llave_de_persona(persona)
-        if not llave or llave in vistos:
+        if not llave or any(_es_la_misma_persona(llave, v) for v in llaves):
             continue
-        vistos.add(llave)
-        nombres.append(persona)
+        llaves.append(llave)
+        rooming.append(persona)
+
+    # ¿El titular está dentro del rooming? Se escribe como lo dice la reserva —es el
+    # nombre con el que lo conoce recepción— y en su sitio, delante de los demás.
+    dentro = next((i for i, v in enumerate(llaves)
+                   if not sin_nombre and _es_la_misma_persona(llave_titular, v)), None)
+    if dentro is not None:
+        nombres = [titular] + rooming[:dentro] + rooming[dentro + 1:]
+    elif pax and len(rooming) >= pax:
+        # La lista ya nombra a todo el cuarto y el titular no está en ella: o no viaja,
+        # o viene escrito de una forma que no se puede reconocer sin adivinar. En los
+        # dos casos, la gente que ocupa el cuarto es la de la lista.
+        nombres = rooming
+    else:
+        # El marcador de «no hay nombre» no se escribe al lado de gente de verdad: ahí
+        # lo que falta es el titular, y ponerlo delante solo estorba a quien lee la fila.
+        cabeza = [] if (sin_nombre or not llave_titular) else [titular]
+        nombres = cabeza + rooming
     # Si lo único que había era el marcador, se escribe: una casilla vacía en la hoja no
     # dice que Opera no trajo el nombre, parece un descuido de quien la imprimió.
     if not nombres and titular:
@@ -514,7 +566,8 @@ def definicion(conn, fecha, resumen):
                                    + resumen.get("salidas", []))
                        if r["conf_no"] == clave), {})
         fila["huesped"] = _nombre_legible(nombres.get(clave),
-                                          origen.get("nombre_principal"))
+                                          origen.get("nombre_principal"),
+                                          pax=fila["pax"])
         # CUÁNTOS DE ESOS PAX SON NIÑOS. Lo pidió el lodge: la reserva de Opera lo dice
         # y en la hoja los cuatro se leían igual. Cambia el chaleco que se sube al bote,
         # la porción de cocina y qué tour pueden hacer.

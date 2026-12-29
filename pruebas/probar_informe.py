@@ -999,6 +999,125 @@ def el_titular_no_desaparece_de_su_propio_renglon(c):
     c.igual(hoja_dia._nombre_legible([], ""), "", "sin nada, nada")
 
 
+def el_grupo_NH_no_sale_con_los_nombres_duplicados(c):
+    """LO REPORTO EL LODGE: «en la previsualizacion del dia, los nombres del grupo
+    declarado como NH se duplican».
+
+    La agencia escribe el rooming en Opera con el codigo del grupo delante
+    —«NH-Jennifer Wall Gibbens»— y ese rooming nombra a TODO el cuarto, titular incluido.
+    La hoja escribia siempre al titular primero y luego el rooming quitando repetidos,
+    pero no lo reconocia dentro: ni con el codigo pegado, ni con el segundo nombre que
+    la reserva no trae. Salia «JENNIFER GIBBENS Y NH-JENNIFER WALL GIBBENS Y NH-THOMAS
+    HIRAM CLARK» para un cuarto de dos.
+
+    Lo mismo, sin grupo, con un apodo («Libby» en la reserva, «Elizabeth» en la lista) o
+    con quien reservo y no viaja. Medido en la base del lodge: 169 renglones con mas
+    nombres que pax.
+
+    Los datos van guardados COMO ESTABAN, con el codigo puesto, y se pasa por la
+    migracion del arranque: es el camino de produccion, donde esas filas ya existen.
+    """
+    import hoja_dia
+    import init_db
+    import nombres_huesped as nh
+    conn = comun.base_limpia()
+    casos = (
+        # conf, hab, titular, adl, rooming guardado
+        ("871001", "13", "Gibbens/Jennifer", 2,
+         ["NH-Jennifer Wall Gibbens", "NH-Thomas Hiram Clark"]),
+        ("871002", "08", "Azevedo/Susan Jean", 2,
+         ["GW-Susan Jean Azevedo", "GW-Hollis Mannear Nicholson"]),
+        ("871003", "19", "Lannigan/Deborah", 1, ["NH-Deborah Ann Lannigan"]),
+        ("871004", "11", "Penman/Libby", 2, ["Elizabeth Jane Penman", "Michael Ace Hudson"]),
+        ("871005", "24", "Kriegler/Lauren", 2, ["Blakely Kriegler", "Graham Kriegler"]),
+        # Lo que NO debe cambiar: Opera con SOLO el acompañante, y un nombre con guion.
+        ("871006", "12", "Portnoy/Lawrence", 2, ["Portnoy/Alex"]),
+        ("871007", "25", "Moyer/David", 2, ["DAVID MOYER", "HAI-TOH LIM"]),
+        ("871008", "21", "Koelbl/Lisa", 2, ["Lisa-Marie Koelbl", "Jonas Koelbl"]),
+    )
+    try:
+        for conf, hab, titular, adl, rooming in casos:
+            conn.execute(
+                "INSERT INTO reserva (conf_no, room_no, nombre_principal, arr_date, "
+                "adl, chl, res_status) VALUES (?,?,?,?,?,0,'POR INGRESAR')",
+                (conf, hab, titular, ddmmyy(HOY), adl))
+            for n in rooming:
+                conn.execute("INSERT INTO huesped (conf_no, nombre_completo) VALUES (?,?)",
+                             (conf, n))
+        conn.commit()
+    finally:
+        conn.close()
+
+    resumen = {"ingresos": [{"conf_no": conf, "room_no": hab, "nombre_principal": tit,
+                             "adl": adl, "chl": 0} for conf, hab, tit, adl, _ in casos],
+               "salidas": [], "en_casa": [], "tours": [], "puntos": [],
+               "total_ingresos": len(casos), "pax_ingresos": 15, "total_salidas": 0,
+               "pax_salidas": 0, "total_en_casa": 0, "pax_en_casa": 0,
+               "pax_desayunos": 15}
+
+    def hoja():
+        conn = comun.conexion()
+        try:
+            return {f["hab"]: f["huesped"]
+                    for f in hoja_dia.definicion(conn, HOY.isoformat(), resumen)["filas"]}
+        finally:
+            conn.close()
+
+    esperado = {
+        "13": "JENNIFER GIBBENS Y THOMAS HIRAM CLARK",
+        "08": "SUSAN JEAN AZEVEDO Y HOLLIS MANNEAR NICHOLSON",
+        "19": "DEBORAH LANNIGAN",
+        "11": "ELIZABETH JANE PENMAN Y MICHAEL ACE HUDSON",
+        "24": "BLAKELY KRIEGLER Y GRAHAM KRIEGLER",
+        "12": "LAWRENCE PORTNOY Y ALEX PORTNOY",
+        "25": "DAVID MOYER Y HAI-TOH LIM",
+        "21": "LISA KOELBL Y JONAS KOELBL",
+    }
+    explicacion = {
+        "13": "el grupo NH: Jennifer una vez, sin el codigo, aunque la reserva la nombre corta",
+        "08": "el codigo GW tampoco duplica al titular",
+        "19": "una sencilla del grupo sale con un solo nombre",
+        "11": "el apodo: el rooming ya nombra a los dos, el titular no se agrega aparte",
+        "24": "quien reservo y no viaja no aparece: el cuarto es de los otros dos",
+        "12": "Opera con SOLO el acompañante: el titular sigue yendo primero",
+        "25": "un nombre con guion de verdad no se toca",
+        "21": "ni el guion de un nombre compuesto",
+    }
+    # ANTES de la migracion: la hoja tiene que salir bien aunque las filas viejas aun
+    # lleven el codigo puesto.
+    antes = hoja()
+    for hab, txt in esperado.items():
+        c.igual(antes.get(hab), txt, f"hab. {hab}: {explicacion[hab]}")
+    c.cierto(not any("NH-" in (t or "") or "GW-" in (t or "") for t in antes.values()),
+             "ningun renglon lleva el codigo del grupo")
+    for hab, txt in antes.items():
+        pax = next(a for _, h, _, a, _ in casos if h == hab)
+        c.cierto(len(txt.split(" Y ")) <= pax, f"hab. {hab}: no mas nombres que pax")
+
+    # Y DESPUES: la migracion limpia lo guardado y la hoja dice lo mismo.
+    init_db.init_db(reset=False)
+    conn = comun.conexion()
+    try:
+        guardados = [r[0] for r in conn.execute(
+            "SELECT nombre_completo FROM huesped WHERE conf_no LIKE '8710%'")]
+    finally:
+        conn.close()
+    c.cierto("Jennifer Wall Gibbens" in guardados and
+             not any(g.startswith(("NH-", "GW-")) for g in guardados),
+             "la migracion quita el codigo de lo ya guardado")
+    c.cierto("HAI-TOH LIM" in guardados and "Lisa-Marie Koelbl" in guardados,
+             "y deja los nombres con guion como estaban")
+    c.igual(hoja(), antes, "la hoja dice lo mismo despues de migrar")
+
+    # La regla, suelta.
+    c.igual(nh.limpiar("GRUPO-Andres Zuñiga Barrantes"), "Andres Zuñiga Barrantes",
+            "otro codigo de grupo, tambien")
+    c.igual(nh.limpiar("Jörn-Oliver Menzel"), "Jörn-Oliver Menzel",
+            "un nombre compuesto con acento no se confunde con un codigo")
+    c.igual(hoja_dia._nombre_legible(["Derek Johnson"], "Johnson/Derek", pax=2),
+            "DEREK JOHNSON", "con un solo nombre conocido en una doble, no se inventa otro")
+
+
 def una_habitacion_que_cambia_de_huesped_no_mezcla_sus_horas(c):
     """EL FALLO QUE EL LODGE VIO: la habitacion 04 del 8 de noviembre salia con su vuelo
     de las 9:10 en las notas y las 11:30 del OTRO huesped en el horario.
@@ -1333,6 +1452,7 @@ PRUEBAS = [
     la_hoja_del_dia_enseña_los_DOS_tours_del_mismo_dia,
     el_horario_de_la_hoja_es_el_del_traslado_no_el_del_vuelo,
     el_titular_no_desaparece_de_su_propio_renglon,
+    el_grupo_NH_no_sale_con_los_nombres_duplicados,
     una_habitacion_que_cambia_de_huesped_no_mezcla_sus_horas,
     la_hoja_del_dia_deja_fuera_las_notas_de_plata,
     las_alertas_de_opera_no_salen_en_la_hoja_del_dia,

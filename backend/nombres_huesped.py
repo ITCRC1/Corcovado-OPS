@@ -97,6 +97,24 @@ _TRATAMIENTO = re.compile(r"^(?:Mr|Mrs|Ms|Miss|Sr|Sra|Srta|Dr|Dra|Mme|Mlle|Mmes)
                           re.IGNORECASE)
 
 
+# EL CÓDIGO DEL GRUPO PEGADO DELANTE DEL NOMBRE: «NH-Jennifer Wall Gibbens»,
+# «GW-Susan Jean Azevedo», «GRUPO-James Ronald Barrie». Lo escribe la agencia en Opera
+# para reconocer a su gente, y no es parte del nombre: con él puesto, la hoja del día no
+# reconocía al titular dentro del rooming y lo escribía dos veces —«SUSAN JEAN AZEVEDO Y
+# GW-SUSAN JEAN AZEVEDO»—. Lo reportó el lodge con el grupo NH.
+#
+# Se reconoce por la FORMA: un código entero en mayúsculas, un guion pegado y después un
+# nombre escrito normal (mayúscula y minúsculas). Así no se toca un nombre compuesto de
+# verdad: «Lisa-Marie», «Jörn-Oliver» (el código no va en mayúsculas) ni «HAI-TOH LIM»
+# (lo que sigue también va en mayúsculas: es el nombre, no un código delante de él).
+_PREFIJO_GRUPO = re.compile(r"^[A-Z]{2,6}-(?=[A-ZÁÉÍÓÚÑÄËÏÖÜ][a-záéíóúñäëïöüß])")
+
+
+def sin_prefijo_de_grupo(nombre):
+    """«NH-Jennifer Wall Gibbens» -> «Jennifer Wall Gibbens». Lo demás, igual."""
+    return _PREFIJO_GRUPO.sub("", str(nombre or "").strip())
+
+
 def _plana(palabra):
     """La palabra sin tildes, sin signos alrededor y en mayúsculas, para compararla."""
     base = unicodedata.normalize("NFKD", palabra)
@@ -173,7 +191,7 @@ def limpiar(nombre):
     que es lo que la hoja del día sabe dar vuelta. «UNKNOWN/UNKNOWN» no deja ninguna de
     las dos, y entonces no hay nadie.
     """
-    texto = " ".join(str(nombre or "").split())
+    texto = sin_prefijo_de_grupo(" ".join(str(nombre or "").split()))
     if not texto:
         return None
     # Lo que va entre paréntesis o corchetes es la edad o un comentario: «(8)», «(niño)».

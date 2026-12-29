@@ -5498,7 +5498,9 @@ def _datos_publicos_spa(conn, reserva):
         "nombre": reserva["nombre_principal"],
         "nombres": _hoja._nombre_legible(acompanantes.get(reserva["conf_no"]),
                                          reserva["nombre_principal"],
-                                         mayusculas=False),
+                                         mayusculas=False,
+                                         pax=(reserva.get("adl") or 0)
+                                             + (reserva.get("chl") or 0)),
         "estadia_desde": llegada,
         "estadia_hasta": salida,
         "servicios": servicios,

@@ -108,7 +108,12 @@ def la_basura_no_entra_a_la_base_ni_a_la_hoja(c):
     un rooming SUCIO directamente —como lo haría una fuente que no limpia— para probar
     la puerta y no los lectores."""
     comun.base_limpia().close()
+    # TRES pax: el titular y los dos del rooming. Con dos —como estaba— la reserva decía
+    # que en el cuarto van dos y el renglón esperaba tres nombres, que es justo el
+    # renglón que el lodge reportó como duplicado. Con un rooming que ya nombra a tantos
+    # como pax, el titular no se agrega aparte. Ver hoja_dia._nombre_legible.
     r = comun.reserva("880001", "10", _pms(HOY - datetime.timedelta(days=3)), _pms(HOY),
+                      adl=3,
                       estado="EN CASA", nombre_principal="Prueba/Titular",
                       punto_salida="Sierpe",
                       rooming=[{"nombre": "Ana Prueba DOB  Passport No", "pasaporte": "A1"},
