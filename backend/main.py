@@ -1,4 +1,4 @@
-from fastapi import (FastAPI, UploadFile, File, Form, Header, HTTPException, Depends,
+from fastapi import (FastAPI, Query, UploadFile, File, Form, Header, HTTPException, Depends,
                      Request)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -10158,12 +10158,14 @@ def _cf_error(e):
 
 
 @app.post("/api/controles-fin/refrescar")
-def controles_fin_refrescar(user: dict = Depends(exige("controles_fin"))):
-    """El botón Actualizar: lo próximo que se pida sale de FinPlan, no de la memoria."""
+def controles_fin_refrescar(anio: int = Query(None, ge=2020, le=2100), mes: int = Query(None, ge=1, le=12),
+                            user: dict = Depends(exige("controles_fin"))):
+    """El botón Actualizar: lo próximo que se pida sale de FinPlan y, para el mes en
+    pantalla, del Daily Report; no de lo guardado."""
     import controles_fin as cf
     conn = get_connection()
     try:
-        cf.refrescar(conn)
+        cf.refrescar(conn, anio, mes)
         return {"ok": True}
     finally:
         conn.close()

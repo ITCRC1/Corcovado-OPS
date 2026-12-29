@@ -638,7 +638,51 @@ def actualizar_vuelve_a_leer_finplan(c):
     c.igual([(x["ingreso_food"], x["viejo"]) for x in f], [(5000, 1), (5000, 0)], "el ingreso reciente se vuelve a pedir y ninguno se borra")
 
 
+def actualizar_relee_todo_el_mes_del_daily(c):
+    """Owner, 2026-12-29: una venta corregida en el Daily hace más de tres días no llegaba."""
+    import importlib
+    import controles_fin
+    importlib.reload(controles_fin)
+    conn = comun.base_limpia()
+    cf = _preparar()
+    hoy = cf.reloj.hoy()
+    anio, mes = (hoy.year, hoy.month - 1) if hoy.month > 1 else (hoy.year - 1, 12)
+    otro = (anio, mes - 1) if mes > 1 else (anio - 1, 12)
+    antes = cf.costos_ayb(conn, anio, mes)["dias"][9]["ingreso_food"]
+    cf.costos_ayb(conn, *otro)
+    venta, caido = [7777.0], [False]
+
+    def daily(url, headers=None, timeout=120):
+        LLAMADAS.append(url)
+        if caido[0]:
+            raise cf.FuenteError("caido")
+        return {"today_loaded": True, "fb_detail": {"today": {"food": venta[0], "beverage": 1.0}}}
+    cf._pedir = daily
+    LLAMADAS.clear()
+    cf.refrescar(conn)
+    c.igual(cf.costos_ayb(conn, anio, mes)["dias"][9]["ingreso_food"] in (antes, 7777.0), True, "sin mes no revienta")
+    cf.refrescar(conn, anio, mes)
+    r = cf.costos_ayb(conn, anio, mes)
+    c.igual({d["ingreso_food"] for d in r["dias"]}, {7777.0}, "con el mes en pantalla llegan todas las correcciones")
+    LLAMADAS.clear()
+    cf.costos_ayb(conn, anio, mes)
+    viejos = [u for u in LLAMADAS if u[-10:] < (hoy - datetime.timedelta(days=3)).isoformat()]
+    c.igual(viejos, [], "despues queda guardado otra vez")
+    cf.costos_ayb(conn, *otro)
+    c.igual([u for u in LLAMADAS if f"{otro[0]:04d}-{otro[1]:02d}-" in u], [], "los otros meses no se vuelven a pedir")
+    caido[0] = True
+    LLAMADAS.clear()
+    cf.refrescar(conn, anio, mes)
+    r = cf.costos_ayb(conn, anio, mes)
+    c.igual({d["ingreso_food"] for d in r["dias"]}, {7777.0}, "con el Daily caido se queda el monto guardado")
+    c.cierto(r["daily_ops_caido"], "y se avisa")
+    c.igual(len(LLAMADAS), 2, "a la segunda falla no se sigue esperando dia por dia")
+    caido[0], venta[0] = False, 8888.0
+    c.igual({d["ingreso_food"] for d in cf.costos_ayb(conn, anio, mes)["dias"]}, {8888.0}, "cuando vuelve, se pide solo")
+
+
 PRUEBAS = [
+    _cierra(actualizar_relee_todo_el_mes_del_daily),
     _cierra(actualizar_vuelve_a_leer_finplan),
     _cierra(la_comida_de_empleados_va_en_plata_y_sin_pct),
     _cierra(el_food_cost_sale_del_mayor_dia_a_dia),

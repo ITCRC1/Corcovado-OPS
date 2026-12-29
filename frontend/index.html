@@ -8910,12 +8910,12 @@ async function cfRefrescar() {
   if (s.cargando || s.refrescando) return;
   s.refrescando = true; pintarControlesFin();
   try {
-    const r = await fetchAuth(`${API}/api/controles-fin/refrescar`, { method: "POST" });
+    const r = await fetchAuth(`${API}/api/controles-fin/refrescar?anio=${s.anio}&mes=${s.mes}`, { method: "POST" });
     if (!r.ok) throw new Error("No se pudo actualizar");
     s.mesElegido = true; s.error = "";
     s.res = null; s.hor = null; s.ind = null; s.gasto = {};
     await loadControlesFin();
-    if (!s.error) avisar("Datos actualizados desde FinPlan");
+    if (!s.error) avisar("Datos actualizados desde FinPlan y el Daily Report");
   } catch (e) { avisar(e.message, true); }
   s.refrescando = false; pintarControlesFin();
 }
