@@ -287,7 +287,7 @@ def pedidos(conn, anio: int, info: dict) -> dict:
             f"""SELECT d.numero, d.fecha, d.departamento AS dep_doc, pr.nombre AS proveedor,
                        m.descripcion, m.cantidad, m.cantidad_recibida, m.estado,
                        m.departamento AS dep_lin, m.recibido_en,
-                       COALESCE(m.valor_unitario, p.valor_unitario) AS vu, c.codigo AS cuenta_pv
+                       COALESCE(m.valor_unitario, p.valor_unitario) AS vu, c.codigo AS cuenta_pv, p.unidad
                   FROM pv_movimiento m JOIN pv_documento d ON d.id = m.documento_id
                   LEFT JOIN pv_producto p ON p.codigo = m.codigo
                   LEFT JOIN pv_cuenta c ON c.id = m.cuenta_id
@@ -336,7 +336,7 @@ def pedidos(conn, anio: int, info: dict) -> dict:
         lineas.setdefault(f"{dept}|{cuenta}", []).append({
             "mes": mes, "mes_orden": mes_orden, "fecha": f["fecha"],
             "recibido": cuando if recibido and f["recibido_en"] else None, "orden": f["numero"], "proveedor": f["proveedor"] or "",
-            "articulo": f["descripcion"] or "", "cantidad": cant, "estado": f["estado"],
+            "articulo": f["descripcion"] or "", "cantidad": cant, "unidad": f["unidad"] or "", "estado": f["estado"],
             "usd": round(usd, 2), "sin_precio": f["vu"] is None})
     return {"por_dept": por_dept, "lineas": lineas, "sin_precio": sin_precio,
             "pares": sorted(pares.values(), key=lambda x: (x["dept"] is not None, -x["usd"]))}

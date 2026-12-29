@@ -10063,6 +10063,7 @@ function cfOpex(d, ytd) {
     </table>
     ${d.pedidos_error ? cfCaja("amarillo", escaparHTML(d.pedidos_error)) : ""}
     ${d.pedidos_sin_precio ? `<p class="subtitle" style="margin:6px 0 0;">${d.pedidos_sin_precio} línea(s) de pedidos sin precio en Proveeduría: suman $0 hasta que se les ponga precio.</p>` : ""}
+    ${cfPedidosLista(d, vivas, mp, periodo)}
     ${admin ? cfPedidosMapa(d) : ""}</div>
     ${cfComentariosFinMes(d, costo, opex)}
     </div>`;
@@ -10082,6 +10083,39 @@ function cfPedidosDeCuenta(d, c, mp) {
         <td style="${CF_TDL}">${escaparHTML(x.proveedor)}</td><td style="${CF_TDL}">${escaparHTML(x.articulo)}</td><td style="${CF_TD}">${escaparHTML(String(x.cantidad))}</td>
         <td style="${CF_TDL}">${escaparHTML(x.estado)}${x.recibido ? ` el ${escaparHTML(x.recibido)}` : ""}</td><td style="${CF_TD}">${x.sin_precio ? "sin precio" : cfUsd2(x.usd)}</td></tr>`).join("")}
     </table></div>`;
+}
+
+// Owner, 2026-12-29: «poner el detalle de lo que se está pidiendo… dar la lista de lo que
+// se pide», en el espacio debajo de la tabla. Son las mismas líneas que suman en la columna
+// «Pedidos», juntadas por orden: la más nueva arriba y, adentro, lo más caro primero.
+function cfPedidosLista(d, cuentas, mp, periodo) {
+  const nombre = Object.fromEntries(cuentas.map(c => [String(c.cuenta), c.nombre || ""]));
+  const ls = Object.entries(d.pedidos_lineas || {}).filter(([c]) => c in nombre)
+    .flatMap(([cuenta, xs]) => xs.filter(x => mp.includes(x.mes)).map(x => ({ ...x, cuenta })));
+  if (!ls.length) return "";
+  const ordenes = new Map();
+  ls.forEach(x => { const k = String(x.orden); if (!ordenes.has(k)) ordenes.set(k, []); ordenes.get(k).push(x); });
+  const suma = xs => xs.reduce((a, x) => a + (x.usd || 0), 0);
+  const grupos = [...ordenes.values()].sort((a, b) => String(b[0].fecha).localeCompare(String(a[0].fecha)) || suma(b) - suma(a));
+  const varias = new Set(ls.map(x => x.cuenta)).size > 1;
+  const fecha = t => String(t || "").slice(0, 10).split("-").reverse().join("/");
+  const cant = x => { const n = Number(x.cantidad); return `${Number.isFinite(n) ? n.toLocaleString("en-US", { maximumFractionDigits: 2 }) : escaparHTML(String(x.cantidad || ""))}${x.unidad ? " " + escaparHTML(x.unidad) : ""}`; };
+  const linea = x => `<tr style="border-top:1px solid var(--border);">
+      <td style="${CF_TDL}padding-left:22px;">${escaparHTML(x.articulo || "(sin descripción)")}</td>
+      ${varias ? `<td style="${CF_TDL}color:var(--muted);">${escaparHTML(x.cuenta)} ${escaparHTML(nombre[x.cuenta])}</td>` : ""}
+      <td style="${CF_TD}">${cant(x)}</td>
+      <td style="${CF_TDL}">${escaparHTML(x.estado)}${x.recibido ? ` el ${escaparHTML(fecha(x.recibido))}` : ""}</td>
+      <td style="${CF_TD}">${x.sin_precio ? "sin precio" : cfUsd2(x.usd)}</td></tr>`;
+  const grupo = xs => { const o = xs[0]; return `<tr style="border-top:2px solid var(--border);font-weight:600;background:var(--sand);">
+      <td colspan="${varias ? 4 : 3}" style="${CF_TDL}">Orden ${escaparHTML(o.orden)} · ${escaparHTML(fecha(o.fecha))}${o.proveedor ? ` · ${escaparHTML(o.proveedor)}` : ""}${o.mes_orden && o.mes_orden !== o.mes ? ` <span class="subtitle">(de ${CF_MESES_L[o.mes_orden - 1]})</span>` : ""}</td>
+      <td style="${CF_TD}">${cfUsd2(suma(xs))}</td></tr>${[...xs].sort((a, b) => b.usd - a.usd).map(linea).join("")}`; };
+  return `<div class="card cf-pedidos" style="margin:16px 0 0;padding:12px 14px;">
+    <p style="margin:0 0 2px;font-weight:700;">Lo que se está pidiendo · ${periodo} · ${cfUsd2(suma(ls))}</p>
+    <p class="subtitle" style="margin:0 0 8px;">${ls.length} ${ls.length === 1 ? "línea" : "líneas"} en ${grupos.length} ${grupos.length === 1 ? "orden" : "órdenes"} de Proveeduría que la contabilidad todavía no tiene: lo que suma la columna «Pedidos».</p>
+    <div style="overflow-x:auto;"><table style="${CF_TABLA}">
+      <tr><th style="${CF_THL}">Artículo</th>${varias ? `<th style="${CF_THL}">Cuenta</th>` : ""}<th style="${CF_TH}">Cantidad</th><th style="${CF_THL}">Estado</th><th style="${CF_TH}">USD</th></tr>
+      ${grupos.map(grupo).join("")}
+    </table></div></div>`;
 }
 
 // Administrador: a qué departamento y cuenta de FinPlan va cada bodega de Proveeduría.

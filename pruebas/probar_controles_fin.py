@@ -467,6 +467,10 @@ def los_pedidos_suman_lo_que_la_contabilidad_no_tiene(c):
     c.igual({x["orden"]: x["mes_orden"] for x in lineas}, {"2": 12, "3": 11, "8": 11},
             "y dicen de qué mes vienen: la recibida, del mes en que se recibió")
     c.igual([x["recibido"] for x in lineas if x["orden"] == "2"], ["2026-12-14"], "con su fecha de recibido")
+    # Owner 2026-12-29: la lista de lo pedido debajo de la tabla, con su unidad.
+    conn.execute("INSERT INTO pv_producto (codigo, descripcion, unidad) VALUES ('X3', 'ARROZ 3', 'KG')")
+    uni = {x["orden"]: x["unidad"] for x in cf.pedidos(conn, 2026, info)["lineas"]["0220|5420"]}
+    c.igual((uni["3"], uni["2"]), ("KG", ""), "la línea trae la unidad del producto; vacía si no está en el catálogo")
     for malo in (("", "", "0220", "5420"), ("X", "", "0220", "abc"), ("X", "", "", "5420")):
         try:
             cf.asignar_pedido(conn, *malo, "jefa")
