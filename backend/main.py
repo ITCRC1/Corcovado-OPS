@@ -200,7 +200,13 @@ def exige(*pantallas, escribir=False):
     Con varias pantallas alcanza con tener permiso en una: es para los datos que
     consulta más de una pantalla, como el catálogo de guías y botes.
     """
-    def dependencia(user: dict = Depends(current_user)):
+    def dependencia(user: dict = Depends(current_user), como_depto: str = None):
+        if como_depto and "controles_fin" in pantallas:
+            import controles_fin as cf
+            user = cf.como_empleado(user, como_depto)
+            if escribir and user.get("solo_depto"):
+                raise HTTPException(status_code=403, detail="Estás viendo como empleado: "
+                                    "volvé a la vista de administrador para guardar.")
         if not auth.puede_alguna(user, pantallas, escribir=escribir):
             donde = " o ".join(pantallas)
             raise HTTPException(

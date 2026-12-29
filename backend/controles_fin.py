@@ -126,10 +126,25 @@ def es_admin(user: dict) -> bool:
     return auth.puede(user, "usuarios", escribir=True)
 
 
+def como_empleado(user: dict, dept: str) -> dict:
+    """El mismo usuario, con los permisos de un empleado que solo ve `dept`.
+
+    Owner, 2026-12-29: «cómo me pongo en modo empleados». Lo recorta el servidor, con las
+    mismas reglas que a un empleado de verdad; esconder cosas en la pantalla enseñaría
+    otra. Solo sirve a quien administra: a los demás los deja igual, así que con esto
+    nadie puede ver un departamento que no tenga.
+    """
+    if not es_admin(user) or not dept.isalnum():
+        return user
+    return {**dict(user), "permisos_json": '{"controles_fin": "ver"}', "solo_depto": dept}
+
+
 def areas_de(conn, user: dict) -> list[str] | None:
     """Los departamentos de FinPlan que ve el usuario. None = todos."""
     if es_admin(user):
         return None
+    if user.get("solo_depto"):
+        return [user["solo_depto"]]
     return [r["dept"] for r in conn.execute(
         "SELECT dept FROM controles_fin_area WHERE usuario_id = ? ORDER BY dept", (user["id"],))]
 

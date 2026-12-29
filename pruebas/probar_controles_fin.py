@@ -681,7 +681,31 @@ def actualizar_relee_todo_el_mes_del_daily(c):
     c.igual({d["ingreso_food"] for d in cf.costos_ayb(conn, anio, mes)["dias"]}, {8888.0}, "cuando vuelve, se pide solo")
 
 
+def ver_como_empleado_recorta_en_el_servidor(c):
+    """Owner, 2026-12-29: «cómo me pongo en modo empleados»."""
+    from fastapi import HTTPException
+    conn = comun.base_limpia()
+    import main                               # despues de crear la base: al cargar la lee
+    cf = _preparar()
+    jefa = _usuario(conn, "jefa", {"usuarios": "escribir", "controles_fin": "escribir"})
+    chef = _usuario(conn, "chef", {"controles_fin": "ver"})
+    cf.guardar_areas(conn, chef["id"], ["0120"])
+    ver, guardar = main.exige("controles_fin"), main.exige("controles_fin", escribir=True)
+    c.igual(cf.areas_de(conn, ver(jefa)), None, "sin el modo, quien administra ve todo")
+    como = ver(jefa, "0220")
+    c.igual(cf.areas_de(conn, como), ["0220"], "en el modo ve solo ese departamento")
+    c.cierto(not cf.es_admin(como), "y no como administrador: ni nombres ni cuentas ocultas")
+    try:
+        guardar(jefa, "0220")
+        c.cierto(False, "en el modo no se guarda")
+    except HTTPException as e:
+        c.igual(e.status_code, 403, "en el modo no se guarda")
+    c.cierto(cf.es_admin(jefa) and guardar(jefa)["id"] == jefa["id"], "al volver, todo como antes")
+    c.igual(cf.areas_de(conn, ver(chef, "0220")), ["0120"], "un empleado no lo puede usar para ver otro departamento")
+
+
 PRUEBAS = [
+    _cierra(ver_como_empleado_recorta_en_el_servidor),
     _cierra(actualizar_relee_todo_el_mes_del_daily),
     _cierra(actualizar_vuelve_a_leer_finplan),
     _cierra(la_comida_de_empleados_va_en_plata_y_sin_pct),

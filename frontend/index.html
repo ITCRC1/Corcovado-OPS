@@ -127,6 +127,8 @@
   .cf-tab.cf-food:hover, .cf-tab.cf-bev:hover, .cf-tab.cf-emp:hover { background: var(--o); }
   .cf-tab.cf-food[aria-selected="true"], .cf-tab.cf-bev[aria-selected="true"], .cf-tab.cf-emp[aria-selected="true"] {
     background: var(--o); box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--o); }
+  .cf-como { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 16px;
+    margin: 0 0 14px; border: 2px solid var(--forest); border-radius: var(--r-md); background: var(--card); }
   .cf-estado { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; padding: 8px 16px;
     border-top: 1px solid var(--border); background: #FBFAF6; border-radius: 0 0 var(--r-md) var(--r-md);
     font-size: calc(13px * var(--escala)); color: var(--muted); }
@@ -969,6 +971,7 @@ function avisarSinSenal() {
 async function fetchAuth(url, options) {
   options = options || {};
   options.headers = Object.assign({}, options.headers, { "Authorization": "Bearer " + TOKEN });
+  url = cfUrlComo(url);
   const metodo = (options.method || "GET").toUpperCase();
   // GUARDAR SIN SEÑAL NO SE ENCOLA, SE AVISA. Encolar cambios y sincronizarlos después
   // es otro problema entero, y hacerlo a medias sería peor: el guía creería que quedó
@@ -8872,6 +8875,26 @@ function cfTarjeta(titulo, valor, sub, tono) {
     ${sub ? `<p style="font-size:calc(var(--t-xs) * var(--escala));margin:2px 0 0;opacity:.8;">${sub}</p>` : ""}</div>`;
 }
 
+// «Ver como empleado» (owner, 2026-12-29). Solo las llamadas de esta pantalla llevan el
+// departamento; el servidor contesta lo que le daría a un empleado y no deja guardar.
+// Va en la dirección y no en un encabezado para que lo guardado sin señal no se mezcle.
+function cfUrlComo(url) {
+  const d = window._cf && window._cf.comoDepto;
+  if (!d || !/\/api\/(controles-fin|vouchers)([/?]|$)/.test(url)) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}como_depto=${encodeURIComponent(d)}`;
+}
+function cfPuedeEscribir() { return puedeEscribir("controles_fin") && !window._cf.comoDepto; }
+async function cfVerComo(activar) {
+  const s = window._cf;
+  if (s.cargando || s.refrescando) return;
+  s.comoDepto = activar ? s.dept : "";
+  // Nada de lo leído con la otra vista puede quedar en pantalla.
+  Object.assign(s, { res: null, det: null, sem: null, ayb: null, areas: null, hor: null, ind: null,
+                     gasto: {}, comentarios: {}, abiertas: [], mesElegido: true, error: "" });
+  Object.assign(s.vou, { datos: null, ficha: null, viendo: null, reporte: null, provs: null });
+  await loadControlesFin();
+}
+
 async function cfPedir(url) {
   const r = await fetchAuth(url);
   let j = null;
@@ -9028,6 +9051,8 @@ function pintarControlesFin() {
             <label class="cf-campo"><span>Año</span><select onchange="cfCambiar('anio', this.value)">${[hoy.getFullYear() - 1, hoy.getFullYear(), hoy.getFullYear() + 1].map(a => `<option ${a === s.anio ? "selected" : ""}>${a}</option>`).join("")}</select></label>
             <div class="cf-campo"><span>${s.leido && !s.refrescando ? `Leído a las ${s.leido.toLocaleTimeString("es-CR", { hour: "numeric", minute: "2-digit" })}` : "Datos de FinPlan"}</span>
               <button class="btn" onclick="cfRefrescar()" ${s.refrescando || s.cargando ? "disabled" : ""} title="Vuelve a leer FinPlan y el Daily Report ahora">${s.refrescando ? "Actualizando…" : "↻ Actualizar"}</button></div>
+            ${r && r.es_admin && s.dept ? `<div class="cf-campo"><span>Vista</span>
+              <button class="btn" onclick="cfVerComo(true)" title="Muestra este departamento como lo ve un empleado">👁 Ver como empleado</button></div>` : ""}
           </div>
         </div>
         <div class="cf-tabs" role="tablist" aria-label="Reportes">
@@ -9035,6 +9060,8 @@ function pintarControlesFin() {
         </div>
         ${cfEstadoDatos(r)}
       </div>
+      ${s.comoDepto ? `<div class="cf-como" role="status"><span>👁 Estás viendo <b>${escaparHTML(s.comoDepto)}</b> como empleado con permiso de ver. Acá no se guarda nada.</span>
+        <button class="btn" onclick="cfVerComo(false)" ${s.cargando || s.refrescando ? "disabled" : ""}>Volver a administrador</button></div>` : ""}
       ${s.sub === "emp" ? "" : cfComidaPorEmpleado(r, d)}
       <div id="cf-comps"></div>
       ${s.error ? cfCaja("rojo", escaparHTML(s.error)) : ""}
@@ -10143,7 +10170,7 @@ function cfComentariosFinMes(d, costo, opex) {
     "¿Cómo se corrige (horarios, turnos partidos, contratación)?",
     "Plan de acción para que no vuelva a pasar (qué, quién y para cuándo).",
   ]]);
-  const editable = puedeEscribir("controles_fin");
+  const editable = cfPuedeEscribir();
   const caja = ([sec, titulo, preguntas]) => {
     const v = datos && datos[sec];
     const firma = v && v.por ? `<span class="subtitle" id="cf-com-firma-${sec}" style="font-size:calc(var(--t-xs) * var(--escala));">${escaparHTML(v.por)} · ${escaparHTML(String(v.en || "").slice(0, 16).replace("T", " "))}</span>`
@@ -10426,7 +10453,7 @@ function cfAybPrincipal(a, t) {
 
 // Las compras de un día (o de todo el mes), agrupadas por categoría, proveedor o artículo.
 function cfAybCompras(a, t) {
-  const s = window._cf, puede = puedeEscribir("controles_fin");
+  const s = window._cf, puede = cfPuedeEscribir();
   const conCompras = a.dias.map((d, k) => k + 1).filter(k => Math.abs(a.dias[k - 1].compras) >= 0.005);
   let dia = s.diaAyb == null ? conCompras[conCompras.length - 1] || 0 : s.diaAyb;
   if (dia > a.dias.length) dia = 0;
@@ -10603,7 +10630,7 @@ const cfDia = f => `${f.slice(8)}/${f.slice(5, 7)}`;
 
 function cfKilosVista(x) {
   const s = window._cf, d = s.det || {};
-  const puede = puedeEscribir("controles_fin");
+  const puede = cfPuedeEscribir();
   const pasados = x.dias.filter(f => !f.futuro);
   const personas = (d.personas_sdg || []).length;
   // Costo por kilo: lo gastado por Lavandería en el mes (Pre-Cierre o ACTUAL) entre los kilos.
@@ -10686,7 +10713,7 @@ async function cfGuardarPesos() {
 }
 
 function cfDiesel(x) {
-  const s = window._cf, puede = puedeEscribir("controles_fin");
+  const s = window._cf, puede = cfPuedeEscribir();
   const pasados = x.dias.filter(f => !f.futuro);
   const u = x.ultima_lectura;
   return `${x.sin_medida.length ? cfCaja("amarillo", `Boletas de diésel sin la medida en el nombre (no se pueden sumar): ${escaparHTML(x.sin_medida.join(" · "))}`) : ""}
