@@ -8862,6 +8862,9 @@ function cfPorNoche(x, d, meses) {
 function cfMesesPrecierre(r) {
   return r ? (r.meses_precierre || (r.mes_en_precierre ? [r.mes_en_precierre] : [])) : [];
 }
+// Qué archivo trae el gasto de un mes a medias. Owner, 2026-12-29: sube solo la Auditoría,
+// que tiene el detalle; si es más nueva que el Pre-Cierre, FinPlan toma los totales de ahí.
+function cfFuenteMes(r, m) { return r && (r.meses_auditoria || []).includes(m) ? "Auditoría" : "Pre-Cierre"; }
 function cfOrigenMes(r, m) {
   if (!r) return "";
   if ((r.meses_forecast || []).includes(m)) return "forecast";
@@ -9085,7 +9088,7 @@ function cfEstadoDatos(r) {
           ${act.length ? dato("actual", "Cerrado (ACTUAL)", rango(act)) : ""}
           ${pc.length ? dato("precierre", "Pre-Cierre", pc.map(m => CF_MESES_L[m - 1]).join(" y ")) : ""}
           ${fc.length ? dato("forecast", `Forecast${r.forecast ? " " + escaparHTML(r.forecast.version || "") : ""} (meses abiertos)`, rango(fc)) : ""}
-          ${up ? `<span>Pre-Cierre de ${CF_MESES_L[up.mes - 1]}${up.subido ? ` subido el ${new Date(up.subido).toLocaleDateString("es-CR", { weekday: "long", day: "numeric", month: "long" })}` : ""}${up.estado !== "pasado_a_final" ? " · el mes está a medias hasta el cierre" : ""}</span>` : ""}
+          ${up ? `<span>${up.fuente === "auditoria" ? "Gasto tomado de la Auditoría" : "Pre-Cierre"} de ${CF_MESES_L[up.mes - 1]}${up.subido ? ` ${up.fuente === "auditoria" ? "subida" : "subido"} el ${new Date(up.subido).toLocaleDateString("es-CR", { weekday: "long", day: "numeric", month: "long" })}` : ""}${up.estado !== "pasado_a_final" ? " · el mes está a medias hasta el cierre" : ""}</span>` : ""}
           <details><summary>¿Contra qué se compara?</summary><p class="subtitle" style="margin:4px 0 0;">${r && r.presupuesto ? `Contra el Budget ${r.presupuesto.anio} · ${escaparHTML(r.presupuesto.version || "")}. ` : ""}La plata que se controla acá es OPEX (7xxx): lo que puede gastar = la parte fija del Budget + la parte variable ajustada por la ocupación. La planilla se controla por headcount y el costo de ventas por su food/beverage cost.</p></details>
         </div>`;
 }
@@ -9732,7 +9735,7 @@ function cfResumen(r, d, ytd) {
     ${cfTarjeta("OPEX que puede gastar", cfUsd(x.permitido[i]), `ocupación ${CF_FUENTE[r.ocupacion.fuente[i]] || ""} · factor ${r.ocupacion.factor[i].toFixed(2)}`)}
     ${cfOrigenMes(r, s.mes) === "forecast"
       ? cfTarjeta("OPEX forecast", cfUsd(x.gastado[i]), `mes abierto: sale del Forecast · ${cfPct(x.gastado[i], x.permitido[i])} de lo permitido`)
-      : cfTarjeta("OPEX gastado", real ? cfUsd(x.gastado[i]) : "–", real ? `${cfPct(x.gastado[i], x.permitido[i])} de lo permitido${cfOrigenMes(r, s.mes) === "precierre" ? " · Pre-Cierre a la fecha" : ""}` : "sin Pre-Cierre del mes", real ? cfNivel(x.gastado[i], x.permitido[i], umbral) : "")}
+      : cfTarjeta("OPEX gastado", real ? cfUsd(x.gastado[i]) : "–", real ? `${cfPct(x.gastado[i], x.permitido[i])} de lo permitido${cfOrigenMes(r, s.mes) === "precierre" ? ` · ${cfFuenteMes(r, s.mes)} a la fecha` : ""}` : "sin Pre-Cierre del mes", real ? cfNivel(x.gastado[i], x.permitido[i], umbral) : "")}
     ${cfTarjeta("OPEX acumulado del año", cfUsd(cfSuma(x.gastado, ytd)), `permitido ${cfUsd(cfSuma(x.permitido, ytd))} · ${cfPct(cfSuma(x.gastado, ytd), cfSuma(x.permitido, ytd))}`, ytd.length ? cfNivel(cfSuma(x.gastado, ytd), cfSuma(x.permitido, ytd), umbral) : "")}
     ${x.costo ? (() => { const k = x.costo, ok = real && cfOrigenMes(r, s.mes) !== "forecast";
       return cfTarjeta(`Costo de ventas ${CF_MESES_L[i]}`, real ? cfUsd(k.gastado[i]) : "–",
@@ -9808,7 +9811,7 @@ function cfMetricas(d, ytd) {
       <p class="stat-label">${escaparHTML(m.quien)} · ${escaparHTML(m.nombre)}</p>
       <p class="stat-value" style="font-size:calc(var(--t-lg) * var(--escala));">${real ? p(m.costo_real[i], m.ingreso_real[i]) : "–"}
         <span style="font-size:calc(var(--t-xs) * var(--escala));font-weight:400;"> real · Budget ${p(m.costo_presupuesto[i], m.ingreso_presupuesto[i])} · acumulado ${p(cfSuma(m.costo_real, ytd), cfSuma(m.ingreso_real, ytd))}</span></p>
-      <p style="font-size:calc(var(--t-xs) * var(--escala));margin:2px 0 0;opacity:.8;">Del mayor (Pre-Cierre). El del día a día está en «${/^bev/i.test(m.nombre) ? "Beverage cost" : "Food cost"}».</p></div>`;
+      <p style="font-size:calc(var(--t-xs) * var(--escala));margin:2px 0 0;opacity:.8;">Del mayor (${cfFuenteMes(window._cf.res, window._cf.mes)}). El del día a día está en «${/^bev/i.test(m.nombre) ? "Beverage cost" : "Food cost"}».</p></div>`;
   }).join("")}</div>`;
 }
 
@@ -9862,7 +9865,7 @@ function cfSemanas(r, d) {
   return `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
       ${cfTarjeta(`Puede gastar en ${CF_MESES_L[s.mes - 1]}`, cfUsd(delMes.reduce((a, w) => a + semanal(w).perm, 0)), "suma de las semanas, con la ocupación de cada una")}
       ${cfTarjeta(corte ? `Permitido al ${corte.toLocaleDateString("es-CR")}` : "Permitido del mes", cfUsd(hastaCorte))}
-      ${cfTarjeta("Gastado (Pre-Cierre)", real ? cfUsd(gastado) : "–", real ? `${cfPct(gastado, hastaCorte)} de lo permitido a la fecha` : "sin Pre-Cierre del mes", real ? cfNivel(gastado, hastaCorte, d.umbral) : "")}
+      ${cfTarjeta(`Gastado (${cfFuenteMes(r, s.mes)})`, real ? cfUsd(gastado) : "–", real ? `${cfPct(gastado, hastaCorte)} de lo permitido a la fecha` : "sin Pre-Cierre del mes", real ? cfNivel(gastado, hastaCorte, d.umbral) : "")}
       ${cfTarjeta("Corte de OTB", sem.corte_otb || "–", "las noches en libros salen de este corte")}
     </div>
     <div style="overflow-x:auto;"><table style="${CF_TABLA}">
@@ -9923,7 +9926,7 @@ function cfDetalleGasto(c) {
   const dif = Math.abs((g.total || 0) - gastadoPc) > Math.max(5, Math.abs(g.total || 0) * 0.05);
   h += `<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:8px;">
       ${cfTarjeta("Total en el mayor", cfUsd2(g.total), `${g.lineas} líneas · ${g.proveedores.length} proveedores`)}
-      ${cfTarjeta("Gastado (Pre-Cierre)", cfUsd2(gastadoPc), dif ? "no coincide con el mayor: mes a medias o ajustes" : "coincide con el mayor", dif ? "amarillo" : "ok")}
+      ${cfTarjeta(`Gastado (${cfFuenteMes(s.res, s.mes)})`, cfUsd2(gastadoPc), dif ? "no coincide con el mayor: mes a medias o ajustes" : "coincide con el mayor", dif ? "amarillo" : "ok")}
       ${g.proveedores[0] ? cfTarjeta("Proveedor principal", escaparHTML(g.proveedores[0].proveedor), `${cfUsd2(g.proveedores[0].total)} · ${g.total ? Math.round(g.proveedores[0].total / g.total * 100) : 0}% de la cuenta`) : ""}
     </div>`;
   // Owner, 2026-12-15: vistas para analizar —totales, por proveedor, por artículo,
@@ -10261,7 +10264,7 @@ function cfComidaPorEmpleado(r, d) {
     <table style="${CF_TABLA}"><tr><th style="${CF_THL}"></th><th style="${CF_TH}">${CF_MESES[i]}</th><th style="${CF_TH}">YTD ${ytd.length ? CF_MESES[0] + "–" + CF_MESES[ytd[ytd.length - 1] - 1] : ""} (prom. mensual)</th><th style="${CF_THL}">Empleados</th></tr>
       ${fila("Budget", div(suma("presupuesto", [s.mes]), fteB([s.mes])), ytd.length ? div(suma("presupuesto", ytd), fteB(ytd)) : null, `÷ FTE del Budget (${(pl.fte_budget[i] || 0).toFixed(0)} en ${CF_MESES_L[i]})`)}
       ${fila("Forecast", div(suma("forecast", [s.mes]), fteB([s.mes])), ytd.length ? div(suma("forecast", ytd), fteB(ytd)) : null, "÷ FTE del Budget (el Forecast no trae FTE)")}
-      ${fila("Actual", actMes, actYtd, notaAct + (cfOrigenMes(r, s.mes) === "precierre" ? " · el mes va a medias (Pre-Cierre)" : ""))}
+      ${fila("Actual", actMes, actYtd, notaAct + (cfOrigenMes(r, s.mes) === "precierre" ? ` · el mes va a medias (${cfFuenteMes(r, s.mes)})` : ""))}
     </table></div>`;
 }
 
