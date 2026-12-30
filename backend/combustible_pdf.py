@@ -40,7 +40,13 @@ def generar(boleta, config=None):
     c.setFont("Helvetica-Bold", 13)
     c.drawString(MARGEN, y, "SOLICITUD DE PRODUCTO")
     y -= 15
-    c.drawString(MARGEN, y, "COMBUSTIBLE HOTEL")
+    # EL SEGUNDO RENGLÓN DICE DE QUÉ ÁREA ES. Cada área numera las suyas desde uno, así
+    # que en la bomba la n.º 3 de Mantenimiento y la n.º 3 de Transporte se distinguen
+    # por aquí. La de Transporte sigue diciendo lo que decía su papel.
+    import combustible
+    area = combustible.AREAS.get(boleta.get("area") or combustible.AREA_DE_SIEMPRE,
+                                 combustible.AREAS[combustible.AREA_DE_SIEMPRE])
+    c.drawString(MARGEN, y, area["titulo"])
 
     # El número va a la derecha, a la altura del título: es por lo que se busca una
     # boleta después, y en el papel se escribía a mano cuando se escribía.

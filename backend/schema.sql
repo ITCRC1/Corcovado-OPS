@@ -833,14 +833,21 @@ CREATE TABLE IF NOT EXISTS sistema_meta (
 -- alguien la baja, igual que el PDF de una orden de compra. Guardar el archivo seria
 -- guardar dos veces lo mismo -- y el dia que se corrigiera una fila, el PDF guardado
 -- seguiria diciendo lo de antes.
+--
+-- 'area' es quien la pide: transporte (la de siempre), mantenimiento (diesel) o
+-- proveeduria (gasolina). CADA AREA NUMERA LAS SUYAS, por eso el UNIQUE es del par y no
+-- del numero solo. Una base anterior tenia 'numero UNIQUE' a secas: la reconstruye
+-- init_db._combustible_por_area, porque un UNIQUE no se puede quitar con ALTER TABLE.
 CREATE TABLE IF NOT EXISTS comb_boleta (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    numero INTEGER NOT NULL UNIQUE,   -- el consecutivo que se lee en el papel
+    area TEXT NOT NULL DEFAULT 'transporte',
+    numero INTEGER NOT NULL,          -- el consecutivo que se lee en el papel
     fecha TEXT NOT NULL,
     solicitado_por TEXT,              -- lo que en el papel es la firma
     observaciones TEXT,
     creado_por TEXT,                  -- el usuario del sistema, aparte de la firma
-    creado_en TEXT DEFAULT (datetime('now'))
+    creado_en TEXT DEFAULT (datetime('now')),
+    UNIQUE (area, numero)
 );
 CREATE INDEX IF NOT EXISTS idx_comb_fecha ON comb_boleta(fecha);
 

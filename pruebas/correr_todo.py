@@ -41,6 +41,10 @@ def correr(nombre):
     # Sin esto la salida del hijo llega en la página de códigos de Windows y los
     # acentos se ven como basura al recogerla.
     entorno["PYTHONIOENCODING"] = "utf-8"
+    # Sin hilos de fondo (avisos, buzón, fotos de housekeeping): se despiertan a su hora
+    # y abren la base, y si eso coincide con una prueba que la está borrando, el
+    # borrado falla con «WinError 32». Ver main._corren_las_pruebas.
+    entorno["PRUEBAS"] = "1"
     # El catálogo y el esquema salen del código, no de la carpeta de datos.
     entorno["HOTEL_RESOURCE_DIR"] = os.path.join(RAIZ, "backend")
     # Las credenciales de Opera NO se pasan: ninguna prueba debe salir a la red. Si

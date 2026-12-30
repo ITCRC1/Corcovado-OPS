@@ -331,6 +331,47 @@ def no_queda_ningun_hilo_de_la_sincronizacion(c):
     c.igual(culpables, [], "ningun modulo del backend nombra sync_engine")
 
 
+def en_las_pruebas_no_arranca_ningun_hilo_de_fondo(c):
+    """PASO (2026-12-30): el repaso de avisos se despierta a los 60 s de importar main y
+    abre la base. Si en ese momento una prueba la estaba borrando para empezar de cero,
+    Windows no la deja borrar («WinError 32») y caen todas las pruebas que siguen. Fallaba
+    o no segun donde agarrara a la suite: primero en proveeduria, despues en traslados, y
+    las dos veces parecia culpa del cambio que se estaba probando.
+
+    Se mira las dos mitades: con la marca de pruebas no queda ningun hilo vivo, y SIN la
+    marca el hilo de avisos si arranca -- si no, esta prueba pasaria igual el dia que los
+    avisos dejaran de arrancar en el servidor, sin probar nada."""
+    import subprocess
+    import threading
+
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "correr_todo.py"),
+              encoding="utf-8") as f:
+        c.cierto('entorno["PRUEBAS"] = "1"' in f.read(),
+                 "correr_todo marca cada suite como prueba")
+    c.cierto(os.environ.get("PRUEBAS"), "y esta suite corre con la marca puesta")
+
+    import main  # noqa: F401
+    de_fondo = ("_bucle_repaso", "_foto_housekeeping_periodica", "_revisar_buzon_periodicamente")
+    vivos = [getattr(getattr(h, "_target", None), "__name__", "") for h in threading.enumerate()]
+    c.igual([v for v in vivos if v in de_fondo], [],
+            "con la marca, importar main no deja hilos de fondo")
+
+    # LA CONTRAPRUEBA: el mismo import sin la marca, en otro proceso y otra carpeta.
+    import tempfile
+    entorno = {k: v for k, v in os.environ.items() if k not in ("PRUEBAS",)}
+    entorno["HOTEL_DATA_DIR"] = tempfile.mkdtemp(prefix="sin_marca_")
+    # La base primero (en la carpeta temporal de arriba): main no arranca sin ella.
+    codigo = ("import init_db; init_db.init_db(reset=False); "
+              "import threading, main; print('HILOS:' + ','.join("
+              "getattr(getattr(h, '_target', None), '__name__', '') "
+              "for h in threading.enumerate()))")
+    p = subprocess.run([sys.executable, "-c", codigo], env=entorno, cwd=BACKEND,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    linea = next((l for l in p.stdout.splitlines() if l.startswith("HILOS:")), "")
+    c.cierto("_bucle_repaso" in linea,
+             "sin la marca, el repaso de avisos si arranca (si falla: ¿falta pywebpush?)")
+
+
 def las_direcciones_viejas_del_qr_ya_no_estan(c):
     """Eran la generacion anterior de /api/publicacion/*. Una de ellas GUARDABA la misma
     configuracion con reglas distintas: dos puertas escribiendo el mismo archivo."""
@@ -459,6 +500,7 @@ PRUEBAS = [
 
     la_sincronizacion_entre_estaciones_ya_no_esta,
     no_queda_ningun_hilo_de_la_sincronizacion,
+    en_las_pruebas_no_arranca_ningun_hilo_de_fondo,
     las_direcciones_viejas_del_qr_ya_no_estan,
     las_direcciones_de_la_publicacion_siguen_enteras,
     la_lista_suelta_de_guias_ya_no_esta,

@@ -3005,10 +3005,23 @@ def _revisar_buzon_periodicamente():
         _time.sleep(buzon_pdf.MINUTOS * 60)
 
 
+def _corren_las_pruebas():
+    """Si este proceso es una suite de pruebas (correr_todo.py pone PRUEBAS=1).
+
+    LOS HILOS DE FONDO NO ARRANCAN EN LAS PRUEBAS. Cada prueba borra la base y la vuelve
+    a crear; un hilo que se despierta a su hora y abre la base justo en ese momento la
+    deja tomada, y en Windows el borrado falla con «WinError 32». PASÓ: el repaso de
+    avisos se despierta a los 60 s de importar main, y las suites que duran más de un
+    minuto fallaban o no según dónde las agarrara, sin que el cambio probado tuviera
+    nada que ver.
+    """
+    return bool(os.environ.get("PRUEBAS") or os.environ.get("PYTEST_CURRENT_TEST"))
+
+
 def _arrancar_buzon():
     import threading
     import buzon_pdf
-    if not buzon_pdf.configurado():
+    if not buzon_pdf.configurado() or _corren_las_pruebas():
         return
     threading.Thread(target=_revisar_buzon_periodicamente, daemon=True).start()
     print(f"[buzón] importación automática activa: {buzon_pdf.USUARIO} "
@@ -3022,7 +3035,10 @@ def _arrancar_avisos():
     """Enciende el repaso diario de amenidades, si las notificaciones están configuradas.
 
     Como el buzón: si no hay llaves, este hilo no existe y nadie intenta enviar nada.
+    Y en las pruebas tampoco: ver _corren_las_pruebas.
     """
+    if _corren_las_pruebas():
+        return
     try:
         import notificaciones as notif
         notif.arrancar()
@@ -4058,9 +4074,13 @@ def descargar_respaldo(user: dict = Depends(exige("usuarios"))):
 # por tamaño: un permiso más es una casilla más que repartir en Usuarios, y quien pide
 # combustible es quien ya maneja el transporte.
 
-@app.get("/api/combustible")
-def combustible_listar(desde: str = None, hasta: str = None,
-                       user: dict = Depends(exige("transporte"))):
+#
+# MANTENIMIENTO (diésel) Y PROVEEDURÍA (gasolina) tienen la suya desde 2026-12-30. Es la
+# misma boleta con otro dueño, así que las cuatro operaciones viven una sola vez aquí
+# abajo y cada área pone su ruta y SU PERMISO en la firma, a la vista: quien pide diésel
+# para la planta es quien ya maneja Mantenimiento, igual que en Transporte.
+
+def _comb_listar(area, desde, hasta):
     """Las boletas del período y cuánto se pidió de cada producto.
 
     EL TOTAL ES LA RAZÓN DE DIGITALIZAR ESTO. Con las boletas en una carpeta, «cuánto
@@ -4070,51 +4090,54 @@ def combustible_listar(desde: str = None, hasta: str = None,
     import combustible as cb
     conn = get_connection()
     try:
-        resumen = cb.resumen(conn, desde=desde, hasta=hasta)
+        resumen = cb.resumen(conn, desde=desde, hasta=hasta, area=area)
         return {
-            "boletas": cb.listar(conn, desde=desde, hasta=hasta),
+            "area": area,
+            "titulo": cb.AREAS[area]["titulo"],
+            "tipo": cb.AREAS[area]["tipo"],
+            "boletas": cb.listar(conn, desde=desde, hasta=hasta, area=area),
             # 'totales' es por producto y 'resumen' lo junta en galones: lo que se
             # escribe son PICHINGAS, y ocho de 18 no se pueden comparar con cinco de 20
             # hasta pasarlas a la misma unidad.
             "totales": resumen["productos"],
             "resumen": resumen,
-            "productos": cb.productos(conn),
-            "renglones": list(cb.RENGLONES),
-            "siguiente": cb.siguiente_numero(conn),
+            "productos": cb.productos(conn, area=area),
+            "renglones": list(cb.renglones_de(area)),
+            "siguiente": cb.siguiente_numero(conn, area=area),
         }
     finally:
         conn.close()
 
 
-@app.post("/api/combustible")
-def combustible_crear(payload: dict,
-                      user: dict = Depends(exige("transporte", escribir=True))):
+def _comb_crear(area, payload, user):
     """Crea una boleta. El PDF se baja aparte: no se guarda, se genera."""
     import combustible as cb
     conn = get_connection()
     try:
         return {"status": "ok", "boleta": cb.crear(conn, payload,
-                                                   usuario=user.get("usuario"))}
+                                                   usuario=user.get("usuario"), area=area)}
     except cb.BoletaInvalida as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
 
 
-@app.get("/api/combustible/{boleta_id}/pdf")
-def combustible_pdf(boleta_id: int, user: dict = Depends(exige("transporte"))):
+def _comb_pdf(area, boleta_id):
     """La boleta en PDF, para imprimirla y llevarla a la bomba.
 
     SE GENERA CADA VEZ y no se guarda: guardar el archivo sería guardar dos veces lo
     mismo, y el día que se corrigiera una fila el PDF guardado seguiría diciendo lo de
     antes. Es lo mismo que hace la orden de compra.
+
+    SOLO LA DEL ÁREA: la boleta se pide por id, y sin esto quien tiene un permiso bajaría
+    las de las otras áreas probando números.
     """
     import combustible as cb
     import combustible_pdf as cbpdf
     import proveeduria as pv
     conn = get_connection()
     try:
-        d = cb.boleta(conn, boleta_id)
+        d = cb.boleta(conn, boleta_id, area=area)
         if not d:
             raise HTTPException(status_code=404, detail="Esa boleta no existe")
         # La razón social sale de la configuración de proveeduría, que es donde ya vive:
@@ -4126,21 +4149,91 @@ def combustible_pdf(boleta_id: int, user: dict = Depends(exige("transporte"))):
     return Response(
         content=buf.getvalue(), media_type="application/pdf",
         headers={"Content-Disposition":
-                 f'attachment; filename="Combustible_{d["numero"]}.pdf"'})
+                 f'attachment; filename="{cb.AREAS[area]["archivo"]}_{d["numero"]}.pdf"'})
+
+
+def _comb_borrar(area, boleta_id):
+    """Borra una boleta creada por error. El número NO se reutiliza: ver cb.borrar."""
+    import combustible as cb
+    conn = get_connection()
+    try:
+        return {"status": "ok", "borrada": cb.borrar(conn, boleta_id, area=area)}
+    except cb.BoletaInvalida as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/combustible")
+def combustible_listar(desde: str = None, hasta: str = None,
+                       user: dict = Depends(exige("transporte"))):
+    return _comb_listar("transporte", desde, hasta)
+
+
+@app.post("/api/combustible")
+def combustible_crear(payload: dict,
+                      user: dict = Depends(exige("transporte", escribir=True))):
+    return _comb_crear("transporte", payload, user)
+
+
+@app.get("/api/combustible/{boleta_id}/pdf")
+def combustible_pdf(boleta_id: int, user: dict = Depends(exige("transporte"))):
+    return _comb_pdf("transporte", boleta_id)
 
 
 @app.delete("/api/combustible/{boleta_id}")
 def combustible_borrar(boleta_id: int,
                        user: dict = Depends(exige("transporte", escribir=True))):
-    """Borra una boleta creada por error. El número NO se reutiliza: ver cb.borrar."""
-    import combustible as cb
-    conn = get_connection()
-    try:
-        return {"status": "ok", "borrada": cb.borrar(conn, boleta_id)}
-    except cb.BoletaInvalida as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    finally:
-        conn.close()
+    return _comb_borrar("transporte", boleta_id)
+
+
+# El diésel de Mantenimiento. Las rutas van ANTES de las de los reportes por claridad;
+# no chocan con ellas, que llevan un número donde éstas dicen «diesel».
+@app.get("/api/mantenimiento/diesel")
+def diesel_mant_listar(desde: str = None, hasta: str = None,
+                       user: dict = Depends(exige("mantenimiento"))):
+    return _comb_listar("mantenimiento", desde, hasta)
+
+
+@app.post("/api/mantenimiento/diesel")
+def diesel_mant_crear(payload: dict,
+                      user: dict = Depends(exige("mantenimiento", escribir=True))):
+    return _comb_crear("mantenimiento", payload, user)
+
+
+@app.get("/api/mantenimiento/diesel/{boleta_id}/pdf")
+def diesel_mant_pdf(boleta_id: int, user: dict = Depends(exige("mantenimiento"))):
+    return _comb_pdf("mantenimiento", boleta_id)
+
+
+@app.delete("/api/mantenimiento/diesel/{boleta_id}")
+def diesel_mant_borrar(boleta_id: int,
+                       user: dict = Depends(exige("mantenimiento", escribir=True))):
+    return _comb_borrar("mantenimiento", boleta_id)
+
+
+# La gasolina de Proveeduría.
+@app.get("/api/proveeduria/gasolina")
+def gasolina_pv_listar(desde: str = None, hasta: str = None,
+                       user: dict = Depends(exige("proveeduria"))):
+    return _comb_listar("proveeduria", desde, hasta)
+
+
+@app.post("/api/proveeduria/gasolina")
+def gasolina_pv_crear(payload: dict,
+                      user: dict = Depends(exige("proveeduria", escribir=True))):
+    return _comb_crear("proveeduria", payload, user)
+
+
+@app.get("/api/proveeduria/gasolina/{boleta_id}/pdf")
+def gasolina_pv_pdf(boleta_id: int, user: dict = Depends(exige("proveeduria"))):
+    return _comb_pdf("proveeduria", boleta_id)
+
+
+@app.delete("/api/proveeduria/gasolina/{boleta_id}")
+def gasolina_pv_borrar(boleta_id: int,
+                       user: dict = Depends(exige("proveeduria", escribir=True))):
+    return _comb_borrar("proveeduria", boleta_id)
 
 
 # ---------------------------------------------------------------------------
@@ -10672,7 +10765,7 @@ def _arrancar_foto_housekeeping():
             return
     except Exception:
         return
-    if os.environ.get("PRUEBAS") or os.environ.get("PYTEST_CURRENT_TEST"):
+    if _corren_las_pruebas():
         return
     threading.Thread(target=_foto_housekeeping_periodica, daemon=True).start()
 

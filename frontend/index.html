@@ -5495,20 +5495,7 @@ async function loadTransporte(fecha, desde, hasta) {
            adicional en ese tab»— y va al pie y PLEGADA por eso: las entradas y salidas
            del día son lo que se mira cada mañana, y una sección abierta encima de ellas
            les quitaría el sitio aunque se use una vez al día. -->
-      <div style="margin-top:22px;padding-top:12px;border-top:1px solid var(--border);">
-        <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:0;display:flex;gap:8px;
-                  align-items:center;flex-wrap:wrap;">
-          ⛽ Combustible
-          <span style="font-weight:400;font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);">
-            boletas de solicitud</span>
-          <button class="btn" style="padding:2px 9px;font-size:calc(var(--t-sm) * var(--escala));"
-            onclick="verCombustible()">Ver boletas</button>
-          ${puedeEscribir("transporte") ? `<button class="btn btn-primary"
-            style="padding:2px 9px;font-size:calc(var(--t-sm) * var(--escala));" onclick="nuevaBoletaComb()">
-            Nueva boleta</button>` : ""}
-        </p>
-        <div id="comb-panel"></div>
-      </div>
+      ${seccionCombustible("transporte")}
     </div>
   `;
 }
@@ -5519,45 +5506,113 @@ async function loadTransporte(fecha, desde, hasta) {
 // papel no puede hacer, y es la razón de traerla: SUMAR. Con las boletas en una carpeta,
 // «cuánto diésel se pidió en noviembre» es contar a mano hoja por hoja, así que no se
 // cuenta nunca — y entonces nadie sabe cuánto combustible entra al lodge.
-window._combFiltro = { desde: "", hasta: "" };
+//
+// LA PIDIERON TAMBIÉN MANTENIMIENTO (diésel) Y PROVEEDURÍA (gasolina), 2026-12-30. Es la
+// misma boleta con otro dueño, así que son las mismas funciones con un `area` y no una
+// copia por pantalla: copiadas, el día que se arregle algo en una las otras se quedan
+// con el error. Cada área tiene su ruta, su permiso, su numeración y sus renglones.
+//
+// 'renglones' es la lista de reserva para cuando la API todavía no contestó. Tiene que
+// decir lo mismo que combustible.renglones_de(area): si se agrega un renglón allá y aquí
+// no, la boleta sale incompleta justo el día que la carga falle, que es cuando nadie lo
+// revisa.
+const COMB_AREAS = {
+  transporte: {
+    api: "/api/combustible", permiso: "transporte", panel: "comb-panel",
+    nombre: "Combustible", titulo: "Combustible hotel", archivo: "Combustible",
+    nada: "combustible", solo: "",
+    renglones: [
+      "Diesel pichinga 20 gls", "Gasolina regular / pichinga 20 gls",
+      "Gasolina regular pichinga 18 gls", "Gasolina regular pichinga 15 gls",
+      "Diesel tanqueta 277 gls", "Gasolina regular tanqueta 277 gls"],
+  },
+  mantenimiento: {
+    api: "/api/mantenimiento/diesel", permiso: "mantenimiento",
+    panel: "comb-panel-mantenimiento", nombre: "Diésel", titulo: "Diésel mantenimiento",
+    archivo: "Diesel_Mantenimiento", nada: "diésel",
+    solo: "Solo diésel: la gasolina se pide en la boleta de Proveeduría.",
+    renglones: ["Diesel pichinga 20 gls", "Diesel tanqueta 277 gls"],
+  },
+  proveeduria: {
+    api: "/api/proveeduria/gasolina", permiso: "proveeduria",
+    panel: "comb-panel-proveeduria", nombre: "Gasolina", titulo: "Gasolina proveeduría",
+    archivo: "Gasolina_Proveeduria", nada: "gasolina",
+    solo: "Solo gasolina: el diésel se pide en la boleta de Mantenimiento.",
+    renglones: [
+      "Gasolina regular / pichinga 20 gls", "Gasolina regular pichinga 18 gls",
+      "Gasolina regular pichinga 15 gls", "Gasolina regular tanqueta 277 gls"],
+  },
+};
+// El período y lo cargado, POR ÁREA: el filtro de Transporte no tiene por qué mover el
+// de Mantenimiento.
+window._combFiltro = {};
+window._combData = {};
 
-async function verCombustible(fechas) {
-  const panel = document.getElementById("comb-panel");
+function combFiltro(area) {
+  return window._combFiltro[area] || (window._combFiltro[area] = { desde: "", hasta: "" });
+}
+
+// El encabezado plegado con sus dos botones y el panel donde se abre. Lo usan las tres
+// pantallas, para que la boleta se vea y se use igual en todas.
+function seccionCombustible(area) {
+  const a = COMB_AREAS[area];
+  return `
+      <div style="margin-top:22px;padding-top:12px;border-top:1px solid var(--border);">
+        <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:0;display:flex;gap:8px;
+                  align-items:center;flex-wrap:wrap;">
+          ⛽ ${a.nombre}
+          <span style="font-weight:400;font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);">
+            boletas de solicitud</span>
+          <button class="btn" style="padding:2px 9px;font-size:calc(var(--t-sm) * var(--escala));"
+            onclick="verCombustible(null, '${area}')">Ver boletas</button>
+          ${puedeEscribir(a.permiso) ? `<button class="btn btn-primary"
+            style="padding:2px 9px;font-size:calc(var(--t-sm) * var(--escala));"
+            onclick="nuevaBoletaComb('${area}')">Nueva boleta</button>` : ""}
+        </p>
+        <div id="${a.panel}"></div>
+      </div>`;
+}
+
+async function verCombustible(fechas, area = "transporte") {
+  const a = COMB_AREAS[area];
+  const panel = document.getElementById(a.panel);
   if (!panel) return;
   // El botón alterna: se abre para mirar y se cierra, porque esto no es lo que se mira
   // todos los días en esta pantalla.
   if (!fechas && panel.dataset.abierto === "si") {
     panel.innerHTML = ""; panel.dataset.abierto = ""; return;
   }
-  const f = window._combFiltro;
+  const f = combFiltro(area);
   Object.assign(f, fechas || {});
   if (!f.desde) f.desde = inicioMesISO();
   if (!f.hasta) f.hasta = finMesISO();
   const p = new URLSearchParams({ desde: f.desde, hasta: f.hasta });
-  const res = await fetchAuth(`${API}/api/combustible?${p}`);
+  const res = await fetchAuth(`${API}${a.api}?${p}`);
   if (!res.ok) { avisar("No se pudieron cargar las boletas", true); return; }
-  window._combData = await res.json();
+  window._combData[area] = await res.json();
   panel.dataset.abierto = "si";
-  pintarCombustible();
+  pintarCombustible(area);
 }
 
-function pintarCombustible() {
-  const d = window._combData || {};
-  const f = window._combFiltro;
-  const panel = document.getElementById("comb-panel");
-  const puede = puedeEscribir("transporte");
+function pintarCombustible(area = "transporte") {
+  const a = COMB_AREAS[area];
+  const d = window._combData[area] || {};
+  const f = combFiltro(area);
+  const panel = document.getElementById(a.panel);
+  if (!panel) return;
+  const puede = puedeEscribir(a.permiso);
 
   panel.innerHTML = `
     <div class="detail-panel" style="margin-top:10px;">
       <div class="filterbar" style="margin:0 0 10px;">
         <span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">Del</span>
-        <input type="date" id="comb-desde" value="${escaparAtributo(f.desde)}">
-        <input type="date" id="comb-hasta" value="${escaparAtributo(f.hasta)}">
+        <input type="date" id="comb-desde-${area}" value="${escaparAtributo(f.desde)}">
+        <input type="date" id="comb-hasta-${area}" value="${escaparAtributo(f.hasta)}">
         <button class="btn" onclick="verCombustible({
-          desde: document.getElementById('comb-desde').value,
-          hasta: document.getElementById('comb-hasta').value})">Ver</button>
+          desde: document.getElementById('comb-desde-${area}').value,
+          hasta: document.getElementById('comb-hasta-${area}').value}, '${area}')">Ver</button>
         <button class="btn" onclick="verCombustible({desde: inicioMesISO(),
-          hasta: finMesISO()})">Este mes</button>
+          hasta: finMesISO()}, '${area}')">Este mes</button>
       </div>
 
       <!-- LA SUMA POR TIPO, ARRIBA. Es la razón de digitalizar la boleta: en papel este
@@ -5599,9 +5654,9 @@ function pintarCombustible() {
           <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);margin:0 0 14px;">
             No entran en el total: ${escaparHTML(d.resumen.sin_medida.join(", "))}
             — el nombre no dice de cuántos galones es la pichinga. Escribilo
-            (por ejemplo «Diesel pichinga 20 gls») y se suma.</p>`
+            (por ejemplo «${escaparHTML(a.renglones[0])}») y se suma.</p>`
           : `<div style="margin-bottom:14px;"></div>`}`
-        : `<p class="empty" style="padding:14px 0;">No se pidió combustible en esas
+        : `<p class="empty" style="padding:14px 0;">No se pidió ${a.nada} en esas
            fechas.</p>`}
 
       ${(d.boletas || []).length ? `
@@ -5617,9 +5672,9 @@ function pintarCombustible() {
             <td style="font-size:calc(var(--t-sm) * var(--escala));">${escaparHTML(b.solicitado_por || "—")}</td>
             <td style="white-space:nowrap;">
               <button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));"
-                onclick="bajarBoletaComb(${b.id}, ${b.numero})">PDF</button>
+                onclick="bajarBoletaComb(${b.id}, ${b.numero}, '${area}')">PDF</button>
               ${puede ? `<button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));
-                 color:var(--warn-text);" onclick="borrarBoletaComb(${b.id}, ${b.numero})"
+                 color:var(--warn-text);" onclick="borrarBoletaComb(${b.id}, ${b.numero}, '${area}')"
                  >Borrar</button>` : ""}
             </td>
           </tr>`).join("")}
@@ -5630,23 +5685,21 @@ function pintarCombustible() {
 // La boleta nueva. Los cuatro renglones del papel vienen puestos para que llenarla sea
 // escribir cuatro números — y se puede agregar otro, como el que en el papel aparece
 // escrito a mano con lapicero.
-function nuevaBoletaComb() {
-  const d = window._combData || {};
-  // La lista de reserva es para cuando la API todavía no contestó. Tiene que decir lo
-  // mismo que combustible.RENGLONES: si se agrega un renglón allá y aquí no, la boleta
-  // sale incompleta justo el día que la carga falle, que es cuando nadie lo revisa.
-  const renglones = (d.renglones || []).length ? d.renglones : [
-    "Diesel pichinga 20 gls", "Gasolina regular / pichinga 20 gls",
-    "Gasolina regular pichinga 18 gls", "Gasolina regular pichinga 15 gls",
-    "Diesel tanqueta 277 gls", "Gasolina regular tanqueta 277 gls"];
+function nuevaBoletaComb(area = "transporte") {
+  const a = COMB_AREAS[area];
+  const d = window._combData[area] || {};
+  // La lista de reserva (COMB_AREAS) es para cuando la API todavía no contestó.
+  const renglones = (d.renglones || []).length ? d.renglones : a.renglones;
   window._combLineas = renglones.map(p => ({ producto: p, cantidad: "" }));
+  // De qué área es la boleta abierta: guardarla tiene que ir a SU ruta, con su permiso.
+  window._combArea = area;
 
   const fondo = document.createElement("div");
   fondo.className = "modal-fondo"; fondo.id = "modal-comb";
   fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
   fondo.innerHTML = `<div class="modal-caja" style="max-width:560px;">
     <div class="modal-encabezado">
-      <div><p class="title">Solicitud de producto · Combustible hotel</p>
+      <div><p class="title">Solicitud de producto · ${escaparHTML(a.titulo)}</p>
         <p class="subtitle">Boleta nº ${d.siguiente || ""} · se baja en PDF para
           imprimirla y firmarla</p></div>
       <button class="btn" onclick="document.getElementById('modal-comb').remove()">Cerrar</button>
@@ -5669,7 +5722,8 @@ function nuevaBoletaComb() {
         <input id="comb-obs" placeholder="opcional"
                style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:4px 7px;width:100%;"></label>
       <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:9px 0 0;">
-        Los renglones sin cantidad no entran en la boleta, igual que en el papel.</p>
+        Los renglones sin cantidad no entran en la boleta, igual que en el papel.
+        ${a.solo ? `<br>${escaparHTML(a.solo)}` : ""}</p>
       <p style="margin:13px 0 0;">
         <button class="btn btn-primary" onclick="guardarBoletaComb()">
           Crear y bajar el PDF</button>
@@ -5708,8 +5762,9 @@ function quitarLineaComb(i) {
 }
 
 async function guardarBoletaComb() {
+  const area = window._combArea || "transporte";
   const v = (id) => (document.getElementById(id) || {}).value || "";
-  const res = await fetchAuth(`${API}/api/combustible`, {
+  const res = await fetchAuth(`${API}${COMB_AREAS[area].api}`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       fecha: v("comb-fecha"), solicitado_por: v("comb-quien"),
@@ -5725,29 +5780,30 @@ async function guardarBoletaComb() {
   avisar(`Boleta ${b.numero} creada`);
   // EL PDF SE BAJA SOLO al crearla: la boleta se hace para imprimirla y llevarla, así
   // que dejarlo en otro botón significaría acordarse de dos pasos.
-  bajarBoletaComb(b.id, b.numero);
-  verCombustible({});
+  bajarBoletaComb(b.id, b.numero, area);
+  verCombustible({}, area);
 }
 
-async function bajarBoletaComb(id, numero) {
-  const res = await fetchAuth(`${API}/api/combustible/${id}/pdf`);
+async function bajarBoletaComb(id, numero, area = "transporte") {
+  const area_ = COMB_AREAS[area];
+  const res = await fetchAuth(`${API}${area_.api}/${id}/pdf`);
   if (!res.ok) { avisar("No se pudo generar el PDF", true); return; }
   const blob = await res.blob();
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `Combustible_${numero}.pdf`;
+  a.download = `${area_.archivo}_${numero}.pdf`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
-async function borrarBoletaComb(id, numero) {
+async function borrarBoletaComb(id, numero, area = "transporte") {
   if (!confirm(`Se borra la boleta ${numero}.\n\n`
                + "El número NO se reutiliza: si ya la imprimiste y la entregaste, esa "
                + "hoja sigue existiendo fuera del sistema.\n\n¿Borrarla?")) return;
-  const res = await fetchAuth(`${API}/api/combustible/${id}`, { method: "DELETE" });
+  const res = await fetchAuth(`${API}${COMB_AREAS[area].api}/${id}`, { method: "DELETE" });
   if (!res.ok) { avisar("No se pudo borrar", true); return; }
   avisar(`Boleta ${numero} borrada`);
-  verCombustible({});
+  verCombustible({}, area);
 }
 
 // Un pendiente de la lista. Hay DOS motivos para estarlo y la casilla tiene que
@@ -11036,6 +11092,11 @@ function pintarMantenimiento() {
         </tr>`).join("")}
       </table>`}
 
+      <!-- EL DIÉSEL DE MANTENIMIENTO: la misma boleta de Transporte, plegada debajo de los
+           reportes por lo mismo que allá — los reportes son lo que se mira cada día, y
+           la boleta se hace de vez en cuando. -->
+      ${seccionCombustible("mantenimiento")}
+
       <!-- EL ENLACE PÚBLICO, al pie: se reparte una vez y después no se toca. -->
       ${puede ? `
         <p style="margin:18px 0 0;padding-top:10px;border-top:1px solid var(--border);
@@ -11319,13 +11380,18 @@ function pintarProveeduria() {
            ["compras", "Órdenes de compra", (d.compras || {}).esperando],
            ["reclamos", "Qué reclamar", (d.compras || {}).reclamos],
            ["consumo", "Consumo", null],
-           ["movimientos", "Últimos movimientos", null]].map(([clave, texto, n]) => `
+           ["movimientos", "Últimos movimientos", null],
+           // LA GASOLINA, como pestaña y no al pie como en Transporte: aquí debajo hay
+           // cientos de productos, y una sección al final quedaría donde nadie llega.
+           ["gasolina", "⛽ Gasolina", null]].map(([clave, texto, n]) => `
           <button class="btn${window._pvVista === clave ? " btn-primary" : ""}"
                   onclick="verVistaPv('${clave}')">${texto}${n
             ? ` <span style="opacity:.75;">· ${n}</span>` : ""}</button>`).join("")}
       </div>
 
       <div id="pv-movimientos"></div>
+
+      ${window._pvVista === "gasolina" ? seccionCombustible("proveeduria") : ""}
 
       <!-- LAS EXISTENCIAS SON UNA PESTAÑA MÁS, y por eso se esconden cuando hay otra
            abierta: una pestaña que no tapa lo de al lado no es una pestaña, es un panel
@@ -12214,6 +12280,9 @@ function verVistaPv(clave) {
   else if (clave === "reclamos") verReclamosPv();
   else if (clave === "consumo") verConsumoPv();
   else if (clave === "movimientos") verMovimientosPv();
+  // Abierta de una vez: en una pestaña no hay nada más que mirar, así que el «Ver
+  // boletas» plegado de Transporte aquí sería un clic de más.
+  else if (clave === "gasolina") verCombustible({}, "proveeduria");
 }
 
 // EL MÍNIMO Y EL MÁXIMO DE UNA BODEGA, puestos desde la propia lista de existencias.

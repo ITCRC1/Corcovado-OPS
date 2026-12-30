@@ -584,6 +584,7 @@ def _migrar(conn):
     if agregadas:
         conn.commit()
         print("Base actualizada, columnas agregadas: " + ", ".join(agregadas))
+    _sin_tumbar_el_arranque(conn, _combustible_por_area)
     _renombrar_restaurante(conn, "Vitrales", "Bar el Bosque")
     _corregir_tours_por_tierra(conn)
     _corregir_tours_en_bote(conn)
@@ -980,6 +981,80 @@ def _externo_es_siempre_de_fuera(conn):
         conn.commit()
         print(f"EXTERNO marcado como de fuera en {cambiadas} catálogo(s)")
     return cambiadas
+
+
+_COMB_BOLETA_NUEVA = """
+CREATE TABLE comb_boleta_nueva (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    area TEXT NOT NULL DEFAULT 'transporte',
+    numero INTEGER NOT NULL,
+    fecha TEXT NOT NULL,
+    solicitado_por TEXT,
+    observaciones TEXT,
+    creado_por TEXT,
+    creado_en TEXT DEFAULT (datetime('now')),
+    UNIQUE (area, numero)
+)"""
+
+
+def _combustible_por_area(conn):
+    """Lleva las boletas de combustible a una numeración por área.
+
+    Desde 2026-12-30 piden combustible tres áreas —Transporte, Mantenimiento (diésel) y
+    Proveeduría (gasolina)— y cada una numera las suyas desde uno. La tabla vieja tenía
+    `numero UNIQUE` a secas, y un UNIQUE no se quita con ALTER TABLE: hay que rehacer la
+    tabla. Todas las boletas que ya existían son de Transporte, que era la única.
+
+    CON LAS LLAVES FORÁNEAS APAGADAS, y no es un detalle. Los renglones (comb_linea)
+    apuntan a la boleta con ON DELETE CASCADE: con las llaves encendidas, el DROP de la
+    tabla vieja borra TODOS los renglones de todas las boletas sin decir nada, y las
+    boletas quedan vacías. Antes de confirmar se comprueba que cada renglón siga teniendo
+    su boleta; si no, no se confirma nada.
+    """
+    columnas = {r[1] for r in conn.execute("PRAGMA table_info(comb_boleta)")}
+    if not columnas:
+        return 0
+    solo_numero = False
+    for idx in conn.execute("PRAGMA index_list(comb_boleta)").fetchall():
+        if idx[2]:   # unique
+            cols = [r[2] for r in conn.execute(f"PRAGMA index_info('{idx[1]}')")]
+            if cols == ["numero"]:
+                solo_numero = True
+    if "area" in columnas and not solo_numero:
+        return 0
+
+    area = "COALESCE(area, 'transporte')" if "area" in columnas else "'transporte'"
+    conn.commit()
+    # Fuera de toda transacción: dentro de una, SQLite ignora este PRAGMA sin avisar.
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        renglones = conn.execute("SELECT COUNT(*) FROM comb_linea").fetchone()[0]
+        conn.execute("DROP TABLE IF EXISTS comb_boleta_nueva")
+        conn.execute(_COMB_BOLETA_NUEVA)
+        conn.execute(
+            f"""INSERT INTO comb_boleta_nueva (id, area, numero, fecha, solicitado_por,
+                    observaciones, creado_por, creado_en)
+                SELECT id, {area}, numero, fecha, solicitado_por, observaciones,
+                       creado_por, creado_en FROM comb_boleta""")
+        boletas = conn.execute("SELECT COUNT(*) FROM comb_boleta").fetchone()[0]
+        conn.execute("DROP TABLE comb_boleta")
+        conn.execute("ALTER TABLE comb_boleta_nueva RENAME TO comb_boleta")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_comb_fecha ON comb_boleta(fecha)")
+        huerfanos = conn.execute("PRAGMA foreign_key_check(comb_linea)").fetchall()
+        quedan = conn.execute("SELECT COUNT(*) FROM comb_linea").fetchone()[0]
+        if huerfanos or quedan != renglones:
+            raise RuntimeError(f"{len(huerfanos)} renglón(es) sin boleta, "
+                               f"{quedan} de {renglones} renglones")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+    print(f"Boletas de combustible con numeración por área: {boletas} boleta(s) "
+          f"de Transporte, {renglones} renglón(es)")
+    return boletas
 
 
 def _sin_tumbar_el_arranque(conn, limpieza):
