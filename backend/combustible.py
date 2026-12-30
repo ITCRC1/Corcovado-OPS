@@ -349,6 +349,16 @@ def borrar(conn, boleta_id, area=AREA_DE_SIEMPRE):
     d = boleta(conn, boleta_id, area=area)
     if not d:
         raise BoletaInvalida("Esa boleta no existe.")
+    # UNA BOLETA QUE YA ENTRÓ AL INVENTARIO NO SE BORRA DESDE AQUÍ. Su combustible está en
+    # el saldo de Control de combustible; borrándola, el saldo seguiría contándolo y
+    # nadie sabría de dónde salió. Primero se anula la recepción allá.
+    rec = conn.execute("SELECT estado FROM comb_recepcion WHERE boleta_id = ?",
+                       (boleta_id,)).fetchone()
+    if rec and rec["estado"] == "recibida":
+        raise BoletaInvalida(
+            f"La boleta {d['numero']} ya entró al inventario de combustible: el encargado "
+            f"tiene que anular la recepción en Controles financieros antes de borrarla.")
+    conn.execute("DELETE FROM comb_recepcion WHERE boleta_id = ?", (boleta_id,))
     conn.execute("DELETE FROM comb_linea WHERE boleta_id = ?", (boleta_id,))
     conn.execute("DELETE FROM comb_boleta WHERE id = ?", (boleta_id,))
     conn.commit()

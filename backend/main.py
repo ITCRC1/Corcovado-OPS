@@ -4114,8 +4114,10 @@ def _comb_crear(area, payload, user):
     import combustible as cb
     conn = get_connection()
     try:
-        return {"status": "ok", "boleta": cb.crear(conn, payload,
-                                                   usuario=user.get("usuario"), area=area)}
+        # 'username' es lo que trae la sesión (auth._SQL_SESION). Se leía 'usuario', que
+        # no existe, y todas las boletas quedaban sin quién las hizo en el sistema.
+        quien = user.get("username") or user.get("usuario")
+        return {"status": "ok", "boleta": cb.crear(conn, payload, usuario=quien, area=area)}
     except cb.BoletaInvalida as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:
@@ -4234,6 +4236,141 @@ def gasolina_pv_pdf(boleta_id: int, user: dict = Depends(exige("proveeduria"))):
 def gasolina_pv_borrar(boleta_id: int,
                        user: dict = Depends(exige("proveeduria", escribir=True))):
     return _comb_borrar("proveeduria", boleta_id)
+
+
+# ---------------------------------------------------------------------------
+# Control de combustible (Controles financieros): el inventario
+# ---------------------------------------------------------------------------
+# MIRAR, CON ACCESO A CONTROLES FINANCIEROS. REGISTRAR, SOLO EL ENCARGADO: lo pidió el
+# lodge —«las salidas las registra una sola persona encargada»—, así que el permiso de
+# escribir de la pantalla no alcanza. Al encargado lo nombra quien administra.
+
+def _exige_encargado(conn, user):
+    import combustible_inventario as ci
+    if user.get("solo_depto"):
+        raise HTTPException(status_code=403, detail="Estás viendo como empleado: "
+                            "volvé a la vista de administrador para registrar.")
+    if not ci.es_encargado(conn, user):
+        e = ci.encargado(conn)
+        raise HTTPException(status_code=403, detail=(
+            f"Los movimientos de combustible los registra solo el encargado"
+            f"{' (' + e['nombre'] + ')' if e else ''}."
+            + ("" if e else " Todavía no hay nadie nombrado: lo nombra quien administra.")))
+
+
+def _comb_mover(user, accion):
+    """Corre un movimiento del encargado y traduce sus errores a respuestas."""
+    import combustible_inventario as ci
+    conn = get_connection()
+    try:
+        _exige_encargado(conn, user)
+        return {"status": "ok", "resultado": accion(conn, ci)}
+    except ci.FaltaConfirmar as e:
+        # 409 Y NO 400: no es un error, es una pregunta. La pantalla la hace y, si la
+        # respuesta es sí, manda lo mismo con confirmar.
+        raise HTTPException(status_code=409, detail=str(e))
+    except ci.MovimientoInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/controles-fin/combustible")
+def comb_inv_ver(desde: str = None, hasta: str = None,
+                 user: dict = Depends(exige("controles_fin"))):
+    """Todo el apartado en una respuesta: saldos, pendientes, movimientos del período y
+    salidas por destino. El período arranca en el mes corriente."""
+    import combustible_inventario as ci
+    import controles_fin as cf
+    hoy = reloj.hoy()
+    desde = desde or hoy.replace(day=1).isoformat()
+    hasta = hasta or hoy.isoformat()
+    conn = get_connection()
+    try:
+        admin = cf.es_admin(user) and not user.get("solo_depto")
+        return {
+            "desde": desde, "hasta": hasta,
+            "saldos": ci.saldos(conn),
+            "ultimos_conteos": ci.ultimos_conteos(conn),
+            "pendientes": ci.pendientes(conn),
+            "movimientos": ci.movimientos(conn, desde, hasta),
+            "por_destino": ci.por_destino(conn, desde, hasta),
+            "encargado": ci.encargado(conn),
+            "soy_encargado": ci.es_encargado(conn, user) and not user.get("solo_depto"),
+            "es_admin": admin,
+            "candidatos": ci.candidatos(conn) if admin else [],
+            "unidades": ci.unidades(conn),
+            "lugares": ci.LUGARES, "combustibles": ci.COMBUSTIBLES,
+            "destinos": ci.DESTINOS, "tipos": ci.TIPOS,
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/controles-fin/combustible/encargado")
+def comb_inv_encargado(payload: dict,
+                       user: dict = Depends(exige("controles_fin", escribir=True))):
+    """Nombra al encargado. Solo quien administra: es decidir quién mueve el inventario."""
+    import combustible_inventario as ci
+    import controles_fin as cf
+    if not cf.es_admin(user):
+        raise HTTPException(status_code=403,
+                            detail="Al encargado de combustible lo nombra quien administra.")
+    conn = get_connection()
+    try:
+        return {"status": "ok", "encargado": ci.fijar_encargado(conn, payload.get("usuario_id"))}
+    except ci.MovimientoInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/controles-fin/combustible/recibir/{boleta_id}")
+def comb_inv_recibir(boleta_id: int, payload: dict,
+                     user: dict = Depends(exige("controles_fin"))):
+    return _comb_mover(user, lambda conn, ci: ci.recibir(conn, boleta_id, payload,
+                                                         usuario=user.get("username")))
+
+
+@app.post("/api/controles-fin/combustible/sin-ingreso/{boleta_id}")
+def comb_inv_sin_ingreso(boleta_id: int, payload: dict = None,
+                         user: dict = Depends(exige("controles_fin"))):
+    return _comb_mover(user, lambda conn, ci: ci.sin_ingreso(
+        conn, boleta_id, usuario=user.get("username"), nota=(payload or {}).get("nota")))
+
+
+@app.post("/api/controles-fin/combustible/cerrar-anteriores")
+def comb_inv_cerrar_anteriores(payload: dict, user: dict = Depends(exige("controles_fin"))):
+    return _comb_mover(user, lambda conn, ci: {"cerradas": ci.cerrar_anteriores(
+        conn, payload.get("antes_de"), usuario=user.get("username"))})
+
+
+@app.delete("/api/controles-fin/combustible/recepcion/{boleta_id}")
+def comb_inv_anular_recepcion(boleta_id: int, user: dict = Depends(exige("controles_fin"))):
+    return _comb_mover(user, lambda conn, ci: ci.anular_recepcion(conn, boleta_id))
+
+
+@app.post("/api/controles-fin/combustible/salida")
+def comb_inv_salida(payload: dict, user: dict = Depends(exige("controles_fin"))):
+    return _comb_mover(user, lambda conn, ci: ci.salida(conn, payload,
+                                                        usuario=user.get("username")))
+
+
+@app.post("/api/controles-fin/combustible/traslado")
+def comb_inv_traslado(payload: dict, user: dict = Depends(exige("controles_fin"))):
+    return _comb_mover(user, lambda conn, ci: ci.traslado(conn, payload,
+                                                          usuario=user.get("username")))
+
+
+@app.post("/api/controles-fin/combustible/conteo")
+def comb_inv_conteo(payload: dict, user: dict = Depends(exige("controles_fin"))):
+    return _comb_mover(user, lambda conn, ci: ci.conteo(conn, payload,
+                                                        usuario=user.get("username")))
+
+
+@app.delete("/api/controles-fin/combustible/mov/{mov_id}")
+def comb_inv_borrar(mov_id: int, user: dict = Depends(exige("controles_fin"))):
+    return _comb_mover(user, lambda conn, ci: ci.borrar_mov(conn, mov_id))
 
 
 # ---------------------------------------------------------------------------

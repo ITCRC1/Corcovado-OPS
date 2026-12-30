@@ -17,8 +17,9 @@ Tres piezas, cada una en la pestaña de su departamento:
     (sucia, limpia, inspeccionada, fuera de orden, fuera de servicio) y se guarda una
     foto por día para tener historia. Los créditos salen de las reservas que ya tiene
     este sistema: cada salida vale 1 y cada estadía 0,5 (ajustables).
-  · DIÉSEL DE PLANTA (Utilities, 0210). Lo comprado sale de las boletas de combustible
-    (renglones de diésel, en galones) y lo que queda, de la lectura diaria del tanque en
+  · DIÉSEL DE PLANTA (Utilities, 0210). Lo comprado son las salidas hacia la planta del
+    Control de combustible (antes de que existiera, los renglones de diésel de las
+    boletas; ver compras_diesel) y lo que queda, de la lectura diaria del tanque en
     litros. El consumo de un día es: lectura anterior + lo comprado desde entonces −
     lectura de hoy.
 """
@@ -160,14 +161,28 @@ def es_diesel(producto: str) -> bool:
 
 
 def compras_diesel(conn, desde: date, hasta: date) -> tuple[dict[str, float], list[str]]:
-    """Litros de diésel pedidos por día, de las boletas. Y los renglones sin medida."""
+    """Litros de diésel que entraron al tanque de la planta, por día. Y los renglones sin
+    medida.
+
+    DOS FUENTES, PARTIDAS POR UNA FECHA. Desde que existe el Control de combustible
+    (2026-12-30), lo que entra al tanque es lo que el encargado registra como SALIDA HACIA
+    LA PLANTA ELÉCTRICA. Antes, lo único que había eran las boletas, y se tomaba todo el
+    diésel pedido — también el de Transporte, que va a los botes y no a la planta.
+
+    Los días anteriores al primer movimiento del control siguen saliendo de las boletas:
+    cambiarles la fuente cambiaría el consumo de meses ya cerrados.
+    """
     import combustible
+    import combustible_inventario as ci
     por_dia: dict[str, float] = {}
     sin_medida: list[str] = []
+    arranque = ci.inicio(conn)
     for r in conn.execute(
             "SELECT b.fecha, l.producto, l.cantidad FROM comb_linea l "
             "JOIN comb_boleta b ON b.id = l.boleta_id WHERE b.fecha BETWEEN ? AND ?",
             (desde.isoformat(), hasta.isoformat())):
+        if arranque and r["fecha"] >= arranque:
+            continue
         if not es_diesel(r["producto"]):
             continue
         gal = combustible.galones_por_unidad(r["producto"])
@@ -175,6 +190,10 @@ def compras_diesel(conn, desde: date, hasta: date) -> tuple[dict[str, float], li
             sin_medida.append(f'{r["fecha"]}: {r["producto"]}')
             continue
         por_dia[r["fecha"]] = por_dia.get(r["fecha"], 0.0) + float(r["cantidad"] or 0) * gal * LITROS_POR_GALON
+    if arranque:
+        desde_control = max(desde.isoformat(), arranque)
+        for fecha, gal in ci.salidas_a_planta(conn, desde_control, hasta.isoformat()).items():
+            por_dia[fecha] = por_dia.get(fecha, 0.0) + gal * LITROS_POR_GALON
     return por_dia, sin_medida
 
 

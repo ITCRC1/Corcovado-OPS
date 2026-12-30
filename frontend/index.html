@@ -5801,7 +5801,12 @@ async function borrarBoletaComb(id, numero, area = "transporte") {
                + "El número NO se reutiliza: si ya la imprimiste y la entregaste, esa "
                + "hoja sigue existiendo fuera del sistema.\n\n¿Borrarla?")) return;
   const res = await fetchAuth(`${API}${COMB_AREAS[area].api}/${id}`, { method: "DELETE" });
-  if (!res.ok) { avisar("No se pudo borrar", true); return; }
+  // El motivo, no un «no se pudo» a secas: una boleta que ya entró al inventario se
+  // rechaza a propósito, y quien la quiere borrar tiene que saber qué hacer.
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo borrar", true);
+    return;
+  }
   avisar(`Boleta ${numero} borrada`);
   verCombustible({}, area);
 }
@@ -8877,8 +8882,13 @@ window._cf = window._cf || (() => {
     // cierra; el filtro se puede mover a cualquier otro.
     vou: { desde: "", hasta: "", proveedor: "", datos: null, ficha: null,
            viendo: null, reporte: null, guardando: false },
+    // El control de combustible. Igual que los vouchers: el período arranca en el mes
+    // corriente (lo pone el servidor) y 'form' es el formulario abierto, si hay uno.
+    comb: { desde: "", hasta: "", datos: null, form: null, guardando: false },
   };
 })();
+// Una selección guardada de antes de que existiera el control no trae 'comb'.
+window._cf.comb = window._cf.comb || { desde: "", hasta: "", datos: null, form: null, guardando: false };
 
 function cfUsd(v) {
   const s = "$" + Math.round(Math.abs(v || 0)).toLocaleString("en-US");
@@ -8970,6 +8980,7 @@ async function cfVerComo(activar) {
   Object.assign(s, { res: null, det: null, sem: null, ayb: null, areas: null, hor: null, ind: null,
                      gasto: {}, comentarios: {}, abiertas: [], mesElegido: true, error: "" });
   Object.assign(s.vou, { datos: null, ficha: null, viendo: null, reporte: null, provs: null });
+  Object.assign(s.comb, { datos: null, form: null });
   await loadControlesFin();
 }
 
@@ -9042,6 +9053,7 @@ async function cfCargarDepto() {
     try { s.areas = (await cfPedir(`${API}/api/controles-fin/areas`)).usuarios; } catch (e) { s.error = e.message; }
   }
   if (s.sub === "vouchers" && !(s.vou && s.vou.datos)) await cfCargarVouchers();
+  if (s.sub === "comb" && !s.comb.datos) await cfCargarComb();
   pintarControlesFin();
 }
 
@@ -9085,6 +9097,12 @@ function pintarControlesFin() {
       const dv = s.vou && s.vou.datos;
       const n = dv ? (dv.pendientes || []).length + (dv.pendientes_fuera || []).length : 0;
       return n ? ` (${n})` : "";
+    })()],
+    // El control de combustible va con los vouchers: también son datos del propio lodge
+    // y no de FinPlan. El número son las boletas que esperan entrar al inventario.
+    ["comb", "⛽ Control de combustible" + (() => {
+      const n = s.comb && s.comb.datos ? (s.comb.datos.pendientes || []).length : 0;
+      return n ? ` (${n})` : "";
     })()]]];
   if (r && r.es_admin) grupos.push([["asignar", "Asignar departamentos"]]);
   const subs = grupos.flat();
@@ -9098,6 +9116,8 @@ function pintarControlesFin() {
   // contestado: son datos del propio lodge. Si entraran en esta cadena, quien no tiene
   // departamento vería el cartel de «pedile a gerencia» en vez de su pantalla.
   else if (s.sub === "vouchers") cuerpo = cfVouchers();
+  // Tampoco el combustible: es del lodge, no de un departamento de FinPlan.
+  else if (s.sub === "comb") cuerpo = cfComb();
   else if (r && !r.departamentos.length && s.sub !== "asignar")
     cuerpo = cfCaja("amarillo", "Tu usuario todavía no tiene un departamento asignado. Pedile a gerencia que te lo asigne en «Asignar departamentos».");
   else if (r) {
@@ -9181,6 +9201,316 @@ function cfEstadoDatos(r) {
 //
 // VIVE BAJO CONTROLES FINANCIEROS porque el destinatario es contabilidad, no el muelle:
 // estos papeles existen para cruzarse contra facturas.
+
+// ========================= CONTROL DE COMBUSTIBLE =========================
+//
+// Owner, 2026-12-30: el inventario de diésel y gasolina, con un saldo en Hacienda y otro
+// en el Lodge. Las boletas de Transporte, Mantenimiento y Proveeduría son las
+// SOLICITUDES: entran al saldo cuando el encargado confirma que llegaron. Las salidas
+// (botes, planta, vehículos), los traslados y los conteos físicos los registra solo él.
+// Las reglas viven en el servidor (combustible_inventario.py); aquí se dibuja.
+
+function cfGal(v) {
+  return `${Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} gls`;
+}
+
+async function cfCargarComb() {
+  const c = window._cf.comb;
+  const p = new URLSearchParams();
+  if (c.desde) p.set("desde", c.desde);
+  if (c.hasta) p.set("hasta", c.hasta);
+  try {
+    c.datos = await cfPedir(`${API}/api/controles-fin/combustible?${p}`);
+    // Como en los vouchers: las cajas de fecha muestran el rango que contestó el servidor.
+    c.desde = c.datos.desde; c.hasta = c.datos.hasta;
+    window._cf.error = "";
+  } catch (e) { window._cf.error = e.message; }
+}
+
+async function cfCombRecargar() { await cfCargarComb(); pintarControlesFin(); }
+
+async function cfCombFiltrar(mes) {
+  const c = window._cf.comb;
+  if (mes) { c.desde = ""; c.hasta = ""; }
+  else {
+    c.desde = document.getElementById("comb-inv-desde").value;
+    c.hasta = document.getElementById("comb-inv-hasta").value;
+  }
+  await cfCombRecargar();
+}
+
+// Lo que se escribe en el formulario abierto se guarda en c.form al salir de cada campo:
+// cambiar el destino redibuja el formulario, y sin esto se perdería lo ya escrito.
+function cfCombCampo(k, v, redibujar) {
+  const f = window._cf.comb.form;
+  if (!f) return;
+  f[k] = v;
+  if (redibujar) pintarControlesFin();
+}
+
+function cfCombAbrir(tipo, boletaId) {
+  const c = window._cf.comb;
+  const base = { tipo, fecha: hoyISO(), lugar: "lodge", combustible: "diesel", galones: "",
+                 nota: "", retira: "" };
+  if (tipo === "recibir") Object.assign(base, { boleta_id: boletaId, lugar: "hacienda" });
+  if (tipo === "salida") Object.assign(base, { destino: "botes", unidad: "" });
+  if (tipo === "traslado") Object.assign(base, { lugar: "hacienda" });
+  if (tipo === "conteo") Object.assign(base, { contado: "" });
+  c.form = base;
+  pintarControlesFin();
+  const caja = document.getElementById("comb-inv-form");
+  if (caja) caja.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function cfCombCerrar() { window._cf.comb.form = null; pintarControlesFin(); }
+
+// Manda al servidor. Un 409 NO es un error: es la pregunta de «sale más de lo que hay»,
+// y si la respuesta es sí se manda lo mismo con confirmar.
+async function cfCombPost(url, cuerpo, metodo = "POST") {
+  const ir = (b) => fetchAuth(url, { method: metodo, headers: { "Content-Type": "application/json" },
+                                    body: b ? JSON.stringify(b) : undefined });
+  let r = await ir(cuerpo);
+  let j = await r.json().catch(() => ({}));
+  if (r.status === 409 && cuerpo) {
+    if (!confirm(j.detail || "¿Registrarlo igual?")) return null;
+    r = await ir({ ...cuerpo, confirmar: true });
+    j = await r.json().catch(() => ({}));
+  }
+  if (!r.ok) { avisar(j.detail || "No se pudo guardar", true); return null; }
+  return j;
+}
+
+async function cfCombEnviar() {
+  const c = window._cf.comb, f = c.form;
+  if (!f || c.guardando) return;
+  const base = `${API}/api/controles-fin/combustible`;
+  let url, cuerpo;
+  if (f.tipo === "recibir") {
+    const b = (c.datos.pendientes || []).find(x => x.id === f.boleta_id);
+    const galones = {};
+    for (const l of (b ? b.lineas : [])) {
+      const caja = document.getElementById(`comb-rec-${l.id}`);
+      if (caja) galones[l.id] = caja.value;
+    }
+    url = `${base}/recibir/${f.boleta_id}`;
+    cuerpo = { lugar: f.lugar, fecha: f.fecha, nota: f.nota, galones };
+  } else {
+    url = `${base}/${f.tipo}`;
+    cuerpo = { ...f };
+    if (f.tipo === "traslado") cuerpo.lugar_destino = f.lugar === "hacienda" ? "lodge" : "hacienda";
+  }
+  c.guardando = true;
+  const j = await cfCombPost(url, cuerpo);
+  c.guardando = false;
+  if (!j) return;
+  const res = j.resultado || {};
+  avisar(f.tipo === "recibir" ? `Boleta ${res.boleta} recibida · ${cfGal(res.galones)}`
+       : f.tipo === "conteo" ? `Conteo registrado · diferencia ${res.diferencia > 0 ? "+" : ""}${cfGal(res.diferencia)}`
+       : f.tipo === "salida" ? "Salida registrada" : "Traslado registrado");
+  c.form = null;
+  await cfCombRecargar();
+}
+
+async function cfCombSinIngreso(id, numero) {
+  if (!confirm(`La boleta ${numero} se cierra SIN entrar al inventario (no llegó, o ese `
+               + "combustible ya se gastó). ¿Cerrarla?")) return;
+  if (await cfCombPost(`${API}/api/controles-fin/combustible/sin-ingreso/${id}`, {}))
+    await cfCombRecargar();
+}
+
+async function cfCombCerrarAnteriores() {
+  const fecha = (document.getElementById("comb-inv-antes") || {}).value;
+  if (!fecha) { avisar("Elegí la fecha", true); return; }
+  const n = (window._cf.comb.datos.pendientes || []).filter(b => b.fecha < fecha).length;
+  if (!n) { avisar("No hay boletas pendientes antes de esa fecha"); return; }
+  if (!confirm(`Se cierran sin ingreso ${n} boleta(s) anteriores al ${fecha}. El saldo de `
+               + "partida lo pone el primer conteo físico. ¿Seguir?")) return;
+  const j = await cfCombPost(`${API}/api/controles-fin/combustible/cerrar-anteriores`, { antes_de: fecha });
+  if (j) { avisar(`${j.resultado.cerradas} boleta(s) cerradas`); await cfCombRecargar(); }
+}
+
+async function cfCombAnular(boletaId, numero) {
+  if (!confirm(`Se anula la recepción de la boleta ${numero}: sus galones salen del saldo y `
+               + "vuelve a «por recibir». ¿Anularla?")) return;
+  if (await cfCombPost(`${API}/api/controles-fin/combustible/recepcion/${boletaId}`, null, "DELETE"))
+    await cfCombRecargar();
+}
+
+async function cfCombBorrar(id) {
+  if (!confirm("Se borra este movimiento y el saldo se recalcula sin él. ¿Borrarlo?")) return;
+  if (await cfCombPost(`${API}/api/controles-fin/combustible/mov/${id}`, null, "DELETE"))
+    await cfCombRecargar();
+}
+
+async function cfCombEncargado() {
+  const v = (document.getElementById("comb-inv-enc") || {}).value || "";
+  const j = await cfCombPost(`${API}/api/controles-fin/combustible/encargado`, { usuario_id: v || null });
+  if (j) { avisar(j.encargado ? `Encargado: ${j.encargado.nombre}` : "Sin encargado"); await cfCombRecargar(); }
+}
+
+// Un campo del formulario: lo que muestra sale de c.form y lo que se escribe vuelve ahí.
+function cfCombInput(k, etiqueta, extra = "") {
+  const f = window._cf.comb.form;
+  return `<label class="cf-campo"><span>${etiqueta}</span><input value="${escaparAtributo(f[k] ?? "")}"
+    onchange="cfCombCampo('${k}', this.value)" ${extra}></label>`;
+}
+function cfCombSelect(k, etiqueta, opciones, redibujar) {
+  const f = window._cf.comb.form;
+  return `<label class="cf-campo"><span>${etiqueta}</span><select
+    onchange="cfCombCampo('${k}', this.value, ${redibujar ? "true" : "false"})">${
+    Object.entries(opciones).map(([v, t]) => `<option value="${escaparAtributo(v)}" ${f[k] === v ? "selected" : ""}>${escaparHTML(t)}</option>`).join("")}</select></label>`;
+}
+
+function cfCombForm() {
+  const c = window._cf.comb, f = c.form, d = c.datos;
+  if (!f) return "";
+  const fila = (html) => `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin:0 0 10px;">${html}</div>`;
+  const fecha = cfCombInput("fecha", "Fecha", `type="date" max="${hoyISO()}"`);
+  const gal = (k, t) => cfCombInput(k, t, `inputmode="decimal" style="width:110px;"`);
+  let titulo = "", cuerpo = "";
+  if (f.tipo === "recibir") {
+    const b = (d.pendientes || []).find(x => x.id === f.boleta_id);
+    if (!b) return "";
+    titulo = `Recibir la boleta ${escaparHTML(b.area_nombre)} n.º ${b.numero}`;
+    cuerpo = fila(cfCombSelect("lugar", "Dónde quedó", d.lugares) + fecha)
+      + `<p class="subtitle" style="margin:0 0 6px;">Los galones que llegaron de verdad. Vienen puestos los pedidos: si llegó otra cosa, corregilos (0 = no llegó).</p>
+      <table style="${CF_TABLA}margin:0 0 10px;"><tr><th style="${CF_THL}">Renglón</th><th style="${CF_TH}">Pedido</th><th style="${CF_TH}">Galones que llegaron</th></tr>
+      ${b.lineas.map(l => `<tr><td style="${CF_TDL}">${escaparHTML(l.producto)} <b>${l.cantidad}</b>${l.combustible ? ` <span style="color:var(--muted);">· ${escaparHTML(d.combustibles[l.combustible])}</span>` : ""}</td>
+        <td style="${CF_TD}">${l.galones == null ? "sin medida" : cfGal(l.galones)}</td>
+        <td style="${CF_TD}">${l.combustible
+          ? `<input id="comb-rec-${l.id}" inputmode="decimal" value="${l.galones == null ? "" : l.galones}" style="width:90px;text-align:right;" ${l.galones == null ? 'placeholder="escribilo"' : ""}>`
+          : `<span style="color:var(--muted);">no es combustible: no entra</span>`}</td></tr>`).join("")}</table>`
+      + fila(cfCombInput("nota", "Nota", 'style="min-width:260px;"'));
+  } else if (f.tipo === "salida") {
+    titulo = "Registrar una salida";
+    const lista = (d.unidades || {})[f.destino] || [];
+    const unidad = f.destino === "planta" ? ""
+      : f.destino === "otros" ? cfCombInput("unidad", "¿A qué?", 'style="min-width:200px;"')
+      : `<label class="cf-campo"><span>${f.destino === "botes" ? "Bote" : "Vehículo"}</span>
+          <input list="comb-inv-unidades" value="${escaparAtributo(f.unidad || "")}" onchange="cfCombCampo('unidad', this.value)" style="min-width:160px;">
+          <datalist id="comb-inv-unidades">${lista.map(u => `<option value="${escaparAtributo(u)}">`).join("")}</datalist></label>`;
+    cuerpo = fila(cfCombSelect("lugar", "Sale de", d.lugares) + cfCombSelect("combustible", "Combustible", d.combustibles)
+                  + gal("galones", "Galones") + fecha)
+      + fila(cfCombSelect("destino", "Va a", d.destinos, true) + unidad
+             + cfCombInput("retira", "Quién retira") + cfCombInput("nota", "Nota", 'style="min-width:200px;"'));
+  } else if (f.tipo === "traslado") {
+    titulo = "Traslado entre Hacienda y el Lodge";
+    const llega = f.lugar === "hacienda" ? "lodge" : "hacienda";
+    cuerpo = fila(cfCombSelect("lugar", "Sale de", d.lugares, true)
+                  + `<div class="cf-campo"><span>Llega a</span><b style="padding:6px 0;">${escaparHTML(d.lugares[llega])}</b></div>`
+                  + cfCombSelect("combustible", "Combustible", d.combustibles) + gal("galones", "Galones") + fecha)
+      + fila(cfCombInput("retira", "Quién lo lleva") + cfCombInput("nota", "Nota", 'style="min-width:200px;"'));
+  } else if (f.tipo === "conteo") {
+    titulo = "Conteo físico";
+    const hay = ((d.saldos || {})[f.lugar] || {})[f.combustible];
+    cuerpo = `<p class="subtitle" style="margin:0 0 8px;">Lo que hay de verdad, medido. El saldo queda en ese número y la diferencia con lo calculado se anota como ajuste.</p>`
+      + fila(cfCombSelect("lugar", "Dónde", d.lugares, true) + cfCombSelect("combustible", "Combustible", d.combustibles, true)
+             + gal("contado", "Galones contados") + fecha
+             + `<div class="cf-campo"><span>Según el control hoy</span><b style="padding:6px 0;">${cfGal(hay)}</b></div>`)
+      + fila(cfCombInput("nota", "Nota", 'style="min-width:260px;"'));
+  }
+  return `<div id="comb-inv-form" class="detail-panel" style="margin:0 0 16px;">
+    <p style="font-weight:600;margin:0 0 10px;">${titulo}</p>${cuerpo}
+    <button class="btn btn-primary" onclick="cfCombEnviar()" ${c.guardando ? "disabled" : ""}>Guardar</button>
+    <button class="btn" onclick="cfCombCerrar()">Cancelar</button></div>`;
+}
+
+function cfCombDetalle(m, d) {
+  if (m.tipo === "entrada") return `Boleta ${escaparHTML(m.boleta_area_nombre || "")} n.º ${m.boleta_numero ?? "?"} · ${escaparHTML(m.producto || "")}`;
+  if (m.tipo === "salida") return `${escaparHTML(d.destinos[m.destino] || m.destino)}${m.unidad ? ` · <b>${escaparHTML(m.unidad)}</b>` : ""}${m.retira ? ` · retiró ${escaparHTML(m.retira)}` : ""}`;
+  if (m.tipo === "traslado") return `${escaparHTML(d.lugares[m.lugar])} → ${escaparHTML(d.lugares[m.lugar_destino] || "")}${m.retira ? ` · ${escaparHTML(m.retira)}` : ""}`;
+  return `Contado ${cfGal(m.contado)}`;
+}
+
+function cfComb() {
+  const s = window._cf, c = s.comb, d = c.datos;
+  if (!d) return `<p class="subtitle">Cargando el control de combustible…</p>`;
+  const soy = d.soy_encargado;
+  const L = d.lugares, C = d.combustibles;
+  const negativos = Object.values(d.saldos).some(x => Object.values(x).some(v => v < 0));
+
+  // QUIÉN REGISTRA. Uno solo, lo nombra quien administra.
+  const enc = d.encargado;
+  let cab = enc
+    ? `<p class="subtitle" style="margin:0 0 10px;">Registra los movimientos: <b>${escaparHTML(enc.nombre)}</b>${soy ? " (vos)" : ""}${enc.activo ? "" : " · <span style='color:var(--danger-text);'>usuario desactivado</span>"}. Los demás pueden mirar.</p>`
+    : cfCaja("amarillo", `Todavía no hay encargado de combustible, así que nadie puede registrar movimientos. ${d.es_admin ? "Elegilo acá abajo." : "Lo nombra quien administra."}`);
+  if (d.es_admin) cab += `<div class="filterbar" style="margin:0 0 14px;"><span style="color:var(--muted);">Encargado:</span>
+      <select id="comb-inv-enc"><option value="">— nadie —</option>${(d.candidatos || []).map(u =>
+        `<option value="${u.id}" ${enc && enc.id === u.id ? "selected" : ""}>${escaparHTML(u.nombre)} (${escaparHTML(u.username)})</option>`).join("")}</select>
+      <button class="btn" onclick="cfCombEncargado()">Guardar</button>
+      <span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">Solo aparecen usuarios con acceso a Controles financieros.</span></div>`;
+
+  // LOS SALDOS: lo disponible de verdad, en cada lugar y de cada combustible.
+  const cont = d.ultimos_conteos || {};
+  const tarjetas = Object.keys(L).flatMap(l => Object.keys(C).map(k => {
+    const v = d.saldos[l][k], uc = (cont[l] || {})[k];
+    return cfTarjeta(`${escaparHTML(L[l])} · ${escaparHTML(C[k])}`, cfGal(v),
+      uc ? `último conteo físico: ${escaparHTML(uc)}` : "sin conteo físico todavía", v < 0 ? "rojo" : null);
+  })).join("");
+  const total = (k) => Object.keys(L).reduce((a, l) => a + d.saldos[l][k], 0);
+
+  const pend = d.pendientes || [];
+  const tablaPend = !pend.length ? `<p class="subtitle">No hay boletas esperando.</p>` : `
+    <table style="${CF_TABLA}"><tr><th style="${CF_THL}">Área</th><th style="${CF_THL}">N.º</th><th style="${CF_THL}">Fecha</th>
+      <th style="${CF_THL}">Qué se pidió</th><th style="${CF_THL}">Solicitó</th><th></th></tr>
+    ${pend.map(b => `<tr style="border-top:1px solid var(--border);">
+      <td style="${CF_TDL}">${escaparHTML(b.area_nombre)}</td><td style="${CF_TDL}">${b.numero}</td>
+      <td style="${CF_TDL}white-space:nowrap;">${escaparHTML(b.fecha)}</td>
+      <td style="${CF_TDL}">${b.lineas.map(l => `${escaparHTML(l.producto)} <b>${l.cantidad}</b>${l.galones != null ? ` <span style="color:var(--muted);">(${cfGal(l.galones)})</span>` : ""}`).join("<br>")}</td>
+      <td style="${CF_TDL}">${escaparHTML(b.solicitado_por || "—")}</td>
+      <td style="${CF_TDL}white-space:nowrap;">${soy ? `<button class="btn btn-primary" style="padding:1px 9px;" onclick="cfCombAbrir('recibir', ${b.id})">Recibir</button>
+        <button class="btn" style="padding:1px 9px;" onclick="cfCombSinIngreso(${b.id}, ${b.numero})">No entra</button>` : ""}</td></tr>`).join("")}
+    </table>
+    ${soy ? `<div class="filterbar" style="margin:8px 0 0;font-size:calc(var(--t-xs) * var(--escala));">
+      <span style="color:var(--muted);">Para empezar: cerrar sin ingreso las anteriores al</span>
+      <input type="date" id="comb-inv-antes" value="${hoyISO()}"><button class="btn" onclick="cfCombCerrarAnteriores()">Cerrar</button></div>` : ""}`;
+
+  const dest = d.por_destino || [];
+  const tablaDest = !dest.length ? `<p class="subtitle">No hubo salidas en estas fechas.</p>` : `
+    <table style="${CF_TABLA}"><tr><th style="${CF_THL}">Destino</th><th style="${CF_THL}">Unidad</th>
+      <th style="${CF_TH}">Diésel</th><th style="${CF_TH}">Gasolina</th><th style="${CF_TH}">Salidas</th></tr>
+    ${dest.map(x => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}">${escaparHTML(d.destinos[x.destino] || x.destino)}</td>
+      <td style="${CF_TDL}">${escaparHTML(x.unidad || "—")}</td><td style="${CF_TD}">${x.diesel ? cfGal(x.diesel) : "–"}</td>
+      <td style="${CF_TD}">${x.gasolina ? cfGal(x.gasolina) : "–"}</td><td style="${CF_TD}">${x.salidas}</td></tr>`).join("")}
+    <tr style="border-top:2px solid var(--border);font-weight:600;"><td style="${CF_TDL}" colspan="2">Total</td>
+      <td style="${CF_TD}">${cfGal(dest.reduce((a, x) => a + x.diesel, 0))}</td><td style="${CF_TD}">${cfGal(dest.reduce((a, x) => a + x.gasolina, 0))}</td><td></td></tr></table>`;
+
+  const movs = d.movimientos || [];
+  const signo = (m) => m.tipo === "entrada" ? `+${cfGal(m.galones)}` : m.tipo === "salida" ? `−${cfGal(m.galones)}`
+    : m.tipo === "traslado" ? cfGal(m.galones) : `${m.galones > 0 ? "+" : m.galones < 0 ? "−" : "±"}${cfGal(Math.abs(m.galones))}`;
+  const tablaMov = !movs.length ? `<p class="subtitle">No hay movimientos en estas fechas.</p>` : `
+    <table style="${CF_TABLA}"><tr><th style="${CF_THL}">Fecha</th><th style="${CF_THL}">Tipo</th><th style="${CF_THL}">Combustible</th>
+      <th style="${CF_TH}">Galones</th><th style="${CF_THL}">Dónde</th><th style="${CF_THL}">Detalle</th><th style="${CF_THL}">Por</th><th></th></tr>
+    ${movs.map(m => `<tr style="border-top:1px solid var(--border);"><td style="${CF_TDL}white-space:nowrap;">${escaparHTML(m.fecha)}</td>
+      <td style="${CF_TDL}">${escaparHTML(d.tipos[m.tipo] || m.tipo)}</td><td style="${CF_TDL}">${escaparHTML(C[m.combustible] || m.combustible)}</td>
+      <td style="${CF_TD}">${signo(m)}</td><td style="${CF_TDL}">${escaparHTML(L[m.lugar] || m.lugar)}</td>
+      <td style="${CF_TDL}">${cfCombDetalle(m, d)}${m.nota ? `<br><span style="color:var(--muted);">${escaparHTML(m.nota)}</span>` : ""}</td>
+      <td style="${CF_TDL}">${escaparHTML(m.creado_por || "—")}</td>
+      <td style="${CF_TDL}white-space:nowrap;">${!soy ? "" : m.tipo === "entrada"
+        ? `<button class="btn" style="padding:1px 8px;" onclick="cfCombAnular(${m.boleta_id}, ${m.boleta_numero ?? 0})" title="La boleta vuelve a «por recibir»">Anular recepción</button>`
+        : `<button class="btn" style="padding:1px 8px;color:var(--warn-text);" onclick="cfCombBorrar(${m.id})">Borrar</button>`}</td></tr>`).join("")}
+    </table>`;
+
+  const h = (t) => `<p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:20px 0 8px;">${t}</p>`;
+  return `${cab}
+    <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(175px,1fr));">${tarjetas}</div>
+    <p class="subtitle" style="margin:6px 0 12px;">Total disponible: <b>${cfGal(total("diesel"))}</b> de diésel · <b>${cfGal(total("gasolina"))}</b> de gasolina.</p>
+    ${negativos ? cfCaja("rojo", "Un saldo en negativo quiere decir que salió combustible que no tiene entrada: falta recibir una boleta, o hacer un conteo físico.") : ""}
+    ${soy ? `<div class="filterbar" style="margin:0 0 14px;">
+      <button class="btn btn-primary" onclick="cfCombAbrir('salida')">Registrar salida</button>
+      <button class="btn" onclick="cfCombAbrir('traslado')">Traslado Hacienda ↔ Lodge</button>
+      <button class="btn" onclick="cfCombAbrir('conteo')">Conteo físico</button></div>` : ""}
+    ${cfCombForm()}
+    ${h(`Boletas por recibir${pend.length ? ` (${pend.length})` : ""}`)}
+    <p class="subtitle" style="margin:0 0 8px;">Las solicitudes de Transporte, Mantenimiento y Proveeduría. Una solicitud no es combustible en bodega: entra al saldo cuando el encargado confirma que llegó, con lo que llegó.</p>
+    ${tablaPend}
+    <div class="filterbar" style="margin:22px 0 0;"><span style="color:var(--muted);">Del</span>
+      <input type="date" id="comb-inv-desde" value="${escaparAtributo(c.desde)}">
+      <input type="date" id="comb-inv-hasta" value="${escaparAtributo(c.hasta)}">
+      <button class="btn" onclick="cfCombFiltrar()">Ver</button><button class="btn" onclick="cfCombFiltrar(true)">Este mes</button></div>
+    ${h("Salidas por destino")}${tablaDest}
+    ${h("Movimientos")}${tablaMov}`;
+}
 
 async function cfCargarVouchers(forzar) {
   const s = window._cf, v = s.vou;
@@ -10717,8 +11047,9 @@ function cfHorario() {
 // ─────────── Indicadores diarios por departamento (owner, 2026-12-12) ───────────
 // «Agregar bastantes indicadores»: Rooms ve el housekeeping del día (estado de Opera y
 // créditos), Lavandería anota los kilos lavados por día y por departamento, y
-// Utilities lleva el tanque de diésel de la planta (lectura diaria; lo comprado sale
-// de las boletas de combustible).
+// Utilities lleva el tanque de diésel de la planta (lectura diaria; lo comprado son las
+// salidas hacia la planta del Control de combustible, y antes de que existiera, las
+// boletas: ver indicadores.compras_diesel).
 const CF_IND = {
   "0110": { titulo: "Housekeeping del día", ruta: "housekeeping" },
   "0161": { titulo: "Kilos lavados", ruta: "kilos" },
@@ -10831,7 +11162,7 @@ function cfDiesel(x) {
   return `${x.sin_medida.length ? cfCaja("amarillo", `Boletas de diésel sin la medida en el nombre (no se pueden sumar): ${escaparHTML(x.sin_medida.join(" · "))}`) : ""}
     <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
       ${cfTarjeta("En el tanque (estimado)", x.saldo_estimado == null ? "–" : cfNum(x.saldo_estimado) + " L", u ? `última lectura ${cfDia(u.fecha)}: ${cfNum(u.litros)} L + lo comprado después` : "sin lecturas todavía")}
-      ${cfTarjeta(`Comprado ${CF_MESES_L[s.mes - 1]}`, cfNum(x.comprado_mes) + " L", "boletas de combustible, renglones de diésel")}
+      ${cfTarjeta(`Comprado ${CF_MESES_L[s.mes - 1]}`, cfNum(x.comprado_mes) + " L", "salidas a la planta (Control de combustible)")}
       ${cfTarjeta("Consumo del mes", cfNum(x.consumo_mes) + " L", `${x.dias_cubiertos} día(s) entre lecturas`)}
       ${cfTarjeta("Promedio por día", x.promedio_diario == null ? "–" : cfNum(x.promedio_diario) + " L")}
       ${cfTarjeta("Litros por noche ocupada", x.litros_por_noche == null ? "–" : cfNum(x.litros_por_noche, 1))}
@@ -10845,7 +11176,7 @@ function cfDiesel(x) {
         <td style="${CF_TD}${f.consumo != null && f.consumo < 0 ? cfTono("rojo") : ""}">${f.consumo == null ? "" : cfNum(f.consumo) + (f.dias > 1 ? ` <span style="color:var(--muted);">(${f.dias} días)</span>` : "")}</td>
         <td style="${CF_TDL}">${puede ? `<input type="text" maxlength="300" value="${escaparAtributo(f.nota || "")}" data-dfecha="${f.fecha}" data-dcampo="nota" style="width:200px;" onchange="cfGuardarDiesel('${f.fecha}')">` : escaparHTML(f.nota || "")}</td></tr>`).join("")}
     </table></div>
-    <p class="subtitle" style="margin-top:8px;">Se anota cada día la lectura del tanque de la planta en litros. Consumo = lectura anterior + lo comprado desde entonces − lectura de hoy. Lo comprado sale de las boletas de combustible (renglones de diésel, galones × 3,785). Un consumo negativo (en rojo) quiere decir que entró diésel que no tiene boleta, o una lectura mal tomada.</p>`;
+    <p class="subtitle" style="margin-top:8px;">Se anota cada día la lectura del tanque de la planta en litros. Consumo = lectura anterior + lo comprado desde entonces − lectura de hoy. Lo comprado son las salidas de diésel hacia la Planta eléctrica que registra el encargado en Control de combustible (galones × 3,785); los días anteriores a ese control salen de las boletas. Un consumo negativo (en rojo) quiere decir que entró diésel que no tiene salida registrada, o una lectura mal tomada.</p>`;
 }
 async function cfGuardarDiesel(fecha) {
   const val = c => { const el = document.querySelector(`[data-dfecha="${fecha}"][data-dcampo="${c}"]`); return el ? el.value : null; };

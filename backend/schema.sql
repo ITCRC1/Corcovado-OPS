@@ -869,6 +869,57 @@ CREATE TABLE IF NOT EXISTS comb_linea (
 CREATE INDEX IF NOT EXISTS idx_comb_linea_bol ON comb_linea(boleta_id);
 
 -- ============================================================
+-- CONTROL DE COMBUSTIBLE: el inventario (Controles financieros)
+-- ============================================================
+--
+-- Owner, 2026-12-30: «tome las solicitudes de transporte, mantenimiento y hacienda, haga
+-- un control de inventario, haga las salidas a los departamentos (botes, planta
+-- electrica, vehiculos) y refleje el inventario real disponible». Dos saldos: Hacienda
+-- (Sierpe) y el Lodge. Lo registra UNA persona encargada. Ver combustible_inventario.py.
+--
+-- UNA SOLICITUD NO ES COMBUSTIBLE EN BODEGA. La boleta entra al inventario cuando el
+-- encargado confirma que llego, y con lo que llego de verdad: si la bomba entrega menos,
+-- el saldo no puede decir lo que se pidio.
+CREATE TABLE IF NOT EXISTS comb_recepcion (
+    boleta_id INTEGER PRIMARY KEY,    -- comb_boleta.id; sin FK: ver combustible.borrar
+    estado TEXT NOT NULL,             -- 'recibida' | 'sin_ingreso'
+    lugar TEXT,                       -- 'hacienda' | 'lodge' (NULL si no entro)
+    fecha TEXT NOT NULL,
+    por TEXT,
+    nota TEXT,
+    creado_en TEXT DEFAULT (datetime('now'))
+);
+
+-- EL LIBRO DE MOVIMIENTOS. El saldo no se guarda: se suma de aqui, asi que no puede
+-- quedar desacordado con lo que paso. Todo en GALONES.
+--   entrada : llego una boleta (boleta_id, producto) a 'lugar'.
+--   salida  : sale de 'lugar' hacia un destino (botes, planta, vehiculos, otros) y una
+--             unidad (el bote, el vehiculo).
+--   traslado: de 'lugar' a 'lugar_destino' (Hacienda <-> Lodge).
+--   ajuste  : un conteo fisico en 'lugar'; 'contado' es lo que habia y 'galones' la
+--             diferencia con lo calculado (con signo). Es lo que deja el saldo en el real.
+CREATE TABLE IF NOT EXISTS comb_mov (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha TEXT NOT NULL,
+    tipo TEXT NOT NULL,
+    combustible TEXT NOT NULL,        -- 'diesel' | 'gasolina'
+    galones REAL NOT NULL,
+    lugar TEXT NOT NULL,
+    lugar_destino TEXT,
+    destino TEXT,
+    unidad TEXT,
+    boleta_id INTEGER,
+    producto TEXT,
+    contado REAL,
+    retira TEXT,
+    nota TEXT,
+    creado_por TEXT,
+    creado_en TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_comb_mov_fecha ON comb_mov(fecha);
+CREATE INDEX IF NOT EXISTS idx_comb_mov_boleta ON comb_mov(boleta_id);
+
+-- ============================================================
 -- MANTENIMIENTO: los reportes de fallas del hotel
 -- ============================================================
 --
