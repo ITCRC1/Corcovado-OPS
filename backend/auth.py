@@ -270,6 +270,18 @@ PANTALLAS = [
     # quedaría sin poder meter la mercadería a la bodega.
     ("pv_hacienda", "Proveeduría · verificar en Hacienda (el punto de entrega)"),
     ("pv_bodega", "Proveeduría · recibir en bodega (esto entra al inventario)"),
+    # EL CONTROL DE COMBUSTIBLE: una pestaña de Controles financieros con permiso propio.
+    # Lo pidió el lodge (2026-12-30): «un permiso solo para esta pestaña, pero solo esa
+    # pestaña, no toda la hoja de financiero». Quien lleva la bodega de combustible no
+    # tiene por qué ver el Budget ni el OPEX de nadie.
+    #
+    # Quien lo tiene sin 'controles_fin' ve el botón Finanzas, pero adentro solo esa
+    # pestaña. 'ver' es mirar los saldos; 'escribir' es poder ser el encargado que
+    # registra (además hay que nombrarlo: uno solo, ver combustible_inventario.py).
+    #
+    # No es pantalla: no tiene botón propio, así que va al final y NO entra en las listas
+    # por posición de la interfaz, igual que 'pasaportes'.
+    ("combustible", "Control de combustible (solo esa pestaña de Controles financieros)"),
 ]
 
 # PANTALLAS QUE NO SE REPARTEN A NADIE. Un permiso nuevo metido en PANTALLAS le aparece
@@ -284,7 +296,7 @@ PANTALLAS = [
 # QUIEN NO LE TOCA —el staff de campo y el perfil de solo lectura— pero recepción y
 # gerencia sí lo tienen, porque son quienes toman la foto. Meter 'pasaportes' aquí se la
 # quitaba a recepción, y lo cazó probar_pasaportes.
-NO_AUTOMATICAS = ("proveeduria", "pv_hacienda", "pv_bodega", "controles_fin")
+NO_AUTOMATICAS = ("proveeduria", "pv_hacienda", "pv_bodega", "controles_fin", "combustible")
 
 # Permisos que se aplican cuando el usuario no tiene una configuración propia.
 # Así los usuarios creados antes de esta función siguen funcionando igual.

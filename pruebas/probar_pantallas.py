@@ -1294,9 +1294,13 @@ def cada_pantalla_tiene_su_filtro_por_defecto(c):
 # dos permisos que parten en dos lo que antes hacia uno, para que quien verifica en el
 # punto de entrega no pueda darse el visto bueno en la bodega.
 #
+# 'combustible': la pestaña de Control de combustible dentro de Controles financieros,
+# con permiso propio para que quien lleva el combustible no vea el resto de la hoja. Se
+# entra por el boton Finanzas, que ese permiso tambien hace salir (puedeAbrir).
+#
 # Esta lista tiene que quedarse CORTA. Cada entrada es un permiso que no se encuentra
 # navegando, y si crece, el menu deja de ser el mapa de lo que hace el sistema.
-SIN_PANTALLA = ["pasaportes", "pv_hacienda", "pv_bodega"]
+SIN_PANTALLA = ["pasaportes", "pv_hacienda", "pv_bodega", "combustible"]
 
 
 def el_menu_y_los_permisos_del_servidor_dicen_lo_mismo(c):

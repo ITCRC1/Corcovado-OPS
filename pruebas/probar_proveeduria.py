@@ -3345,7 +3345,8 @@ def los_dos_permisos_no_le_salen_a_nadie_por_su_cuenta(c):
     import auth
 
     claves = [k for k, _ in auth.PANTALLAS]
-    c.igual(claves[-2:], ["pv_hacienda", "pv_bodega"],
+    i = claves.index("pasaportes")
+    c.igual(claves[i + 1:i + 3], ["pv_hacienda", "pv_bodega"],
             "van al final, despues de pasaportes")
     for p in ("pv_hacienda", "pv_bodega"):
         c.cierto(p in auth.NO_AUTOMATICAS, f"{p} no se reparte sola")

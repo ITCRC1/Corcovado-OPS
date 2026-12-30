@@ -265,14 +265,15 @@ def la_boleta_recibida_no_se_borra_y_se_puede_anular(c):
 
 
 def solo_el_encargado_mueve_el_inventario(c):
-    """«LAS SALIDAS LAS REGISTRA UNA SOLA PERSONA ENCARGADA». Con acceso a Controles
-    financieros se mira; registrar, solo el encargado. Y lo nombra quien administra."""
+    """«LAS SALIDAS LAS REGISTRA UNA SOLA PERSONA ENCARGADA». Con el permiso «Control de
+    combustible» se mira; registrar, solo el encargado. Y lo nombra quien administra."""
     conn, cb, ci = _base()
     import main
     from fastapi import HTTPException
+    # Quien administra NO tiene el permiso de combustible: lo ve igual, porque nombra.
     admin = _usuario(conn, "gerente", '{"usuarios": "escribir", "controles_fin": "escribir"}')
-    enc = _usuario(conn, "bodeguero", '{"controles_fin": "ver"}')
-    otro = _usuario(conn, "contadora", '{"controles_fin": "escribir"}')
+    enc = _usuario(conn, "bodeguero", '{"combustible": "escribir"}')
+    otro = _usuario(conn, "contadora", '{"combustible": "escribir"}')
     sin = _usuario(conn, "cocinero", '{"restaurantes": "escribir"}')
     b = cb.crear(conn, {"lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "2"}]})
     conn.close()
@@ -290,31 +291,37 @@ def solo_el_encargado_mueve_el_inventario(c):
             c.cierto(e.status_code == 403 and "nadie nombrado" in e.detail,
                      f"sin encargado, {quien} tampoco registra, y se dice por que")
 
-    # NOMBRARLO: solo quien administra, y solo a quien puede abrir la pantalla.
+    # NOMBRARLO: solo quien administra, y solo a quien tiene el permiso en «modificar».
+    conn = comun.conexion()
+    mira = _usuario(conn, "vigilante", '{"combustible": "ver"}')
+    fin = _usuario(conn, "contralor", '{"controles_fin": "escribir"}')
+    conn.close()
     try:
         main.comb_inv_encargado({"usuario_id": enc["id"]}, user=otro)
         c.cierto(False, "quien no administra no deberia nombrar al encargado")
     except HTTPException as e:
         c.igual(e.status_code, 403, "quien no administra no nombra")
-    try:
-        main.comb_inv_encargado({"usuario_id": sin["id"]}, user=admin)
-        c.cierto(False, "no deberia poder nombrarse a alguien sin acceso a la pantalla")
-    except HTTPException as e:
-        c.cierto(e.status_code == 400 and "Controles financieros" in e.detail,
-                 "a quien no puede abrir la pantalla no se lo nombra")
+    for u, quien in ((sin, "sin el permiso"), (mira, "con el permiso solo en ver"),
+                     (fin, "con Controles financieros pero sin el de combustible")):
+        try:
+            main.comb_inv_encargado({"usuario_id": u["id"]}, user=admin)
+            c.cierto(False, f"no deberia poder nombrarse a alguien {quien}")
+        except HTTPException as e:
+            c.cierto(e.status_code == 400 and "Control de combustible" in e.detail,
+                     f"a alguien {quien} no se lo nombra, y se dice que permiso falta")
     r = main.comb_inv_encargado({"usuario_id": enc["id"]}, user=admin)
     c.igual(r["encargado"]["username"], "bodeguero", "quien administra nombra al encargado")
     conn = comun.conexion()
-    c.cierto(sin["id"] not in [u["id"] for u in ci.candidatos(conn)],
-             "y la lista de candidatos no lo ofrece")
+    c.igual(sorted(u["username"] for u in ci.candidatos(conn)), ["bodeguero", "contadora"],
+            "la lista de candidatos ofrece solo a quien tiene el permiso en modificar")
     conn.close()
 
-    # EL ENCARGADO REGISTRA, AUNQUE SOLO TENGA «VER» en la pantalla. Los demas no, aunque
-    # tengan «escribir»: el permiso de la pantalla no alcanza.
+    # EL ENCARGADO REGISTRA. Los demas no, aunque tengan el permiso en «modificar»: el
+    # permiso no alcanza, hace falta ser el nombrado.
     res = main.comb_inv_recibir(b["id"], {"lugar": "lodge"}, user=enc)
     c.igual(res["resultado"]["galones"], 40, "el encargado recibe la boleta")
     salida(enc)
-    for u, quien in ((admin, "quien administra"), (otro, "quien tiene escribir")):
+    for u, quien in ((admin, "quien administra"), (otro, "quien tiene el permiso en modificar")):
         try:
             salida(u)
             c.cierto(False, f"{quien} no deberia registrar")
@@ -333,13 +340,20 @@ def solo_el_encargado_mueve_el_inventario(c):
         except HTTPException as e:
             c.igual(e.status_code, 403, f"{que}: solo el encargado")
 
-    # LA FORMA DE ESQUIVARLO: el encargado que es admin mirando «como empleado» no
-    # registra; un usuario desactivado deja de ser encargado.
+    # LAS FORMAS DE ESQUIVARLO. Quitarle el permiso (o dejarlo en «ver») le quita el
+    # registrar aunque siga nombrado: nadie tiene que acordarse de venir a desnombrarlo.
     try:
-        salida(dict(enc, solo_depto="0210"))
-        c.cierto(False, "viendo como empleado no deberia registrarse")
+        salida(dict(enc, permisos_json='{"combustible": "ver"}'))
+        c.cierto(False, "el encargado con el permiso en ver no deberia registrar")
     except HTTPException as e:
-        c.igual(e.status_code, 403, "viendo como empleado no se registra")
+        c.cierto(e.status_code == 403 and "Sos el encargado" in e.detail,
+                 "el encargado sin el permiso en modificar no registra, y se le dice por que")
+    try:
+        salida(dict(enc, permisos_json='{"controles_fin": "escribir"}'))
+        c.cierto(False, "el encargado sin el permiso no deberia registrar")
+    except HTTPException as e:
+        c.igual(e.status_code, 403, "ni con Controles financieros en su lugar")
+    # Un usuario desactivado deja de ser encargado.
     conn = comun.conexion()
     conn.execute("UPDATE usuario SET activo = 0 WHERE id = ?", (enc["id"],))
     conn.commit()
@@ -362,23 +376,91 @@ def solo_el_encargado_mueve_el_inventario(c):
         c.igual(e.status_code, 409, "sacar mas de lo que hay contesta 409, para preguntar")
     c.igual(salida(enc, galones="500", confirmar=True)["status"], "ok", "y confirmado entra")
 
-    # MIRAR: con acceso a la pantalla. La respuesta dice si quien mira es el encargado.
-    v = main.comb_inv_ver(user=otro)
+    # MIRAR: con el permiso. La respuesta dice si quien mira es el encargado.
+    v = main.comb_inv_ver(user=mira)
     c.igual((v["soy_encargado"], v["encargado"]["username"]), (False, "bodeguero"),
             "quien mira sabe quien es el encargado")
     c.igual(main.comb_inv_ver(user=enc)["soy_encargado"], True, "y el encargado sabe que es el")
     c.igual(main.comb_inv_ver(user=admin)["candidatos"] != [], True,
             "quien administra recibe la lista para nombrar")
     c.igual(main.comb_inv_ver(user=otro)["candidatos"], [], "los demas no")
+
+    # LA PUERTA DE CADA RUTA: el permiso propio, y NO el de Controles financieros.
+    def abre(dep, user, **extra):
+        try:
+            dep.call(user=user, **extra)
+            return True
+        except HTTPException as e:
+            c.igual(e.status_code, 403, "lo que no abre contesta 403")
+            return False
+    rutas = 0
     for r in main.app.routes:
         if getattr(r, "path", "").startswith("/api/controles-fin/combustible"):
             for dep in r.dependant.dependencies:
                 if dep.name == "user":
-                    try:
-                        dep.call(user=sin)
-                        c.cierto(False, f"{r.path} deberia pedir Controles financieros")
-                    except HTTPException:
-                        c.cierto(True, f"{r.path} pide acceso a Controles financieros")
+                    rutas += 1
+                    c.cierto(not abre(dep, sin), f"{r.path}: sin el permiso no abre")
+                    c.cierto(not abre(dep, fin),
+                             f"{r.path}: Controles financieros NO abre el combustible")
+                    c.cierto(abre(dep, mira), f"{r.path}: el permiso en ver abre la puerta")
+                    c.cierto(abre(dep, admin), f"{r.path}: quien administra tambien")
+                    # «Ver como empleado»: un empleado tiene Controles financieros, no esto.
+                    c.cierto(not abre(dep, admin, como_depto="0210"),
+                             f"{r.path}: viendo como empleado no abre")
+    c.igual(rutas, 10, "las diez rutas del control pasan por esa puerta")
+
+
+def el_permiso_abre_solo_la_pestana(c):
+    """«UN PERMISO SOLO PARA ESTA PESTAÑA, NO TODA LA HOJA DE FINANCIERO» (owner,
+    2026-12-30). Quien tiene solo 'combustible' entra por el boton Finanzas y adentro ve
+    esa pestaña y nada mas; el resto de la hoja le contesta 403 aunque la pida a mano."""
+    import auth
+    import main
+    from fastapi import HTTPException
+    claves = [k for k, _ in auth.PANTALLAS]
+    c.cierto("combustible" in claves, "el permiso existe y sale en la rejilla de Usuarios")
+    c.cierto("combustible" in auth.NO_AUTOMATICAS, "y no se reparte solo")
+    for rol, rejilla in auth.POR_ROL.items():
+        c.cierto("combustible" not in rejilla, f"ni por el rol {rol}")
+    for nombre, rejilla in auth.PERFILES.items():
+        c.cierto("combustible" not in rejilla, f"ni por el perfil {nombre}")
+
+    # EL SERVIDOR: el resto de la hoja de financiero no se abre con este permiso.
+    solo = {"id": 999, "username": "bodega", "permisos_json": '{"combustible": "escribir"}'}
+    cerradas = 0
+    for r in main.app.routes:
+        p = getattr(r, "path", "")
+        if not (p.startswith("/api/controles-fin") or p.startswith("/api/vouchers")):
+            continue
+        if p.startswith("/api/controles-fin/combustible") or p == "/api/controles-fin/comps":
+            continue
+        for dep in r.dependant.dependencies:
+            if dep.name == "user":
+                try:
+                    dep.call(user=solo)
+                    c.cierto(False, f"{p} no deberia abrirse con el permiso de combustible")
+                except HTTPException as e:
+                    if e.status_code == 403:
+                        cerradas += 1
+    c.cierto(cerradas >= 20, f"el resto de la hoja contesta 403 ({cerradas} rutas)")
+
+    # LA PANTALLA: el boton Finanzas sale con este permiso, y adentro solo la pestaña.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        h = f.read()
+    def funcion(nombre):
+        t = h[h.find(nombre):]
+        return t[:t.find("\n}")]
+    c.cierto("puedeAbrir(clave)" in funcion("function aplicarPermisos("),
+             "el boton del menu se decide con puedeAbrir, que cuenta el permiso de combustible")
+    c.cierto('clave === "controles_fin" && puedeVerComb()' in funcion("function puedeAbrir("),
+             "y puedeAbrir abre Finanzas a quien tiene solo el combustible")
+    carga = funcion("async function loadControlesFin(")
+    c.cierto(0 < carga.find("cfSoloComb()") < carga.find("/api/controles-fin/resumen"),
+             "con solo el combustible no se le pide nada a FinPlan")
+    pintar = funcion("function pintarControlesFin(")
+    c.cierto("soloComb ? [[tabComb]]" in pintar, "y las pestañas son solo la de combustible")
+    c.cierto("puedeVerComb() && !s.comoDepto ? [tabComb]" in pintar,
+             "quien tiene Controles financieros sin el permiso no ve la pestaña de combustible")
 
 
 def la_planta_toma_sus_salidas_y_no_todo_el_diesel(c):
@@ -469,6 +551,7 @@ PRUEBAS = [
     salidas_traslados_y_conteos_dejan_el_saldo_real,
     la_boleta_recibida_no_se_borra_y_se_puede_anular,
     solo_el_encargado_mueve_el_inventario,
+    el_permiso_abre_solo_la_pestana,
     la_planta_toma_sus_salidas_y_no_todo_el_diesel,
     el_control_vive_en_controles_financieros,
     la_base_ya_instalada_recibe_las_tablas,

@@ -445,9 +445,14 @@ def vive_en_transporte_sin_estorbar(c):
         fuente = inspect.getsource(getattr(main, nombre))
         c.cierto(pide in fuente, f"{nombre} pide el permiso de transporte")
 
+        c.cierto("exige_combustible" not in fuente,
+                 f"{nombre} no pide el permiso del inventario")
+
+    # El permiso 'combustible' existe, pero es el del INVENTARIO de Controles financieros
+    # (probar_inventario_combustible): pedir combustible no lo necesita.
     import auth
-    c.cierto("combustible" not in [k for k, _ in auth.PANTALLAS],
-             "no estrena un permiso propio")
+    c.cierto("Controles financieros" in dict(auth.PANTALLAS).get("combustible", ""),
+             "el permiso 'combustible' es el de la pestaña del inventario, no el de pedir")
 
     with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
         pantalla = f.read()

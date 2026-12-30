@@ -20,7 +20,9 @@ LAS PIEZAS
     forma de corregirlo a los tres meses nadie le cree al número. El conteo no borra la
     diferencia: la deja anotada como ajuste.
   · UNA SOLA PERSONA registra movimientos. La nombra quien administra; los demás con
-    acceso a Controles financieros miran.
+    el permiso «Control de combustible» miran.
+  · EL PERMISO ES PROPIO ('combustible'), no el de Controles financieros: quien lleva la
+    bodega de combustible ve esa pestaña y nada del Budget ni del OPEX.
 
 Diésel y gasolina son dos inventarios: no se suman nunca entre sí.
 """
@@ -136,17 +138,29 @@ def encargado(conn):
             "activo": bool(u["activo"])}
 
 
-def candidatos(conn):
-    """Quiénes pueden ser encargados: activos y con acceso a Controles financieros.
+PERMISO = "combustible"
 
-    SOLO ELLOS: el apartado vive en esa pantalla, y nombrar a alguien que no la puede
-    abrir dejaría el inventario sin nadie que pueda registrar nada, sin ningún aviso.
+
+def puede_mirar(user):
+    """Si el usuario abre el apartado: con el permiso propio (owner, 2026-12-30: «un
+    permiso solo para esta pestaña») o porque administra, que es quien nombra al
+    encargado y no puede quedarse sin ver a quién nombra."""
+    import auth
+    return auth.puede(user, PERMISO) or auth.puede(user, "usuarios", escribir=True)
+
+
+def candidatos(conn):
+    """Quiénes pueden ser encargados: activos y con el permiso de combustible en
+    «modificar».
+
+    SOLO ELLOS: nombrar a alguien que no puede abrir la pestaña, o que la tiene solo para
+    mirar, dejaría el inventario sin nadie que pueda registrar nada, sin ningún aviso.
     """
     import auth
     salida = []
     for u in conn.execute("SELECT id, username, nombre_completo, permisos_json FROM usuario "
                           "WHERE COALESCE(activo, 1) = 1 ORDER BY nombre_completo"):
-        if auth.puede(dict(u), "controles_fin"):
+        if auth.puede(dict(u), PERMISO, escribir=True):
             salida.append({"id": u["id"], "username": u["username"],
                            "nombre": u["nombre_completo"]})
     return salida
@@ -164,8 +178,8 @@ def fijar_encargado(conn, usuario_id):
         raise MovimientoInvalido("Ese usuario no existe.")
     if uid not in {c["id"] for c in candidatos(conn)}:
         raise MovimientoInvalido(
-            "Ese usuario no puede ser encargado: tiene que estar activo y tener acceso a "
-            "Controles financieros (se da en Usuarios).")
+            "Ese usuario no puede ser encargado: tiene que estar activo y tener el permiso "
+            "«Control de combustible» en modificar (se da en Usuarios).")
     conn.execute("INSERT INTO sistema_meta (clave, valor) VALUES (?, ?) "
                  "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor",
                  (META_ENCARGADO, str(uid)))
@@ -174,8 +188,12 @@ def fijar_encargado(conn, usuario_id):
 
 
 def es_encargado(conn, user):
+    """El nombrado, activo y con el permiso todavía en «modificar». Quitarle el permiso
+    en Usuarios le quita también el registrar, sin tener que acordarse de venir acá."""
+    import auth
     e = encargado(conn)
-    return bool(e and e["activo"] and user and user.get("id") == e["id"])
+    return bool(e and e["activo"] and user and user.get("id") == e["id"]
+                and auth.puede(user, PERMISO, escribir=True))
 
 
 # ───────────────────────────── los saldos ─────────────────────────────

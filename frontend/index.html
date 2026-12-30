@@ -1276,7 +1276,7 @@ function irAPantallaDesdeAviso(n) {
   // en blanco, pareciendo que la app falla cuando en realidad es su permiso. El aviso
   // ya cumplió su trabajo con el texto.
   const clave = CLAVE_PANTALLA[n];
-  if (clave && !puedeVer(clave)) {
+  if (clave && !puedeAbrir(clave)) {
     avisar("Ese aviso es de una pantalla a la que tu usuario no tiene acceso");
     return;
   }
@@ -1783,6 +1783,16 @@ function puedeVer(pantalla) {
 }
 function puedeEscribir(pantalla) { return PERMISOS[pantalla] === "escribir"; }
 
+// EL CONTROL DE COMBUSTIBLE TIENE PERMISO PROPIO (owner, 2026-12-30: «un permiso solo
+// para esta pestaña, no toda la hoja de financiero»). Vive dentro de Controles
+// financieros, así que quien tiene solo 'combustible' necesita ver el botón Finanzas —y
+// adentro le sale nada más esa pestaña—. Quien administra lo ve siempre: nombra al
+// encargado. El servidor decide lo mismo (combustible_inventario.puede_mirar).
+function puedeVerComb() { return puedeVer("combustible") || puedeEscribir("usuarios"); }
+function puedeAbrir(clave) {
+  return puedeVer(clave) || (clave === "controles_fin" && puedeVerComb());
+}
+
 // CUÁNTOS DE LOS PAX SON NIÑOS.
 //
 // La reserva de Opera lo dice —«2 adultos, 2 niños»— y en la app los cuatro se veían
@@ -1832,14 +1842,14 @@ function aplicarPermisos() {
   const botones = document.querySelectorAll("nav button");
   botones.forEach((b, i) => {
     const clave = CLAVE_PANTALLA[i];
-    if (clave && !puedeVer(clave)) b.style.display = "none";
+    if (clave && !puedeAbrir(clave)) b.style.display = "none";
   });
   // El buscador devuelve reservas, así que el servidor pide permiso de Reservas. Si el
   // usuario no lo tiene, se esconde en vez de dejarlo fallar al escribir.
   const buscador = document.querySelector(".topbar-buscar");
   if (buscador) buscador.style.display = puedeVer("reservas") ? "" : "none";
   // Si la pantalla inicial no está permitida, se abre la primera que sí
-  const primera = CLAVE_PANTALLA.findIndex(k => puedeVer(k));
+  const primera = CLAVE_PANTALLA.findIndex(k => puedeAbrir(k));
   return primera;
 }
 
@@ -8972,6 +8982,9 @@ function cfUrlComo(url) {
   return `${url}${url.includes("?") ? "&" : "?"}como_depto=${encodeURIComponent(d)}`;
 }
 function cfPuedeEscribir() { return puedeEscribir("controles_fin") && !window._cf.comoDepto; }
+// Quien entra con el permiso de combustible y sin el de Controles financieros: ve la
+// pestaña de combustible y nada más —ni departamentos, ni FinPlan, ni las otras—.
+function cfSoloComb() { return !puedeVer("controles_fin") && puedeVerComb(); }
 async function cfVerComo(activar) {
   const s = window._cf;
   if (s.cargando || s.refrescando) return;
@@ -8996,6 +9009,14 @@ async function loadControlesFin() {
   setActive(17);
   const s = window._cf;
   s.menu = false;
+  // Solo el combustible: no se le pide nada a FinPlan (el servidor le contestaría 403 y
+  // la pantalla quedaría con un error rojo en vez de su pestaña).
+  if (cfSoloComb()) {
+    s.sub = "comb"; s.res = null; s.det = null; s.cargando = false;
+    if (!s.comb.datos) { pintarControlesFin(); await cfCargarComb(); }
+    pintarControlesFin();
+    return;
+  }
   if (!s.res || s.res.anio !== s.anio) {
     s.cargando = true; s.error = ""; s.res = null; s.det = null; s.sem = null; s.ayb = null;
     pintarControlesFin();
@@ -9034,6 +9055,9 @@ async function cfRefrescar() {
 
 async function cfCargarDepto() {
   const s = window._cf;
+  // Una pestaña de combustible recordada por quien no tiene ese permiso (otra persona en
+  // el mismo navegador, o viendo «como empleado») no se pide: el servidor diría 403.
+  if (s.sub === "comb" && (!puedeVerComb() || s.comoDepto)) s.sub = "resumen";
   if (!s.dept) { pintarControlesFin(); return; }
   if (!s.det || s.det.dept !== s.dept || s.det.anio !== s.anio) {
     s.det = null; pintarControlesFin();
@@ -9087,7 +9111,18 @@ function pintarControlesFin() {
   if (cfPuedeAyb()) plata.push(["food", "Food cost"], ["bev", "Beverage cost"]);
   if (cfPuedeAyb("emp")) plata.push(["emp", "Employee food cost"]);
   if (CF_IND[s.dept]) plata.push(["ind", CF_IND[s.dept].titulo]);
-  const grupos = [[["resumen", "Resumen"], ["semanas", "Semanas (pace)"]], plata,
+  // El control de combustible va con los vouchers: también son datos del propio lodge
+  // y no de FinPlan. El número son las boletas que esperan entrar al inventario.
+  //
+  // Tiene PERMISO PROPIO: sale a quien tiene 'combustible' (o administra), no a todo el
+  // que abre esta pantalla. Viendo «como empleado» no sale: un empleado de un
+  // departamento tiene Controles financieros, no el combustible.
+  const tabComb = ["comb", "⛽ Control de combustible" + (() => {
+    const n = s.comb && s.comb.datos ? (s.comb.datos.pendientes || []).length : 0;
+    return n ? ` (${n})` : "";
+  })()];
+  const soloComb = cfSoloComb();
+  const grupos = soloComb ? [[tabComb]] : [[["resumen", "Resumen"], ["semanas", "Semanas (pace)"]], plata,
     [["headcount", "Headcount"], ["horario", "Labour schedule"]], [["ocupacion", "Ocupación del mes"]],
     // Los vouchers de servicios externos van en su propio grupo: no son un reporte de
     // FinPlan como los de la izquierda, son papeles que genera el lodge. El número entre
@@ -9097,14 +9132,8 @@ function pintarControlesFin() {
       const dv = s.vou && s.vou.datos;
       const n = dv ? (dv.pendientes || []).length + (dv.pendientes_fuera || []).length : 0;
       return n ? ` (${n})` : "";
-    })()],
-    // El control de combustible va con los vouchers: también son datos del propio lodge
-    // y no de FinPlan. El número son las boletas que esperan entrar al inventario.
-    ["comb", "⛽ Control de combustible" + (() => {
-      const n = s.comb && s.comb.datos ? (s.comb.datos.pendientes || []).length : 0;
-      return n ? ` (${n})` : "";
-    })()]]];
-  if (r && r.es_admin) grupos.push([["asignar", "Asignar departamentos"]]);
+    })()], ...(puedeVerComb() && !s.comoDepto ? [tabComb] : [])]];
+  if (!soloComb && r && r.es_admin) grupos.push([["asignar", "Asignar departamentos"]]);
   const subs = grupos.flat();
   // Una sub-pestaña recordada que este usuario no tiene (p. ej. otra persona en el mismo
   // navegador) vuelve al Resumen.
@@ -9142,8 +9171,8 @@ function pintarControlesFin() {
       <div class="cf-cab">
         <div class="cf-fila">
           <button class="btn cf-menu" onclick="cfMenu()" title="Muestra u oculta las demás pantallas">${s.menu ? "✕ Ocultar menú" : "☰ Menú principal"}</button>
-          <p class="title">Controles diarios financieros</p>
-          <div class="cf-filtros">
+          <p class="title">${soloComb ? "Control de combustible" : "Controles diarios financieros"}</p>
+          <div class="cf-filtros"${soloComb ? ' style="display:none;"' : ""}>
             <label class="cf-campo cf-depto"><span>Departamento</span><select onchange="cfCambiar('dept', this.value)">${(r ? r.departamentos : []).map(x => `<option value="${escaparAtributo(x.dept)}" ${x.dept === s.dept ? "selected" : ""}>${escaparHTML(x.dept)} · ${escaparHTML(x.nombre)}</option>`).join("")}</select></label>
             <label class="cf-campo"><span>Mes</span><select onchange="cfCambiar('mes', this.value)">${CF_MESES_L.map((m, i) => `<option value="${i + 1}" ${i + 1 === s.mes ? "selected" : ""}>${m}${CF_ORIGEN[cfOrigenMes(r, i + 1)]}</option>`).join("")}</select></label>
             <label class="cf-campo"><span>Año</span><select onchange="cfCambiar('anio', this.value)">${[hoy.getFullYear() - 1, hoy.getFullYear(), hoy.getFullYear() + 1].map(a => `<option ${a === s.anio ? "selected" : ""}>${a}</option>`).join("")}</select></label>
@@ -9165,7 +9194,7 @@ function pintarControlesFin() {
       ${s.error ? cfCaja("rojo", escaparHTML(s.error)) : ""}
       ${cuerpo}
     </div>`;
-  cfPintarComps("cf-comps");
+  if (!soloComb) cfPintarComps("cf-comps");
   // En el teléfono las pestañas se deslizan: la elegida siempre queda a la vista.
   const barra = document.querySelector(".cf-tabs"), activa = barra && barra.querySelector('[aria-selected="true"]');
   if (activa) barra.scrollLeft = activa.getBoundingClientRect().left - barra.getBoundingClientRect().left - 40;
@@ -9438,7 +9467,7 @@ function cfComb() {
       <select id="comb-inv-enc"><option value="">— nadie —</option>${(d.candidatos || []).map(u =>
         `<option value="${u.id}" ${enc && enc.id === u.id ? "selected" : ""}>${escaparHTML(u.nombre)} (${escaparHTML(u.username)})</option>`).join("")}</select>
       <button class="btn" onclick="cfCombEncargado()">Guardar</button>
-      <span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">Solo aparecen usuarios con acceso a Controles financieros.</span></div>`;
+      <span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">Solo aparecen usuarios con el permiso «Control de combustible» en modificar (se da en Usuarios).</span></div>`;
 
   // LOS SALDOS: lo disponible de verdad, en cada lugar y de cada combustible.
   const cont = d.ultimos_conteos || {};
