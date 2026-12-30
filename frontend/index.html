@@ -5713,7 +5713,8 @@ async function abrirSalidaComb(area) {
   if (!panel) return;
   if (panel.dataset.abierto !== "si" || !(window._combData[area] || {}).salidas) await verCombustible({}, area);
   const s = (window._combData[area] || {}).salidas;
-  if (!s) return;
+  // Un botón que no hace nada sin decir por qué es lo peor que puede pasar aquí.
+  if (!s) { avisar("No se pudo abrir la salida: recargá la página.", true); return; }
   window._combSalida[area] = {
     lugar: "lodge", combustible: Object.keys(s.combustibles)[0], galones: "",
     destino: COMB_DESTINO_DE_AREA[area] || "botes", unidad: "", fecha: hoyISO(), retira: "", nota: "" };
@@ -5754,8 +5755,16 @@ function seccionSalidasComb(area, s, puede) {
       : `<label class="cf-campo"><span>${{ botes: "Bote", vehiculos: "Vehículo", otros: "¿A qué?" }[f.destino]}</span>
           <input list="comb-sal-unid-${area}" value="${escaparAtributo(f.unidad || "")}" onchange="combSalCampo('${area}', 'unidad', this.value)" style="min-width:170px;">
           <datalist id="comb-sal-unid-${area}">${lista.map(u => `<option value="${escaparAtributo(u)}">`).join("")}</datalist></label>`;
+    // ANTES DEL INICIO EL FORMULARIO SE ABRE IGUAL, con el motivo arriba y Guardar
+    // apagado. Antes se escondía y el aviso quedaba al fondo del panel en letra chica: el
+    // lodge tocó «Registrar salida» el 30 de diciembre y creyó que el botón no hacía nada.
+    const fechaInicio = new Date(s.inicio + "T12:00").toLocaleDateString("es-CR",
+      { day: "numeric", month: "long", year: "numeric" });
     form = `<div id="comb-sal-form-${area}" style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:0 0 10px;">
       <p style="font-weight:600;margin:0 0 8px;font-size:calc(var(--t-sm) * var(--escala));">Registrar una salida</p>
+      ${empezo ? "" : `<div style="background:var(--warn-bg);color:var(--warn-text);border-radius:var(--r-sm);padding:9px 12px;margin:0 0 10px;font-size:calc(var(--t-sm) * var(--escala));">
+        <b>El control de combustible empieza el ${escaparHTML(fechaInicio)}.</b> Desde ese día se registran
+        aquí las salidas; antes no, porque el inventario arranca ese día con el inventario inicial.</div>`}
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px;">
         ${select("lugar", "Sale de", s.lugares)}
         ${Object.keys(s.combustibles).length > 1 ? select("combustible", "Combustible", s.combustibles)
@@ -5767,7 +5776,7 @@ function seccionSalidasComb(area, s, puede) {
         ${select("destino", "Va a", s.destinos, true)}${unidad}
         ${campo("retira", "Quién retira")}${campo("nota", "Nota", 'style="min-width:180px;"')}</div>
       <div style="margin-top:10px;display:flex;gap:8px;">
-        <button class="btn btn-primary" onclick="guardarSalidaComb('${area}')">Guardar</button>
+        <button class="btn btn-primary" onclick="guardarSalidaComb('${area}')" ${empezo ? "" : `disabled title="El control empieza el ${escaparAtributo(fechaInicio)}"`}>Guardar</button>
         <button class="btn" onclick="window._combSalida['${area}'] = null; pintarCombustible('${area}')">Cancelar</button></div>
     </div>`;
   }
@@ -5776,12 +5785,12 @@ function seccionSalidasComb(area, s, puede) {
       <p style="font-weight:600;font-size:calc(var(--t-sm) * var(--escala));margin:0 0 4px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         Salidas de combustible
         ${puede && !f ? `<button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));"
-          onclick="abrirSalidaComb('${area}')" ${empezo ? "" : "disabled"}>Registrar salida</button>` : ""}</p>
+          onclick="abrirSalidaComb('${area}')">Registrar salida</button>` : ""}</p>
       <p style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));margin:0 0 8px;">
         Lo que se entrega de la bodega de combustible. Baja el inventario del Control de combustible igual que
         si la registrara el encargado, y allí queda dicho que se registró aquí.
-        ${empezo ? `<br>Hay ahora — ${hay}` : `<br><b>El control de combustible empieza el ${escaparHTML(s.inicio)}</b>: hasta entonces no se registran salidas.`}</p>
-      ${empezo ? form : ""}
+        ${empezo ? `<br>Hay ahora — ${hay}` : form ? "" : `<br><b>El control de combustible empieza el ${escaparHTML(s.inicio)}</b>: hasta entonces no se registran salidas.`}</p>
+      ${form}
       ${(s.lista || []).length ? `<table>
         <tr><th>Fecha</th><th>Combustible</th><th>Galones</th><th>De</th><th>Va a</th><th>Retira</th><th>Registró</th><th></th></tr>
         ${s.lista.map(m => `<tr>

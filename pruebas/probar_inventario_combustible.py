@@ -1117,6 +1117,19 @@ def las_areas_registran_salidas_sin_el_encargado(c):
              "la seccion de combustible de cada area tiene Registrar salida")
     c.cierto("seccionSalidasComb(area, d.salidas, puede)" in funcion("function pintarCombustible("),
              "y la lista del area dibuja sus salidas")
+    # ANTES DEL INICIO EL FORMULARIO SE ABRE IGUAL (owner, 2026-12-30: «le doy registrar
+    # salida y no despliega ninguna boleta»). Se escondía, y el aviso quedaba al fondo en
+    # letra chica: el boton parecia no hacer nada.
+    sec = funcion("function seccionSalidasComb(")
+    c.cierto("${form}" in sec and "empezo ? form" not in sec,
+             "el formulario se dibuja aunque el control no haya empezado")
+    c.cierto("El control de combustible empieza el ${escaparHTML(fechaInicio)}." in sec
+             and 'disabled title="El control empieza el' in sec,
+             "y antes del inicio dice por que arriba, con Guardar apagado")
+    c.cierto('onclick="abrirSalidaComb(\'${area}\')">Registrar salida' in sec,
+             "el boton de la seccion no se apaga: abre el formulario y ahi se explica")
+    c.cierto("avisar(" in funcion("async function abrirSalidaComb("),
+             "si no llegan los datos, abrir la salida lo avisa en vez de callar")
     g = funcion("async function guardarSalidaComb(")
     c.cierto("${a.api}/salida" in g and "r.status === 409" in g and "confirm(" in g,
              "guardar va a la ruta del area y un 409 se pregunta")
