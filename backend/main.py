@@ -4088,14 +4088,22 @@ def _comb_listar(area, desde, hasta):
     nunca — y entonces nadie sabe cuánto combustible entra al lodge.
     """
     import combustible as cb
+    import combustible_inventario as ci
     conn = get_connection()
     try:
         resumen = cb.resumen(conn, desde=desde, hasta=hasta, area=area)
+        boletas = cb.listar(conn, desde=desde, hasta=hasta, area=area)
+        # EN QUÉ QUEDÓ CADA UNA en el Control de combustible: por recibir, recibida (cuánto
+        # y dónde), no entró, o de antes de que empezara el control. Quien la pidió lo ve
+        # sin tener acceso al Control (lo pidió el lodge: «cómo se verá el movimiento»).
+        control = ci.estado_de_boletas(conn, [b["id"] for b in boletas])
+        for b in boletas:
+            b["control"] = control.get(b["id"])
         return {
             "area": area,
             "titulo": cb.AREAS[area]["titulo"],
             "tipo": cb.AREAS[area]["tipo"],
-            "boletas": cb.listar(conn, desde=desde, hasta=hasta, area=area),
+            "boletas": boletas,
             # 'totales' es por producto y 'resumen' lo junta en galones: lo que se
             # escribe son PICHINGAS, y ocho de 18 no se pueden comparar con cinco de 20
             # hasta pasarlas a la misma unidad.
@@ -4337,10 +4345,14 @@ def comb_inv_ver(desde: str = None, hasta: str = None,
     import combustible_inventario as ci
     import controles_fin as cf
     hoy = reloj.hoy()
-    desde = desde or hoy.replace(day=1).isoformat()
-    hasta = hasta or hoy.isoformat()
     conn = get_connection()
     try:
+        # El período por defecto no arranca antes del inicio del control. La víspera
+        # (hoy antes del inicio) se mira el día de inicio, que es donde queda el
+        # inventario inicial.
+        inicio = ci.fecha_inicio(conn)
+        desde = desde or max(hoy.replace(day=1).isoformat(), inicio)
+        hasta = hasta or max(hoy.isoformat(), inicio)
         admin = cf.es_admin(user)
         return {
             "desde": desde, "hasta": hasta,
@@ -4351,6 +4363,10 @@ def comb_inv_ver(desde: str = None, hasta: str = None,
             "por_destino": ci.por_destino(conn, desde, hasta),
             "encargado": ci.encargado(conn),
             "soy_encargado": ci.es_encargado(conn, user),
+            # El día que empieza el control y lo cargado como inventario inicial.
+            "inicio": ci.fecha_inicio(conn),
+            "inicial": ci.inicial(conn),
+            "hoy": reloj.hoy().isoformat(),
             # Quién mira: para que quien administra pueda nombrarse a sí mismo de un toque.
             "yo": user.get("id"),
             "es_admin": admin,
@@ -4395,10 +4411,12 @@ def comb_inv_sin_ingreso(boleta_id: int, payload: dict = None,
         conn, boleta_id, usuario=user.get("username"), nota=(payload or {}).get("nota")))
 
 
-@app.post("/api/controles-fin/combustible/cerrar-anteriores")
-def comb_inv_cerrar_anteriores(payload: dict, user: dict = Depends(exige_combustible())):
-    return _comb_mover(user, lambda conn, ci: {"cerradas": ci.cerrar_anteriores(
-        conn, payload.get("antes_de"), usuario=user.get("username"))})
+@app.post("/api/controles-fin/combustible/inventario-inicial")
+def comb_inv_inicial(payload: dict, user: dict = Depends(exige_combustible())):
+    """Lo que hay de verdad el día que empieza el control. Solo el encargado; se puede
+    cargar la víspera y corregir. Ver ci.inventario_inicial."""
+    return _comb_mover(user, lambda conn, ci: ci.inventario_inicial(
+        conn, payload.get("inicial") or {}, usuario=user.get("username")))
 
 
 @app.delete("/api/controles-fin/combustible/recepcion/{boleta_id}")
@@ -4427,6 +4445,49 @@ def comb_inv_conteo(payload: dict, user: dict = Depends(exige_combustible())):
 @app.delete("/api/controles-fin/combustible/mov/{mov_id}")
 def comb_inv_borrar(mov_id: int, user: dict = Depends(exige_combustible())):
     return _comb_mover(user, lambda conn, ci: ci.borrar_mov(conn, mov_id))
+
+
+# EL CATÁLOGO DE A QUÉ SE LE DA COMBUSTIBLE (plantas, vehículos, otros). Vive en la
+# pantalla Catálogo y pide su permiso, como los guías y los botes.
+
+@app.get("/api/catalogo/combustible")
+def comb_catalogo(user: dict = Depends(exige("catalogo"))):
+    import combustible_inventario as ci
+    conn = get_connection()
+    try:
+        return {"unidades": ci.catalogo(conn), "destinos": {
+            k: ci.DESTINOS[k] for k in ci.DESTINOS_DE_CATALOGO}}
+    finally:
+        conn.close()
+
+
+def _comb_catalogo_guardar(accion):
+    import combustible_inventario as ci
+    conn = get_connection()
+    try:
+        return {"status": "ok", "id": accion(conn, ci)}
+    except ci.MovimientoInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/catalogo/combustible")
+def comb_catalogo_agregar(payload: dict, user: dict = Depends(exige("catalogo", escribir=True))):
+    return _comb_catalogo_guardar(lambda conn, ci: ci.guardar_unidad(conn, payload))
+
+
+@app.post("/api/catalogo/combustible/{unidad_id}/editar")
+def comb_catalogo_editar(unidad_id: int, payload: dict,
+                         user: dict = Depends(exige("catalogo", escribir=True))):
+    return _comb_catalogo_guardar(lambda conn, ci: ci.guardar_unidad(conn, payload, unidad_id))
+
+
+@app.post("/api/catalogo/combustible/{unidad_id}/estado")
+def comb_catalogo_estado(unidad_id: int, payload: dict,
+                         user: dict = Depends(exige("catalogo", escribir=True))):
+    return _comb_catalogo_guardar(
+        lambda conn, ci: ci.estado_unidad(conn, unidad_id, bool(payload.get("activo"))))
 
 
 # LAS BOLETAS DESDE EL CONTROL. El encargado corrige o borra una boleta pendiente sin ir

@@ -37,11 +37,32 @@ COMBUSTIBLES = {"diesel": "Diésel", "gasolina": "Gasolina"}
 # vehículo—, que es lo que deja saber cuánto gasta cada uno y no solo «botes».
 DESTINOS = {"botes": "Botes", "planta": "Planta eléctrica",
             "vehiculos": "Vehículos", "otros": "Otros"}
-CON_UNIDAD = ("botes", "vehiculos")
+# La planta también lleva unidad desde que hay más de una (owner, 2026-12-30: la de Claro
+# Bosque). Las plantas, los vehículos y los otros equipos salen de comb_unidad (Catálogo
+# → Combustible); los botes, del catálogo de botes.
+CON_UNIDAD = ("botes", "planta", "vehiculos")
+DESTINOS_DE_CATALOGO = ("planta", "vehiculos", "otros")
 TIPOS = {"entrada": "Entrada", "salida": "Salida", "traslado": "Traslado",
          "ajuste": "Conteo físico"}
 
 META_ENCARGADO = "combustible_encargado"
+
+# EL DÍA QUE EMPIEZA EL CONTROL (owner, 2026-12-30: «aplica el inventario a partir del 1
+# de enero, quita de este apartado las boletas anteriores, y que haya forma de colocar el
+# inventario real para iniciar en esa fecha»). Antes de este día nada cuenta: ni las
+# boletas —siguen en la pantalla de su área, pero aquí no aparecen ni se reciben— ni los
+# movimientos. El saldo de partida es el INVENTARIO INICIAL, fechado este día.
+#
+# Vive en sistema_meta, con este valor si no hay otro, para poder moverlo sin tocar código.
+META_INICIO = "combustible_inicio"
+INICIO_POR_DEFECTO = "2027-01-01"
+NOTA_INICIAL = "Inventario inicial"
+
+
+def fecha_inicio(conn):
+    """El primer día del control, 'AAAA-MM-DD'."""
+    f = conn.execute("SELECT valor FROM sistema_meta WHERE clave = ?", (META_INICIO,)).fetchone()
+    return (f["valor"] if f and f["valor"] else INICIO_POR_DEFECTO)[:10]
 _TOLERANCIA = 1e-6
 
 
@@ -83,16 +104,23 @@ def combustible_de(producto):
     return None
 
 
-def _fecha(valor):
+def _fecha(valor, conn=None):
+    """La fecha de un movimiento: hoy si no viene, nunca futura, y —con `conn`— nunca de
+    antes de que empezara el control."""
     texto = _texto(valor)
     if not texto:
-        return reloj.hoy().isoformat()
-    try:
-        f = datetime.date.fromisoformat(texto[:10])
-    except ValueError:
-        raise MovimientoInvalido(f"La fecha «{texto}» no se entiende.")
+        f = reloj.hoy()
+    else:
+        try:
+            f = datetime.date.fromisoformat(texto[:10])
+        except ValueError:
+            raise MovimientoInvalido(f"La fecha «{texto}» no se entiende.")
     if f > reloj.hoy():
         raise MovimientoInvalido("No se registra un movimiento de un día que todavía no pasó.")
+    if conn is not None and f.isoformat() < fecha_inicio(conn):
+        raise MovimientoInvalido(
+            f"El control de combustible empieza el {fecha_inicio(conn)}: no se registra nada "
+            f"de antes. El saldo de partida es el inventario inicial.")
     return f.isoformat()
 
 
@@ -205,10 +233,11 @@ def saldos(conn, hasta=None):
     físico fechado en el pasado.
     """
     s = {l: {c: 0.0 for c in COMBUSTIBLES} for l in LUGARES}
-    sql = "SELECT tipo, combustible, galones, lugar, lugar_destino FROM comb_mov"
-    params = []
+    # Desde el día de inicio: lo de antes no cuenta, el saldo arranca del inventario inicial.
+    sql = "SELECT tipo, combustible, galones, lugar, lugar_destino FROM comb_mov WHERE fecha >= ?"
+    params = [fecha_inicio(conn)]
     if hasta:
-        sql += " WHERE fecha <= ?"
+        sql += " AND fecha <= ?"
         params.append(hasta)
     for m in conn.execute(sql, params):
         if m["lugar"] not in s or m["combustible"] not in COMBUSTIBLES:
@@ -231,9 +260,58 @@ def ultimos_conteos(conn):
     salida = {}
     for r in conn.execute(
             "SELECT lugar, combustible, MAX(fecha) AS fecha FROM comb_mov "
-            "WHERE tipo = 'ajuste' GROUP BY lugar, combustible"):
+            "WHERE tipo = 'ajuste' AND fecha >= ? GROUP BY lugar, combustible",
+            (fecha_inicio(conn),)):
         salida.setdefault(r["lugar"], {})[r["combustible"]] = r["fecha"]
     return salida
+
+
+# ───────────────────────────── el inventario inicial ─────────────────────────────
+
+def inicial(conn):
+    """Lo cargado como inventario inicial: {lugar: {combustible: galones}}. Lo que no se
+    cargó no viene."""
+    salida = {}
+    for r in conn.execute(
+            "SELECT lugar, combustible, galones, creado_por, creado_en FROM comb_mov "
+            "WHERE tipo = 'ajuste' AND nota = ? AND fecha = ?", (NOTA_INICIAL, fecha_inicio(conn))):
+        salida.setdefault(r["lugar"], {})[r["combustible"]] = round(float(r["galones"] or 0), 2)
+    return salida
+
+
+def inventario_inicial(conn, datos, usuario=None):
+    """Lo que hay DE VERDAD el día que empieza el control, en cada lugar y combustible.
+
+    `datos` es {lugar: {combustible: galones}}; lo que no viene no se toca. SE PUEDE CARGAR
+    ANTES de ese día —es lo que se mide la víspera— y queda fechado el día de inicio.
+    SE PUEDE CORREGIR: volver a cargarlo reemplaza el anterior, no lo suma.
+
+    Se guarda como un conteo físico (ajuste) con la nota «Inventario inicial». Como antes
+    del inicio no cuenta nada, el saldo de partida es exactamente lo cargado.
+    """
+    inicio = fecha_inicio(conn)
+    cargados = 0
+    for lugar, por_comb in (datos or {}).items():
+        lugar = _lugar(lugar)
+        if not isinstance(por_comb, dict):
+            continue
+        for comb, valor in por_comb.items():
+            comb = _combustible(comb)
+            if valor in (None, ""):
+                continue
+            galones = _galones(valor, f"los galones de {COMBUSTIBLES[comb].lower()} en "
+                                      f"{LUGARES[lugar]}", permitir_cero=True)
+            conn.execute("DELETE FROM comb_mov WHERE tipo = 'ajuste' AND nota = ? AND fecha = ? "
+                         "AND lugar = ? AND combustible = ?", (NOTA_INICIAL, inicio, lugar, comb))
+            conn.execute(
+                "INSERT INTO comb_mov (fecha, tipo, combustible, galones, lugar, contado, nota, "
+                "creado_por) VALUES (?, 'ajuste', ?, ?, ?, ?, ?, ?)",
+                (inicio, comb, galones, lugar, galones, NOTA_INICIAL, usuario))
+            cargados += 1
+    if not cargados:
+        raise MovimientoInvalido("Escribí los galones de al menos un lugar y combustible.")
+    conn.commit()
+    return {"cargados": cargados, "inicial": inicial(conn), "saldos": saldos(conn)}
 
 
 # ───────────────────────────── las solicitudes ─────────────────────────────
@@ -254,11 +332,15 @@ def _lineas(conn, boleta_id):
 
 
 def pendientes(conn):
-    """Las boletas que todavía no entraron al inventario, de las tres áreas."""
+    """Las boletas que todavía no entraron al inventario, de las tres áreas.
+
+    SOLO DESDE EL DÍA DE INICIO: las de antes no aparecen aquí (siguen en la pantalla de su
+    área). Su combustible ya está —o ya no está— en lo que mida el inventario inicial."""
     filas = conn.execute(
         """SELECT b.* FROM comb_boleta b
-            WHERE NOT EXISTS (SELECT 1 FROM comb_recepcion r WHERE r.boleta_id = b.id)
-            ORDER BY b.fecha, b.area, b.numero""").fetchall()
+            WHERE b.fecha >= ?
+              AND NOT EXISTS (SELECT 1 FROM comb_recepcion r WHERE r.boleta_id = b.id)
+            ORDER BY b.fecha, b.area, b.numero""", (fecha_inicio(conn),)).fetchall()
     salida = []
     for b in filas:
         d = dict(b)
@@ -276,14 +358,9 @@ def recibir(conn, boleta_id, datos, usuario=None):
     en el nombre no tiene «lo pedido» en galones, así que hay que escribirlo. Un cero es
     «de esto no llegó nada» y no deja movimiento.
     """
-    b = conn.execute("SELECT * FROM comb_boleta WHERE id = ?", (boleta_id,)).fetchone()
-    if not b:
-        raise MovimientoInvalido("Esa boleta no existe.")
-    if conn.execute("SELECT 1 FROM comb_recepcion WHERE boleta_id = ?",
-                    (boleta_id,)).fetchone():
-        raise MovimientoInvalido(f"La boleta {b['numero']} ya se cerró en el control.")
+    b = _boleta_abierta(conn, boleta_id)
     lugar = _lugar(datos.get("lugar"), "Donde quedó el combustible")
-    fecha = _fecha(datos.get("fecha"))
+    fecha = _fecha(datos.get("fecha"), conn)
     recibidos = {str(k): v for k, v in (datos.get("galones") or {}).items()}
 
     entradas = []
@@ -315,15 +392,26 @@ def recibir(conn, boleta_id, datos, usuario=None):
             "entradas": len(entradas), "galones": round(sum(g for _, g in entradas), 2)}
 
 
-def sin_ingreso(conn, boleta_id, usuario=None, nota=None):
-    """Cierra una boleta SIN que entre nada: no llegó, se anuló, o es de antes de que
-    existiera el control y ese combustible ya se gastó."""
-    b = conn.execute("SELECT numero FROM comb_boleta WHERE id = ?", (boleta_id,)).fetchone()
+def _boleta_abierta(conn, boleta_id):
+    """La boleta, si todavía se puede cerrar en el control: existe, no se cerró, y es del
+    día de inicio en adelante (las de antes no son del control)."""
+    b = conn.execute("SELECT * FROM comb_boleta WHERE id = ?", (boleta_id,)).fetchone()
     if not b:
         raise MovimientoInvalido("Esa boleta no existe.")
+    if (b["fecha"] or "") < fecha_inicio(conn):
+        raise MovimientoInvalido(
+            f"La boleta {b['numero']} es del {b['fecha']}, de antes de que empezara el control "
+            f"({fecha_inicio(conn)}): no entra al inventario. Lo que hubiera de ella está en el "
+            f"inventario inicial.")
     if conn.execute("SELECT 1 FROM comb_recepcion WHERE boleta_id = ?",
                     (boleta_id,)).fetchone():
         raise MovimientoInvalido(f"La boleta {b['numero']} ya se cerró en el control.")
+    return b
+
+
+def sin_ingreso(conn, boleta_id, usuario=None, nota=None):
+    """Cierra una boleta SIN que entre nada: no llegó, o se anuló."""
+    b = _boleta_abierta(conn, boleta_id)
     conn.execute("INSERT INTO comb_recepcion (boleta_id, estado, fecha, por, nota) "
                  "VALUES (?, 'sin_ingreso', ?, ?, ?)",
                  (boleta_id, reloj.hoy().isoformat(), usuario, _texto(nota) or None))
@@ -331,25 +419,27 @@ def sin_ingreso(conn, boleta_id, usuario=None, nota=None):
     return {"boleta": b["numero"]}
 
 
-def cerrar_anteriores(conn, antes_de, usuario=None):
-    """Cierra sin ingreso las boletas pendientes de ANTES de una fecha.
-
-    PARA EL PRIMER DÍA. Las boletas de antes de que existiera el control saldrían como
-    pendientes para siempre —ese combustible ya se gastó hace semanas—, y cerrarlas una
-    por una es la clase de tarea que no se hace. El saldo de partida lo pone el primer
-    conteo físico.
-    """
-    fecha = _fecha(antes_de)
-    ids = [r[0] for r in conn.execute(
-        """SELECT b.id FROM comb_boleta b WHERE b.fecha < ? AND NOT EXISTS
-               (SELECT 1 FROM comb_recepcion r WHERE r.boleta_id = b.id)""", (fecha,))]
-    for i in ids:
-        conn.execute("INSERT INTO comb_recepcion (boleta_id, estado, fecha, por, nota) "
-                     "VALUES (?, 'sin_ingreso', ?, ?, ?)",
-                     (i, reloj.hoy().isoformat(), usuario,
-                      f"anterior al inicio del control ({fecha})"))
-    conn.commit()
-    return len(ids)
+def estado_de_boletas(conn, ids):
+    """En qué quedó cada boleta en el control, para la pantalla de su área:
+    {id: {estado, galones, lugar, fecha}}. Estados: 'por_recibir', 'recibida',
+    'sin_ingreso' y 'anterior' (de antes de que empezara el control)."""
+    if not ids:
+        return {}
+    inicio = fecha_inicio(conn)
+    marcas = ",".join("?" for _ in ids)
+    salida = {}
+    for b in conn.execute(f"SELECT id, fecha FROM comb_boleta WHERE id IN ({marcas})", ids):
+        salida[b["id"]] = {"estado": "anterior" if (b["fecha"] or "") < inicio else "por_recibir"}
+    for r in conn.execute(f"SELECT boleta_id, estado, lugar, fecha FROM comb_recepcion "
+                          f"WHERE boleta_id IN ({marcas})", ids):
+        if r["boleta_id"] in salida and salida[r["boleta_id"]]["estado"] != "anterior":
+            salida[r["boleta_id"]] = {"estado": r["estado"], "fecha": r["fecha"],
+                                      "lugar": LUGARES.get(r["lugar"]) if r["lugar"] else None}
+    for r in conn.execute(f"SELECT boleta_id, SUM(galones) AS g FROM comb_mov WHERE tipo = "
+                          f"'entrada' AND boleta_id IN ({marcas}) GROUP BY boleta_id", ids):
+        if r["boleta_id"] in salida:
+            salida[r["boleta_id"]]["galones"] = round(float(r["g"] or 0), 2)
+    return salida
 
 
 def anular_recepcion(conn, boleta_id):
@@ -382,15 +472,21 @@ def salida(conn, datos, usuario=None):
     if destino not in DESTINOS:
         raise MovimientoInvalido("Elegí a dónde va: botes, planta eléctrica, vehículos u otros.")
     unidad = _texto(datos.get("unidad")) or None
-    if destino in CON_UNIDAD and not unidad:
+    plantas = _plantas(conn)
+    if destino in CON_UNIDAD and not unidad and (destino != "planta" or plantas):
+        cual = {"botes": "cuál bote", "planta": "cuál planta", "vehiculos": "cuál vehículo"}
         raise MovimientoInvalido(
-            f"Elegí {'cuál bote' if destino == 'botes' else 'cuál vehículo'}: es lo que "
-            f"deja saber cuánto gasta cada uno.")
-    if destino == "planta":
-        unidad = None
+            f"Elegí {cual[destino]}: es lo que deja saber cuánto gasta cada uno.")
+    # LA PLANTA SE ELIGE DE LA LISTA, no se escribe: de su nombre depende si el diésel
+    # cuenta en el indicador de Utilities, y «planta claro bosque» mal escrito caería en
+    # la cuenta equivocada sin que nadie lo note.
+    if destino == "planta" and unidad and unidad not in plantas:
+        raise MovimientoInvalido(
+            f"«{unidad}» no es una planta del catálogo. Las plantas se agregan en Catálogo "
+            f"→ Combustible.")
     if destino == "otros" and not (unidad or _texto(datos.get("nota"))):
         raise MovimientoInvalido("En «Otros» escribí a qué fue.")
-    fecha = _fecha(datos.get("fecha"))
+    fecha = _fecha(datos.get("fecha"), conn)
     _revisar_saldo(conn, lugar, comb, galones, datos.get("confirmar"))
     cur = conn.execute(
         "INSERT INTO comb_mov (fecha, tipo, combustible, galones, lugar, destino, unidad, "
@@ -409,7 +505,7 @@ def traslado(conn, datos, usuario=None):
         raise MovimientoInvalido("Un traslado va de un lugar al otro.")
     comb = _combustible(datos.get("combustible"))
     galones = _galones(datos.get("galones"))
-    fecha = _fecha(datos.get("fecha"))
+    fecha = _fecha(datos.get("fecha"), conn)
     _revisar_saldo(conn, origen, comb, galones, datos.get("confirmar"))
     cur = conn.execute(
         "INSERT INTO comb_mov (fecha, tipo, combustible, galones, lugar, lugar_destino, "
@@ -429,7 +525,7 @@ def conteo(conn, datos, usuario=None):
     lugar = _lugar(datos.get("lugar"))
     comb = _combustible(datos.get("combustible"))
     contado = _galones(datos.get("contado"), "los galones contados", permitir_cero=True)
-    fecha = _fecha(datos.get("fecha"))
+    fecha = _fecha(datos.get("fecha"), conn)
     calculado = saldos(conn, hasta=fecha)[lugar][comb]
     diferencia = round(contado - calculado, 3)
     cur = conn.execute(
@@ -461,7 +557,8 @@ def borrar_mov(conn, mov_id):
 # ───────────────────────────── lo que se mira ─────────────────────────────
 
 def movimientos(conn, desde=None, hasta=None):
-    donde, params = [], []
+    # Lo de antes del inicio no es del control: no se lista (no cuenta en el saldo).
+    donde, params = ["m.fecha >= ?"], [fecha_inicio(conn)]
     if desde:
         donde.append("m.fecha >= ?")
         params.append(desde)
@@ -488,7 +585,7 @@ def por_destino(conn, desde=None, hasta=None):
     Es la otra mitad de la razón de tener esto: cuánto se llevó cada bote, la planta,
     cada vehículo.
     """
-    donde, params = ["tipo = 'salida'"], []
+    donde, params = ["tipo = 'salida'", "fecha >= ?"], [fecha_inicio(conn)]
     if desde:
         donde.append("fecha >= ?")
         params.append(desde)
@@ -512,28 +609,109 @@ def por_destino(conn, desde=None, hasta=None):
 
 
 def unidades(conn):
-    """Qué ofrecer como unidad: los botes del lodge y los vehículos propios, activos."""
-    return {
-        "botes": [r[0] for r in conn.execute(
-            "SELECT nombre FROM bote WHERE gestionado_por_hotel = 1 AND activo = 1 "
-            "ORDER BY nombre")],
-        "vehiculos": [r[0] for r in conn.execute(
-            "SELECT nombre FROM transporte_terrestre WHERE propio = 1 AND activo = 1 "
-            "ORDER BY nombre")],
-    }
+    """Qué ofrecer como unidad: los botes del lodge y lo del catálogo de combustible."""
+    salida = {"botes": [r[0] for r in conn.execute(
+        "SELECT nombre FROM bote WHERE gestionado_por_hotel = 1 AND activo = 1 "
+        "ORDER BY nombre")]}
+    # Primero la que cuenta en el indicador: la planta del Lodge, la de todos los días,
+    # es la que la salida deja elegida de entrada.
+    for destino in DESTINOS_DE_CATALOGO:
+        salida[destino] = [r[0] for r in conn.execute(
+            "SELECT nombre FROM comb_unidad WHERE destino = ? AND activo = 1 "
+            "ORDER BY en_indicador DESC, nombre", (destino,))]
+    return salida
+
+
+def _plantas(conn):
+    return [r[0] for r in conn.execute(
+        "SELECT nombre FROM comb_unidad WHERE destino = 'planta' AND activo = 1")]
+
+
+# ───────────────────────────── el catálogo de unidades ─────────────────────────────
+#
+# Owner, 2026-12-30: «agrega la planta eléctrica de Claro Bosque, o agrega esto al
+# catálogo para agregar más a mano o modificar algo». Vive en la pantalla Catálogo.
+
+def catalogo(conn):
+    """Todo el catálogo, activos y apagados, para la pantalla Catálogo."""
+    return [dict(r) for r in conn.execute(
+        "SELECT id, destino, nombre, en_indicador, activo FROM comb_unidad "
+        "ORDER BY CASE destino WHEN 'planta' THEN 0 WHEN 'vehiculos' THEN 1 ELSE 2 END, nombre")]
+
+
+def guardar_unidad(conn, datos, unidad_id=None):
+    """Agrega una unidad, o la corrige si viene `unidad_id`.
+
+    RENOMBRAR ARRASTRA LAS SALIDAS que ya tenía, como al renombrar un guía: sirve para
+    corregir un nombre mal escrito. Sin eso, lo ya consumido quedaría bajo el nombre viejo
+    y, en las plantas, saldría de la cuenta del indicador.
+    """
+    destino = _texto(datos.get("destino")).lower()
+    if destino not in DESTINOS_DE_CATALOGO:
+        raise MovimientoInvalido("Elegí qué es: planta eléctrica, vehículo u otro equipo.")
+    nombre = _texto(datos.get("nombre"))
+    if not nombre:
+        raise MovimientoInvalido("Falta el nombre.")
+    if len(nombre) > 60:
+        raise MovimientoInvalido("El nombre es muy largo.")
+    ind = 1 if (destino == "planta" and datos.get("en_indicador")) else 0
+    # LA COMPARACIÓN SE HACE AQUÍ Y NO CON LOWER() de SQLite: ese solo baja las letras
+    # ASCII, y «PLANTA ELÉCTRICA» no salía repetida de «Planta eléctrica».
+    clave = " ".join(nombre.split()).casefold()
+    repetida = next((r for r in conn.execute(
+        "SELECT id, nombre FROM comb_unidad WHERE destino = ?", (destino,))
+        if " ".join(r["nombre"].split()).casefold() == clave), None)
+    if repetida and repetida["id"] != unidad_id:
+        raise MovimientoInvalido(f"Ya hay una «{nombre}» en {DESTINOS[destino].lower()}.")
+    if unidad_id is None:
+        cur = conn.execute("INSERT INTO comb_unidad (destino, nombre, en_indicador) "
+                           "VALUES (?, ?, ?)", (destino, nombre, ind))
+        conn.commit()
+        return cur.lastrowid
+    antes = conn.execute("SELECT destino, nombre FROM comb_unidad WHERE id = ?",
+                         (unidad_id,)).fetchone()
+    if not antes:
+        raise MovimientoInvalido("Esa unidad no existe.")
+    conn.execute("UPDATE comb_unidad SET destino = ?, nombre = ?, en_indicador = ? WHERE id = ?",
+                 (destino, nombre, ind, unidad_id))
+    conn.execute("UPDATE comb_mov SET unidad = ?, destino = ? WHERE tipo = 'salida' "
+                 "AND destino = ? AND unidad = ?",
+                 (nombre, destino, antes["destino"], antes["nombre"]))
+    conn.commit()
+    return unidad_id
+
+
+def estado_unidad(conn, unidad_id, activo):
+    """Apagar saca la unidad del selector; sus salidas pasadas se quedan como estaban."""
+    n = conn.execute("UPDATE comb_unidad SET activo = ? WHERE id = ?",
+                     (1 if activo else 0, unidad_id)).rowcount
+    conn.commit()
+    if not n:
+        raise MovimientoInvalido("Esa unidad no existe.")
 
 
 def inicio(conn):
     """El día del primer movimiento: desde ahí el control lleva las cuentas."""
-    return conn.execute("SELECT MIN(fecha) FROM comb_mov").fetchone()[0]
+    # Desde el día de inicio: un movimiento de prueba de antes no adelanta el cambio de
+    # fuente del indicador de la planta.
+    return conn.execute("SELECT MIN(fecha) FROM comb_mov WHERE fecha >= ?",
+                        (fecha_inicio(conn),)).fetchone()[0]
 
 
 def salidas_a_planta(conn, desde, hasta):
-    """Galones de diésel que salieron hacia la planta eléctrica, por día."""
+    """Galones de diésel que salieron hacia la planta del indicador, por día.
+
+    SOLO LAS PLANTAS MARCADAS «en el indicador» en el catálogo, y las salidas viejas sin
+    planta (de antes de que hubiera más de una). El indicador de Utilities mide UN
+    tanque: el diésel de la planta de Claro Bosque, que tiene el suyo, haría parecer que
+    la del Lodge consume más de lo que consume.
+    """
     por_dia = {}
     for r in conn.execute(
             "SELECT fecha, SUM(galones) AS g FROM comb_mov WHERE tipo = 'salida' "
             "AND destino = 'planta' AND combustible = 'diesel' AND fecha BETWEEN ? AND ? "
+            "AND (unidad IS NULL OR unidad IN (SELECT nombre FROM comb_unidad "
+            "     WHERE destino = 'planta' AND en_indicador = 1)) "
             "GROUP BY fecha", (desde, hasta)):
         por_dia[r["fecha"]] = float(r["g"] or 0)
     return por_dia

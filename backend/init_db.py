@@ -585,6 +585,7 @@ def _migrar(conn):
         conn.commit()
         print("Base actualizada, columnas agregadas: " + ", ".join(agregadas))
     _sin_tumbar_el_arranque(conn, _combustible_por_area)
+    _sin_tumbar_el_arranque(conn, _sembrar_unidades_de_combustible)
     _renombrar_restaurante(conn, "Vitrales", "Bar el Bosque")
     _corregir_tours_por_tierra(conn)
     _corregir_tours_en_bote(conn)
@@ -1407,6 +1408,39 @@ def _meta(conn, clave, valor=None):
         "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor", (clave, valor))
     conn.commit()
     return valor
+
+
+def _sembrar_unidades_de_combustible(conn):
+    """Llena una sola vez el catálogo de a qué se le da combustible (comb_unidad).
+
+    Las dos plantas que nombró el lodge (2026-12-30): la del Lodge, que es la del tanque
+    del indicador de Utilities, y la de Claro Bosque, que tiene la suya y por eso no
+    cuenta en esa cuenta. Y los vehículos y equipos que ya aparezcan en salidas
+    registradas, para que no se pierdan del selector.
+
+    NO SE COPIA 'transporte_terrestre': no es una lista de vehículos sino de quién hace
+    el trecho de tierra de Drake («JONATHAN», «EXTERNO»).
+
+    UNA SOLA VEZ, con marca: si alguien borra o renombra una planta en el Catálogo, el
+    siguiente arranque no la vuelve a poner.
+    """
+    if not {r[1] for r in conn.execute("PRAGMA table_info(comb_unidad)")}:
+        return 0
+    if _meta(conn, "comb_unidades_sembradas"):
+        return 0
+    filas = [("planta", "Planta eléctrica Lodge", 1),
+             ("planta", "Planta eléctrica Claro Bosque", 0)]
+    for destino in ("vehiculos", "otros"):
+        filas += [(destino, r[0], 0) for r in conn.execute(
+            "SELECT DISTINCT unidad FROM comb_mov WHERE tipo = 'salida' AND destino = ? "
+            "AND unidad IS NOT NULL AND TRIM(unidad) != ''", (destino,))]
+    n = 0
+    for destino, nombre, ind in filas:
+        n += conn.execute("INSERT OR IGNORE INTO comb_unidad (destino, nombre, en_indicador) "
+                          "VALUES (?, ?, ?)", (destino, nombre, ind)).rowcount
+    _meta(conn, "comb_unidades_sembradas", "1")
+    conn.commit()
+    return n
 
 
 def _pantallas_nuevas_a_las_rejillas(conn):

@@ -25,11 +25,24 @@ HOY = datetime.date.today()
 AYER = (HOY - datetime.timedelta(days=1)).isoformat()
 
 
-def _base():
+# EL CONTROL EMPIEZA EL 1 DE ENERO DE 2027 (ci.INICIO_POR_DEFECTO), y estas pruebas
+# corren con la fecha de verdad. Cada una pone el inicio hace un mes —para eso es una
+# configuración y no una constante—; el_control_empieza_el_dia_de_inicio prueba el de
+# verdad y el «antes».
+INICIO_PRUEBA = (HOY - datetime.timedelta(days=30)).isoformat()
+PLANTA = "Planta eléctrica Lodge"
+
+
+def _base(inicio=INICIO_PRUEBA):
     comun.base_limpia().close()
     import combustible as cb
     import combustible_inventario as ci
-    return comun.conexion(), cb, ci
+    conn = comun.conexion()
+    if inicio:
+        conn.execute("INSERT OR REPLACE INTO sistema_meta (clave, valor) VALUES (?, ?)",
+                     (ci.META_INICIO, inicio))
+        conn.commit()
+    return conn, cb, ci
 
 
 def _usuario(conn, username, permisos):
@@ -140,14 +153,13 @@ def salidas_traslados_y_conteos_dejan_el_saldo_real(c):
     ci.salida(conn, {"lugar": "lodge", "combustible": "gasolina", "galones": "12.5",
                      "destino": "vehiculos", "unidad": "Pickup"})
     ci.salida(conn, {"lugar": "hacienda", "combustible": "diesel", "galones": "200",
-                     "destino": "planta", "unidad": "esto no va"})
+                     "destino": "planta", "unidad": PLANTA})
     s = ci.saldos(conn)
     c.igual(s["lodge"]["gasolina"], 57.5, "el Lodge queda en 100 - 30 - 12.5")
     c.igual(s["hacienda"]["diesel"], 77, "y Hacienda en 277 - 200 de diesel")
     destinos = {(x["destino"], x["unidad"]): x for x in ci.por_destino(conn)}
     c.igual(destinos[("botes", "CHULIN")]["gasolina"], 30, "las salidas se ven por bote")
-    c.igual(destinos[("planta", None)]["diesel"], 200,
-            "la planta no lleva unidad aunque se la manden")
+    c.igual(destinos[("planta", PLANTA)]["diesel"], 200, "y por planta")
     c.igual(destinos[("vehiculos", "Pickup")]["salidas"], 1, "y por vehiculo")
 
     # SALE MAS DE LO QUE HAY: se pregunta, no se bloquea.
@@ -187,6 +199,9 @@ def salidas_traslados_y_conteos_dejan_el_saldo_real(c):
             ({"lugar": "lodge", "combustible": "diesel", "galones": "5", "destino": "botes"}, "cuál bote"),
             ({"lugar": "lodge", "combustible": "diesel", "galones": "5", "destino": "vehiculos"}, "cuál vehículo"),
             ({"lugar": "lodge", "combustible": "diesel", "galones": "5", "destino": "otros"}, "a qué fue"),
+            ({"lugar": "lodge", "combustible": "diesel", "galones": "5", "destino": "planta"}, "cuál planta"),
+            ({"lugar": "lodge", "combustible": "diesel", "galones": "5", "destino": "planta",
+              "unidad": "planta claro bosk"}, "no es una planta del catálogo"),
             ({"lugar": "lodge", "combustible": "kerosene", "galones": "5", "destino": "planta"}, "diésel o gasolina"),
             ({"lugar": "lodge", "combustible": "diesel", "galones": "x", "destino": "planta"}, "no es un número")):
         try:
@@ -218,7 +233,7 @@ def salidas_traslados_y_conteos_dejan_el_saldo_real(c):
 def la_boleta_recibida_no_se_borra_y_se_puede_anular(c):
     """UNA BOLETA QUE YA ENTRO AL SALDO NO SE BORRA DESDE SU AREA: el saldo seguiria
     contando su combustible y nadie sabria de donde salio. Se anula la recepcion primero.
-    Y las de antes de que existiera el control se cierran sin ingreso."""
+    Y las de antes de que empezara el control no aparecen ni se reciben."""
     conn, cb, ci = _base()
     import main
     from fastapi import HTTPException
@@ -230,12 +245,10 @@ def la_boleta_recibida_no_se_borra_y_se_puede_anular(c):
                  area="mantenimiento")
     conn.close()
 
-    # LAS DE ANTES DEL CONTROL se cierran de una vez, sin tocar las nuevas.
+    # LAS DE ANTES DEL CONTROL no aparecen, sin que nadie tenga que cerrarlas.
     conn = comun.conexion()
-    c.igual(ci.cerrar_anteriores(conn, (HOY - datetime.timedelta(days=7)).isoformat(), "enc"), 2,
-            "se cierran las dos boletas viejas")
-    c.igual([b["id"] for b in ci.pendientes(conn)], [m["id"]], "y la de ayer sigue esperando")
-    c.igual(ci.saldos(conn)["lodge"]["diesel"], 0, "cerrarlas no suma nada al saldo")
+    c.igual([b["id"] for b in ci.pendientes(conn)], [m["id"]],
+            "las dos viejas no esperan; la de ayer si")
 
     ci.recibir(conn, m["id"], {"lugar": "lodge"})
     conn.close()
@@ -254,7 +267,16 @@ def la_boleta_recibida_no_se_borra_y_se_puede_anular(c):
     c.cierto(any(b["id"] == m["id"] for b in ci.pendientes(conn)), "y la devuelve a pendientes")
     conn.close()
     main.diesel_mant_borrar(m["id"], user=mant)
-    # UNA CERRADA SIN INGRESO SI se borra, y no deja su cierre huerfano.
+    # UNA DE ANTES DEL CONTROL no se recibe —su combustible esta en el inventario
+    # inicial—, pero si se borra desde su area.
+    conn = comun.conexion()
+    try:
+        ci.recibir(conn, v1["id"], {"lugar": "lodge"})
+        c.cierto(False, "una boleta de antes del control no deberia entrar al saldo")
+    except ci.MovimientoInvalido as e:
+        c.cierto("antes de que empezara el control" in str(e),
+                 "la de antes del control no se recibe, y se dice por que")
+    conn.close()
     main.combustible_borrar(v1["id"], user={"username": "t", "permisos_json": '{"transporte": "escribir"}'})
     conn = comun.conexion()
     c.igual(conn.execute("SELECT COUNT(*) FROM comb_recepcion WHERE boleta_id IN (?, ?)",
@@ -280,7 +302,8 @@ def solo_el_encargado_mueve_el_inventario(c):
 
     def salida(user, **extra):
         return main.comb_inv_salida(dict({"lugar": "lodge", "combustible": "diesel",
-                                          "galones": "5", "destino": "planta"}, **extra), user=user)
+                                          "galones": "5", "destino": "planta", "unidad": PLANTA},
+                                         **extra), user=user)
 
     # SIN ENCARGADO NADIE REGISTRA, ni quien administra.
     for u, quien in ((admin, "quien administra"), (enc, "el futuro encargado")):
@@ -332,7 +355,9 @@ def solo_el_encargado_mueve_el_inventario(c):
     for llamada, que in ((lambda u: main.comb_inv_conteo({"lugar": "lodge", "combustible": "diesel", "contado": "1"}, user=u), "conteo"),
                          (lambda u: main.comb_inv_traslado({"lugar": "lodge", "lugar_destino": "hacienda", "combustible": "diesel", "galones": "1"}, user=u), "traslado"),
                          (lambda u: main.comb_inv_anular_recepcion(b["id"], user=u), "anular"),
-                         (lambda u: main.comb_inv_cerrar_anteriores({"antes_de": HOY.isoformat()}, user=u), "cerrar"),
+                         (lambda u: main.comb_inv_inicial({"inicial": {"lodge": {"diesel": "10"}}}, user=u), "inventario inicial"),
+                         (lambda u: main.comb_inv_editar_boleta(b["id"], {"lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "1"}]}, user=u), "editar boleta"),
+                         (lambda u: main.comb_inv_borrar_boleta(b["id"], user=u), "borrar boleta"),
                          (lambda u: main.comb_inv_borrar(1, user=u), "borrar")):
         try:
             llamada(otro)
@@ -503,7 +528,8 @@ def el_arranque_se_lo_da_a_administracion_una_vez(c):
     jefa_hoy = dict(jefa, permisos_json=json.dumps(rejilla(jefa)))
     main.comb_inv_encargado({"usuario_id": jefa["id"]}, user=jefa_hoy)
     r = main.comb_inv_salida({"lugar": "lodge", "combustible": "diesel", "galones": "5",
-                              "destino": "planta", "confirmar": True}, user=jefa_hoy)
+                              "destino": "planta", "unidad": PLANTA, "confirmar": True},
+                             user=jefa_hoy)
     c.igual(r["status"], "ok", "nombrada, registra")
 
     # LA FORMA DE ESQUIVARLO: se lo quitan y el siguiente arranque se lo devuelve.
@@ -635,12 +661,24 @@ def la_planta_toma_sus_salidas_y_no_todo_el_diesel(c):
     ci.salida(conn, {"lugar": "lodge", "combustible": "diesel", "galones": "100",
                      "destino": "botes", "unidad": "CHULIN", "fecha": d2})
     ci.salida(conn, {"lugar": "lodge", "combustible": "diesel", "galones": "50",
-                     "destino": "planta", "fecha": d2})
+                     "destino": "planta", "unidad": PLANTA, "fecha": d2})
+    # LA PLANTA DE CLARO BOSQUE tiene su propio tanque: el indicador de Utilities mide
+    # el del Lodge, y sus galones lo inflarian.
+    ci.salida(conn, {"lugar": "lodge", "combustible": "diesel", "galones": "70",
+                     "destino": "planta", "unidad": "Planta eléctrica Claro Bosque", "fecha": d2})
     compras, _ = ind.compras_diesel(conn, desde, hasta)
     c.igual(round(compras.get(d1, 0), 2), round(20 * L, 2),
             "la boleta de ANTES del control sigue contando")
     c.igual(round(compras.get(d2, 0), 2), round(50 * L, 2),
-            "despues, solo los 50 que salieron a la planta: ni la tanqueta pedida ni los del bote")
+            "despues, solo los 50 que salieron a la planta del Lodge: ni la tanqueta pedida, "
+            "ni los del bote, ni los 70 de Claro Bosque")
+    # Y SE PUEDE CAMBIAR: si Claro Bosque pasa a contar, la marca del catalogo manda.
+    cb_id = conn.execute("SELECT id FROM comb_unidad WHERE nombre LIKE '%Claro Bosque'").fetchone()[0]
+    ci.guardar_unidad(conn, {"destino": "planta", "nombre": "Planta eléctrica Claro Bosque",
+                             "en_indicador": True}, cb_id)
+    compras, _ = ind.compras_diesel(conn, desde, hasta)
+    c.igual(round(compras.get(d2, 0), 2), round(120 * L, 2),
+            "marcada en el catalogo, Claro Bosque suma al indicador")
     mes = ind.diesel_del_mes(conn, HOY.year, HOY.month)
     c.cierto(mes["comprado_mes"] >= 0, "el control del mes se sigue armando")
     conn.close()
@@ -660,7 +698,7 @@ def el_control_vive_en_controles_financieros(c):
     c.cierto('s.sub === "comb" && !s.comb.datos) await cfCargarComb()' in p, "carga sus datos al entrar")
     rutas = {getattr(r, "path", "") for r in main.app.routes}
     for ruta in ("", "/encargado", "/recibir/{boleta_id}", "/sin-ingreso/{boleta_id}",
-                 "/cerrar-anteriores", "/recepcion/{boleta_id}", "/salida", "/traslado",
+                 "/inventario-inicial", "/recepcion/{boleta_id}", "/salida", "/traslado",
                  "/conteo", "/mov/{mov_id}", "/boleta/{boleta_id}", "/boleta/{boleta_id}/pdf"):
         c.cierto("/api/controles-fin/combustible" + ruta in rutas, f"existe la ruta combustible{ruta}")
     post = p[p.find("async function cfCombPost("):]
@@ -672,7 +710,7 @@ def el_control_vive_en_controles_financieros(c):
     # LOS BOTONES SE VEN SIEMPRE (owner, 2026-12-30: «no veo cómo hacer una salida»), y
     # para quien no es el encargado salen apagados con el motivo. Se SIGUE exigiendo en el
     # servidor (solo_el_encargado_mueve_el_inventario): esto es solo que se vean.
-    for boton in ("cfCombAbrir('salida')\" ${apagado}", "cfCombAbrir('recibir', ${b.id})\" ${apagado}",
+    for boton in ("cfCombAbrir('salida')\" ${apagadoMov}", "cfCombAbrir('recibir', ${b.id})\" ${apagado}",
                   "cfCombEditarBoleta(${b.id})\" ${apagado}", "cfCombBorrar(${m.id})\" ${apagado}"):
         c.cierto(boton in comb, f"el boton {boton.split('(')[0]} se ve, apagado para quien no es el encargado")
     c.cierto('const apagado = soy ? "" : `disabled title=' in comb, "apagado = deshabilitado y con el motivo")
@@ -703,6 +741,240 @@ def la_base_ya_instalada_recibe_las_tablas(c):
     conn.close()
 
 
+def el_control_empieza_el_dia_de_inicio(c):
+    """«APLICA EL INVENTARIO A PARTIR DEL 1 DE ENERO, ELIMINA DE ESTE APARTADO LAS BOLETAS
+    ANTERIORES Y QUE HAYA FORMA DE COLOCAR EL INVENTARIO REAL» (owner, 2026-12-30).
+
+    Lo de antes NO SE BORRA: deja de verse en el control y de contar en el saldo, pero
+    las boletas siguen en la pantalla de su area, marcadas «antes del control». El saldo
+    de partida es el inventario inicial, que se puede cargar la vispera y corregir."""
+    import main
+    from fastapi import HTTPException
+
+    # SIN CONFIGURAR, el inicio es el 1 de enero de 2027.
+    conn, cb, ci = _base(inicio=None)
+    c.igual(ci.fecha_inicio(conn), "2027-01-01", "sin configurar, el control empieza el 1 de enero")
+    conn.close()
+
+    # ── LA VISPERA: el inicio todavia no llego. ──
+    manana = (HOY + datetime.timedelta(days=2)).isoformat()
+    conn, cb, ci = _base(inicio=manana)
+    enc = _usuario(conn, "bodeguera", '{"combustible": "escribir"}')
+    mira = _usuario(conn, "mirona", '{"combustible": "ver"}')
+    ci.fijar_encargado(conn, enc["id"])
+    vieja = cb.crear(conn, {"fecha": AYER, "lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "2"}]})
+    c.igual(ci.pendientes(conn), [], "una boleta de antes del inicio no espera en el control")
+    for que, llamada in (
+            ("una salida", lambda: ci.salida(conn, {"lugar": "lodge", "combustible": "diesel", "galones": "5",
+                                                     "destino": "botes", "unidad": "CHULIN", "confirmar": True})),
+            ("un traslado", lambda: ci.traslado(conn, {"lugar": "lodge", "lugar_destino": "hacienda",
+                                                       "combustible": "diesel", "galones": "1", "confirmar": True})),
+            ("un conteo", lambda: ci.conteo(conn, {"lugar": "lodge", "combustible": "diesel", "contado": "1"})),
+            ("recibir la boleta vieja", lambda: ci.recibir(conn, vieja["id"], {"lugar": "lodge"}))):
+        try:
+            llamada()
+            c.cierto(False, f"antes del inicio no deberia registrarse {que}")
+        except ci.MovimientoInvalido as e:
+            c.cierto("empieza" in str(e) or "empezara" in str(e),
+                     f"antes del inicio se rechaza {que}, y se dice por que")
+    conn.close()
+
+    # EL INVENTARIO INICIAL SE CARGA LA VISPERA, solo el encargado, y queda en el dia de inicio.
+    try:
+        main.comb_inv_inicial({"inicial": {"lodge": {"diesel": "300"}}}, user=mira)
+        c.cierto(False, "quien solo mira no deberia cargar el inventario inicial")
+    except HTTPException as e:
+        c.igual(e.status_code, 403, "quien solo mira no carga el inventario inicial")
+    r = main.comb_inv_inicial({"inicial": {"lodge": {"diesel": "300", "gasolina": ""},
+                                           "hacienda": {"gasolina": "120"}}}, user=enc)
+    c.igual(r["resultado"]["inicial"], {"lodge": {"diesel": 300}, "hacienda": {"gasolina": 120}},
+            "el encargado lo carga la vispera; lo vacio no se toca")
+    conn = comun.conexion()
+    c.igual(ci.saldos(conn)["lodge"]["diesel"], 300, "el saldo de partida es lo cargado")
+    c.igual({m["fecha"] for m in ci.movimientos(conn)}, {manana}, "fechado el dia de inicio")
+    conn.close()
+    # SE CORRIGE: volver a cargarlo reemplaza, no suma.
+    main.comb_inv_inicial({"inicial": {"lodge": {"diesel": "280"}}}, user=enc)
+    conn = comun.conexion()
+    s = ci.saldos(conn)
+    c.igual((s["lodge"]["diesel"], s["hacienda"]["gasolina"]), (280, 120),
+            "corregido queda en 280 (no 580), y lo que no se corrigio sigue igual")
+    c.igual(len(ci.movimientos(conn)), 2, "y no se acumulan filas")
+    try:
+        ci.inventario_inicial(conn, {"lodge": {"diesel": ""}})
+        c.cierto(False, "un inventario inicial vacio no deberia guardarse")
+    except ci.MovimientoInvalido:
+        c.cierto(True, "un inventario inicial vacio se rechaza")
+    v = main.comb_inv_ver(user=mira)
+    c.igual((v["inicio"], v["inicial"]["lodge"]["diesel"], v["hoy"] < v["inicio"]), (manana, 280, True),
+            "la pantalla recibe el inicio, lo cargado y si todavia no empezo")
+    conn.close()
+
+    # ── YA EMPEZO: lo de antes no cuenta ni se ve; lo de despues si. ──
+    inicio = (HOY - datetime.timedelta(days=3)).isoformat()
+    antes = (HOY - datetime.timedelta(days=10)).isoformat()
+    conn, cb, ci = _base(inicio=inicio)
+    enc = _usuario(conn, "bodeguera", '{"combustible": "escribir"}')
+    ci.fijar_encargado(conn, enc["id"])
+    # Un movimiento de prueba de antes del inicio (como los de estos dias de ensayo).
+    conn.execute("INSERT INTO comb_mov (fecha, tipo, combustible, galones, lugar) "
+                 "VALUES (?, 'entrada', 'diesel', 500, 'lodge')", (antes,))
+    conn.commit()
+    vieja = cb.crear(conn, {"fecha": antes, "lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "1"}]})
+    nueva = cb.crear(conn, {"fecha": AYER, "lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "2"}]})
+    otra = cb.crear(conn, {"fecha": AYER, "lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "5"}]})
+    c.igual(ci.saldos(conn)["lodge"]["diesel"], 0, "el movimiento de antes del inicio no cuenta")
+    c.igual(ci.movimientos(conn), [], "ni se lista")
+    c.igual([b["id"] for b in ci.pendientes(conn)], [nueva["id"], otra["id"]],
+            "esperan solo las boletas del inicio en adelante")
+    ci.inventario_inicial(conn, {"lodge": {"diesel": "100"}})
+    ci.recibir(conn, nueva["id"], {"lugar": "lodge", "fecha": AYER})
+    ci.sin_ingreso(conn, otra["id"])
+    c.igual(ci.saldos(conn)["lodge"]["diesel"], 140, "inventario inicial 100 + la boleta de 40")
+    try:
+        ci.conteo(conn, {"lugar": "lodge", "combustible": "diesel", "contado": "1", "fecha": antes})
+        c.cierto(False, "un conteo de antes del inicio no deberia entrar")
+    except ci.MovimientoInvalido:
+        c.cierto(True, "un conteo de antes del inicio se rechaza")
+    conn.close()
+
+    # HASTA LA PANTALLA DEL AREA: cada boleta dice en que quedo, y la vieja no se borro.
+    r = main.combustible_listar(desde=antes, hasta=HOY.isoformat(),
+                                user={"username": "t", "permisos_json": '{"transporte": "ver"}'})
+    estados = {b["id"]: b["control"] for b in r["boletas"]}
+    c.igual(estados[vieja["id"]]["estado"], "anterior", "la vieja sigue en su area, «antes del control»")
+    c.igual((estados[nueva["id"]]["estado"], estados[nueva["id"]]["galones"],
+             estados[nueva["id"]]["lugar"], estados[nueva["id"]]["fecha"]),
+            ("recibida", 40, "Lodge", AYER), "la recibida dice cuanto, donde y cuando")
+    c.igual(estados[otra["id"]]["estado"], "sin_ingreso", "la cerrada sin ingreso lo dice")
+
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        h = f.read()
+    pintar = h[h.find("function pintarCombustible("):]
+    pintar = pintar[:pintar.find("\n}")]
+    c.cierto("estadoControlComb(b.control)" in pintar, "la lista del area dibuja en que quedo")
+    c.cierto("cerrar-anteriores" not in h and "cfCombCerrarAnteriores" not in h,
+             "el boton de cerrar las anteriores ya no existe")
+    comb = h[h.find("function cfComb() {"):]
+    comb = comb[:comb.find("\n}")]
+    c.cierto("cfCombAbrir('inicial')" in comb, "el encargado tiene el boton del inventario inicial")
+
+
+def el_catalogo_de_combustible(c):
+    """«AGREGA LA PLANTA ELECTRICA DE CLARO BOSQUE, O AGREGA ESTO AL CATALOGO PARA AGREGAR
+    MAS A MANO O MODIFICAR ALGO» (owner, 2026-12-30). Plantas, vehiculos y otros equipos
+    en Catalogo; la salida los ofrece y la planta solo se elige de la lista."""
+    import main
+    import init_db
+    from fastapi import HTTPException
+    conn, cb, ci = _base()
+    cat = {u["nombre"]: u for u in ci.catalogo(conn)}
+    c.igual((cat[PLANTA]["en_indicador"], cat["Planta eléctrica Claro Bosque"]["en_indicador"]), (1, 0),
+            "vienen las dos plantas; solo la del Lodge cuenta en el indicador de Utilities")
+    c.igual(ci.unidades(conn)["planta"], [PLANTA, "Planta eléctrica Claro Bosque"],
+            "y la salida las ofrece, primero la del Lodge (la que queda elegida)")
+
+    # AGREGAR a mano; el indicador solo es de las plantas.
+    hid = ci.guardar_unidad(conn, {"destino": "vehiculos", "nombre": "Pickup Hilux", "en_indicador": True})
+    c.igual(ci.unidades(conn)["vehiculos"], ["Pickup Hilux"], "un vehiculo agregado sale en la salida")
+    c.igual({u["id"]: u for u in ci.catalogo(conn)}[hid]["en_indicador"], 0,
+            "a un vehiculo no se le marca el indicador aunque lo manden")
+    for datos, dice in (({"destino": "vehiculos", "nombre": "  pickup HILUX "}, "Ya hay"),
+                        ({"destino": "vehiculos", "nombre": ""}, "Falta el nombre"),
+                        ({"destino": "cocina", "nombre": "Estufa"}, "Elegí qué es"),
+                        ({"destino": "otros", "nombre": "x" * 61}, "muy largo")):
+        try:
+            ci.guardar_unidad(conn, datos)
+            c.cierto(False, f"{datos} no deberia entrar")
+        except ci.MovimientoInvalido as e:
+            c.cierto(dice in str(e), f"se rechaza y dice «{dice}»")
+
+    # RENOMBRAR ARRASTRA LAS SALIDAS: lo ya consumido no queda bajo el nombre viejo.
+    ci.salida(conn, {"lugar": "lodge", "combustible": "gasolina", "galones": "9",
+                     "destino": "vehiculos", "unidad": "Pickup Hilux", "confirmar": True})
+    ci.guardar_unidad(conn, {"destino": "vehiculos", "nombre": "Pickup Toyota Hilux"}, hid)
+    c.igual([(x["unidad"], x["gasolina"]) for x in ci.por_destino(conn)],
+            [("Pickup Toyota Hilux", 9)], "renombrado, sus salidas pasan al nombre nuevo")
+
+    # APAGAR saca del selector; lo pasado se queda. Una planta apagada no se elige.
+    cb_id = cat["Planta eléctrica Claro Bosque"]["id"]
+    ci.estado_unidad(conn, cb_id, False)
+    c.igual(ci.unidades(conn)["planta"], [PLANTA], "apagada, Claro Bosque sale del selector")
+    try:
+        ci.salida(conn, {"lugar": "lodge", "combustible": "diesel", "galones": "5", "destino": "planta",
+                         "unidad": "Planta eléctrica Claro Bosque", "confirmar": True})
+        c.cierto(False, "una planta apagada no deberia elegirse")
+    except ci.MovimientoInvalido:
+        c.cierto(True, "una planta apagada no se elige")
+    ci.estado_unidad(conn, cb_id, True)
+    conn.close()
+
+    # LA PUERTA: mirar el catalogo con «ver»; cambiarlo, solo con «escribir».
+    lector = {"id": 1, "username": "l", "rol": "staff", "permisos_json": '{"catalogo": "ver"}'}
+    editor = {"id": 2, "username": "e", "rol": "staff", "permisos_json": '{"catalogo": "escribir"}'}
+    nadie = {"id": 3, "username": "n", "rol": "staff", "permisos_json": '{"transporte": "escribir"}'}
+    rutas = 0
+    for r in main.app.routes:
+        if not getattr(r, "path", "").startswith("/api/catalogo/combustible"):
+            continue
+        escribe = "POST" in r.methods
+        for dep in r.dependant.dependencies:
+            if dep.name != "user":
+                continue
+            rutas += 1
+            for u, debe in ((nadie, False), (lector, not escribe), (editor, True)):
+                try:
+                    dep.call(user=u)
+                    abre = True
+                except HTTPException:
+                    abre = False
+                c.igual(abre, debe, f"{sorted(r.methods)} {r.path} con {u['permisos_json']}")
+    c.igual(rutas, 4, "las cuatro rutas del catalogo pasan por esa puerta")
+    try:
+        main.comb_catalogo_agregar({"destino": "planta", "nombre": PLANTA.upper()}, user=editor)
+        c.cierto(False, "una planta repetida no deberia entrar por la ruta")
+    except HTTPException as e:
+        c.cierto(e.status_code == 400 and "Ya hay" in e.detail, "la ruta contesta 400 con el motivo")
+
+    # LA SIEMBRA ES UNA VEZ: lo que se borra a mano no vuelve en el siguiente arranque.
+    conn = comun.conexion()
+    conn.execute("DELETE FROM comb_unidad WHERE id = ?", (cb_id,))
+    conn.commit()
+    conn.close()
+    init_db.init_db(reset=False)
+    conn = comun.conexion()
+    c.cierto("Planta eléctrica Claro Bosque" not in ci.unidades(conn)["planta"],
+             "borrada a mano, el arranque no la vuelve a poner")
+    # UNA BASE DE ANTES: los vehiculos que ya tenian salidas entran al catalogo.
+    conn.executescript("DROP TABLE comb_unidad; DELETE FROM sistema_meta WHERE clave = 'comb_unidades_sembradas';")
+    conn.execute("INSERT INTO comb_mov (fecha, tipo, combustible, galones, lugar, destino, unidad) "
+                 "VALUES (?, 'salida', 'gasolina', 3, 'lodge', 'vehiculos', 'Cuadra roja')", (AYER,))
+    conn.commit()
+    conn.close()
+    init_db.init_db(reset=False)
+    conn = comun.conexion()
+    u = ci.unidades(conn)
+    c.cierto(PLANTA in u["planta"] and "Planta eléctrica Claro Bosque" in u["planta"],
+             "una base de antes recibe las dos plantas")
+    c.cierto("Cuadra roja" in u["vehiculos"], "y los vehiculos que ya tenian salidas")
+    conn.close()
+
+    # LA PANTALLA: la tarjeta en Catalogo, y la planta se elige de una lista.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        h = f.read()
+    carga = h[h.find("async function loadCatalogoAdmin("):]
+    carga = carga[:carga.find("\n}")]
+    c.cierto("cargarCatalogoComb()" in carga and 'id="cat-comb"' in carga,
+             "el Catalogo tiene su tarjeta de combustible")
+    tarjeta = h[h.find("async function cargarCatalogoComb("):]
+    tarjeta = tarjeta[:tarjeta.find("\n}")]
+    c.cierto('puedeEscribir("catalogo")' in tarjeta, "y los botones de cambiar son de quien escribe")
+    form = h[h.find("function cfCombForm("):]
+    form = form[:form.find("\n}")]
+    c.cierto('f.destino === "planta"' in form and "<select onchange=\"cfCombCampo('unidad'" in form,
+             "la salida elige la planta de una lista")
+
+
 PRUEBAS = [
     una_solicitud_entra_al_saldo_cuando_llega,
     salidas_traslados_y_conteos_dejan_el_saldo_real,
@@ -714,6 +986,8 @@ PRUEBAS = [
     la_planta_toma_sus_salidas_y_no_todo_el_diesel,
     el_control_vive_en_controles_financieros,
     la_base_ya_instalada_recibe_las_tablas,
+    el_control_empieza_el_dia_de_inicio,
+    el_catalogo_de_combustible,
 ]
 
 if __name__ == "__main__":

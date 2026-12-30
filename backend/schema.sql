@@ -919,6 +919,26 @@ CREATE TABLE IF NOT EXISTS comb_mov (
 CREATE INDEX IF NOT EXISTS idx_comb_mov_fecha ON comb_mov(fecha);
 CREATE INDEX IF NOT EXISTS idx_comb_mov_boleta ON comb_mov(boleta_id);
 
+-- A QUÉ SE LE DA COMBUSTIBLE: las plantas eléctricas, los vehículos y otros equipos.
+-- Lo pidió el lodge (2026-12-30): «agrega la planta eléctrica de Claro Bosque, o agrega
+-- esto al catálogo para agregar más a mano o modificar algo». Se edita en Catálogo.
+--
+-- LOS BOTES NO VAN AQUÍ: salen del catálogo de botes, que ya es la lista del lodge.
+-- LOS VEHÍCULOS SÍ, y no salen de 'transporte_terrestre': esa es la lista del trecho de
+-- tierra de Drake, y agregarle un tractor lo haría aparecer como opción de traslado.
+--
+-- 'en_indicador' es solo de las plantas: si el diésel que va a esa planta cuenta en el
+-- indicador de diésel de la planta (Utilities), que mide UN tanque. Una planta con su
+-- propio tanque, como la de Claro Bosque, no se mezcla en esa cuenta.
+CREATE TABLE IF NOT EXISTS comb_unidad (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    destino TEXT NOT NULL CHECK (destino IN ('planta', 'vehiculos', 'otros')),
+    nombre TEXT NOT NULL,
+    en_indicador INTEGER NOT NULL DEFAULT 0,
+    activo INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (destino, nombre)
+);
+
 -- ============================================================
 -- MANTENIMIENTO: los reportes de fallas del hotel
 -- ============================================================
