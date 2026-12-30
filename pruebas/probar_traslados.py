@@ -2357,7 +2357,161 @@ def la_hora_que_solo_trae_otra_habitacion_del_grupo_se_comparte(c):
             "un grupo sin confirmar no le presta la hora a nadie")
 
 
+def el_vuelo_charter_se_trata_como_un_vuelo(c):
+    """LO PIDIO EL LODGE: «en Opera aparecen descripciones como vuelos charter (vuelos
+    privados); a estos aplican las mismas directrices de los vuelos normales, en tiempos,
+    locaciones y demas funciones de la app».
+
+    La nota real de la reserva decia «Entrada: Charter Seneca, llegando 1:50pm». Como no
+    nombra Sierpe ni Drake, la reserva quedaba «sin confirmar»: sin punto no hay regla de
+    hora, ni corrida de bote, ni bloque de llegada en el itinerario. Se lleva hasta el
+    final: lo que lee el lector, la corrida del bote, la hora de Transporte y el papel
+    del huesped. Y se prueba tambien como NO debe leerse: un charter que baja en Palmar
+    no se manda a Drake."""
+    base_limpia().close()
+    import main
+    import itinerario
+    import opera_mapeo
+    import pdf_parser
+    usuario = {"usuario": "prueba", "rol": "admin"}
+
+    leido = pdf_parser.leer_texto_de_reserva(
+        "Entrada: Charter Seneca, llegando 1:50pm\nSalida: Charter 11am")
+    c.igual(leido.get("punto_entrada"), "Drake", "el charter de llegada es por Drake")
+    c.igual(leido.get("punto_entrada_sin_confirmar"), None,
+            "y ya no queda pendiente de confirmar")
+    c.igual(leido.get("vuelo_entrada"), "CHARTER", "con su vuelo: CHARTER")
+    c.igual(leido.get("hora_vuelo_entrada"), "1:50 p.m.", "y su hora")
+    c.igual(leido.get("hora_entrada_fija"), 0,
+            "es un VUELO, no una recogida: se aplica la regla de los vuelos")
+    c.igual((leido.get("punto_salida"), leido.get("vuelo_salida"),
+             leido.get("hora_vuelo_salida")), ("Drake", "CHARTER", "11:00 a.m."),
+            "la salida igual")
+
+    # DESDE EL BLOQUE DE TRANSPORTE DE OPERA, que es el otro camino por donde llega.
+    cruda = {"reservationIdList": [{"type": "Confirmation", "id": "720001"}],
+             "roomStay": {"arrivalDate": "2026-12-26", "departureDate": "2026-12-30"},
+             "reservationTransportation": {
+                 "arrivalTransportation": {"description": "Charter Seneca, llegando 1:50pm"},
+                 "departureTransportation": {"description": "Vuelo privado 11:00 am"}}}
+    m = opera_mapeo.mapear(cruda)
+    c.igual((m["punto_entrada"], m["vuelo_entrada"], m["punto_entrada_sin_confirmar"]),
+            ("Drake", "CHARTER", None), "Opera: la llegada en charter es por Drake")
+    c.igual((m["punto_salida"], m["vuelo_salida"]), ("Drake", "CHARTER"),
+            "y «vuelo privado» tambien es un charter")
+
+    # HASTA EL FINAL: el bote y el itinerario.
+    r = reserva("720001", "22", "26-12-26", "30-12-26",
+                **{k: leido.get(k) for k in (
+                    "punto_entrada", "punto_salida", "vuelo_entrada", "vuelo_salida",
+                    "hora_vuelo_entrada", "hora_vuelo_salida")})
+    cargar([r])
+    t = main.transporte(fecha="2026-12-26", user=usuario)
+    e = next(f for f in t["entradas"] if str(f["conf_no"]) == "720001")
+    c.igual(e["hora_efectiva"], "1:50 p.m.",
+            "Transporte: en la llegada el bote espera al avion, como con un vuelo de linea")
+    t = main.transporte(fecha="2026-12-30", user=usuario)
+    s = next(f for f in t["salidas"] if str(f["conf_no"]) == "720001")
+    c.igual(s["hora_efectiva"], "9:00 a.m.",
+            "en la salida el bote sale dos horas antes del vuelo")
+    conn = conexion()
+    try:
+        corr = tr.corridas(conn, "2026-12-26", "2026-12-26")
+        c.cierto(any(x["punto"] == "Drake" and x["tipo"] == "entrada" for x in corr),
+                 "y tiene su corrida de bote por Drake")
+        filas, avisos = itinerario.construir_itinerario(
+            itinerario.datos_de_reserva(conn, "720001"))
+    finally:
+        conn.close()
+    texto = " ".join(str(v) for f in filas for v in f.values())
+    c.cierto("Drake Bay Airport" in texto, "el itinerario lo lleva a la pista de Drake")
+    c.cierto("Flight: CHARTER" in texto, "y le escribe el vuelo: CHARTER")
+    c.cierto(not any("Sierpe o Drake" in a or "número de vuelo" in a for a in avisos),
+             "sin avisos de punto ni de vuelo pendientes")
+
+    # LO QUE NO: un charter que baja en otra pista no se adivina.
+    otro = pdf_parser.leer_texto_de_reserva("Entrada: Charter a Palmar Sur 9am")
+    c.igual(otro.get("punto_entrada"), None, "un charter a Palmar no se manda a Drake")
+    c.cierto(otro.get("punto_entrada_sin_confirmar"),
+             "queda pendiente de confirmar, como cualquier texto sin punto")
+    c.igual(pdf_parser.leer_texto_de_reserva("Entrada: Charter, bote desde Sierpe")
+            .get("punto_entrada"), "Sierpe", "si la nota nombra el punto, manda el punto")
+    c.igual(pdf_parser.leer_texto_de_reserva("Entrada: Via Drake RZ1070 12:50")
+            .get("vuelo_entrada"), "RZ1070", "el vuelo de linea sigue igual")
+
+
+def el_bote_externo_se_puede_elegir_en_transporte(c):
+    """LO REPORTO EL LODGE: «en asignar botes no aparece EXTERNO a pesar de que esta en el
+    catalogo como una opcion».
+
+    Los dos selectores de bote de Transporte —corridas y tours en bote— ofrecian solo los
+    botes gestionados por el hotel. EXTERNO esta marcado como NO gestionado, y tiene que
+    estarlo: esa marca es la que lo hace pedir voucher. En produccion EXTERNO estaba
+    marcado como del hotel, la migracion de los vouchers lo corrigio, y desde entonces el
+    filtro lo escondia.
+
+    Se arranca de la base COMO ESTABA —EXTERNO del hotel—, se migra, y se llega hasta el
+    final: el servidor lo manda, la pantalla lo ofrece, se asigna y pide su voucher."""
+    import init_db
+    limpiar()
+    conn = conexion()
+    conn.execute("UPDATE bote SET gestionado_por_hotel = 1 WHERE nombre = 'EXTERNO'")
+    conn.commit()
+    conn.close()
+    init_db.init_db(reset=False)
+
+    import main
+    import vouchers
+    usuario = {"usuario": "prueba", "rol": "admin"}
+    cargar([reserva("720101", "05", "26-12-26", "30-12-26", punto_entrada="Sierpe",
+                    punto_salida="Sierpe")])
+    d = main.traslados_listar(fecha="2026-12-26", user=usuario)
+    externo = next((b for b in d["botes"] if b["nombre"] == "EXTERNO"), None)
+    c.cierto(externo, "el servidor manda EXTERNO en la lista de botes")
+    c.igual((externo or {}).get("gestionado_por_hotel"), 0,
+            "marcado como de fuera, que es lo que pide el voucher")
+
+    # LA PANTALLA lo ofrece: los dos selectores usan la misma funcion, y esa funcion no
+    # filtra por «del hotel».
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "frontend", "index.html"), encoding="utf-8") as f:
+        pantalla = f.read()
+    fn = pantalla[pantalla.find("function opcionesDeBote("):]
+    fn = fn[:fn.find("\n}")]
+    c.cierto(fn, "existe la funcion de las opciones de bote")
+    c.cierto(".filter(" not in fn, "y no deja fuera a ningun bote del catalogo")
+    c.cierto("gestionado_por_hotel" in fn, "solo los ordena: los del hotel primero")
+    c.igual(pantalla.count("const opcB = (actual) => opcionesDeBote(d.botes, actual);"), 2,
+            "corridas y tours en bote usan las dos esa funcion")
+    c.cierto("b.gestionado_por_hotel || b.nombre === actual" not in pantalla,
+             "no queda el filtro viejo en ningun selector")
+
+    # Y SE ASIGNA, y llega a vouchers.
+    conn = conexion()
+    try:
+        corr = next(x for x in tr.corridas(conn, "2026-12-26", "2026-12-26")
+                    if x["tipo"] == "entrada")
+    finally:
+        conn.close()
+    import asyncio
+    asyncio.run(main.traslados_asignar(
+        {"fecha": "2026-12-26", "tipo": "entrada", "punto": corr["punto"],
+         "hora": corr["hora"], "bote": "EXTERNO"}, user=usuario))
+    conn = conexion()
+    try:
+        puesta = next(x for x in tr.corridas(conn, "2026-12-26", "2026-12-26")
+                      if x["tipo"] == "entrada")
+        pend = vouchers.pendientes(conn, "2026-12-26", "2026-12-26")
+    finally:
+        conn.close()
+    c.igual(puesta.get("bote_nombre"), "EXTERNO", "la corrida queda con el bote EXTERNO")
+    c.cierto(any(p["recurso"] == "bote" for p in pend),
+             "y pide su voucher de bote externo")
+
+
 PRUEBAS = [
+    el_vuelo_charter_se_trata_como_un_vuelo,
+    el_bote_externo_se_puede_elegir_en_transporte,
     la_hora_que_solo_trae_otra_habitacion_del_grupo_se_comparte,
     un_vuelo_sin_hora_legible_se_avisa,
     por_sierpe_no_se_avisa_de_la_hora,

@@ -713,12 +713,51 @@ def _sin_acentos(texto):
             .replace("Ó", "O").replace("Ú", "U"))
 
 
+# EL VUELO CHARTER ES UN VUELO. Lo pidió el lodge: «en Opera aparecen descripciones como
+# vuelos charter (vuelos privados); a estos aplican las mismas directrices de los vuelos
+# normales, en tiempos, locaciones y demás funciones». La nota real decía «Entrada:
+# Charter Seneca, llegando 1:50pm» —Seneca es el modelo de la avioneta— y como no nombra
+# Sierpe ni Drake, la reserva quedaba «sin confirmar»: sin punto no hay regla de hora, ni
+# corrida de bote, ni bloque de llegada en el itinerario.
+#
+# La avioneta aterriza en la pista de Drake, igual que los vuelos de línea, así que se lee
+# como Drake: el bote espera al avión en la llegada y sale dos horas antes del vuelo en la
+# salida. Y el vuelo queda como «CHARTER», que es lo que la hoja y el itinerario imprimen
+# donde a los demás les ponen «RZ1070».
+_CHARTER = re.compile(r"\bcharters?\b|\bvuelos?\s+privados?\b|\bavionetas?\s+privadas?\b|"
+                      r"\bprivate\s+(?:flights?|planes?|jets?)\b", re.IGNORECASE)
+VUELO_CHARTER = "CHARTER"
+
+# Las OTRAS pistas de la zona. Si la nota nombra una de ellas, el charter no aterriza en
+# Drake y no se adivina: queda sin confirmar, que es lo que pasaba con cualquier texto
+# sin punto. Mandar el bote a Drake por un avión que baja en Palmar es el error caro.
+_OTRAS_PISTAS = re.compile(r"\bPALMAR\b|\bJIMENEZ\b|\bGOLFITO\b|\bCARATE\b|\bQUEPOS\b")
+
+
+def es_un_charter(texto):
+    """Si ese texto habla de un vuelo charter o privado."""
+    return bool(texto) and bool(_CHARTER.search(str(texto)))
+
+
+def vuelo_de(texto):
+    """El vuelo que nombra ese texto: «RZ1070», «CHARTER» o None."""
+    if not texto:
+        return None
+    m = VUELO_RE.search(str(texto))
+    if m:
+        return normalizar_vuelo(m)
+    return VUELO_CHARTER if es_un_charter(texto) else None
+
+
 def punto_de(texto):
     """El punto de embarque que nombra ese texto, o None si no se puede asegurar.
 
     Devuelve None cuando el texto nombra DOS puntos distintos —«no por Sierpe, por
     Drake»—: ahí no hay una respuesta sino una frase que hay que leer, y mandar el bote
     por suposición es el error caro que este módulo existe para no cometer.
+
+    Un vuelo CHARTER sin punto escrito es Drake, como cualquier vuelo. Ver _CHARTER. Si
+    el texto sí nombra un punto, manda el punto.
     """
     if not texto:
         return None
@@ -727,6 +766,8 @@ def punto_de(texto):
                    if re.search(rf"\b{re.escape(palabra)}\b", arriba)}
     if len(encontrados) == 1:
         return encontrados.pop()
+    if not encontrados and es_un_charter(texto) and not _OTRAS_PISTAS.search(arriba):
+        return "Drake"
     return None
 
 
@@ -846,9 +887,10 @@ def _anotar_hora_y_vuelo(current, valor, cual):
         if hora:
             current[f"hora_vuelo_{cual}"] = hora
     if not current.get(f"vuelo_{cual}"):
-        m_vuelo = VUELO_RE.search(valor)
-        if m_vuelo:
-            current[f"vuelo_{cual}"] = normalizar_vuelo(m_vuelo)
+        # El de línea («RZ1070») o el charter. Ver vuelo_de.
+        vuelo = vuelo_de(valor)
+        if vuelo:
+            current[f"vuelo_{cual}"] = vuelo
 
 
 def leer_texto_de_reserva(texto, current=None):

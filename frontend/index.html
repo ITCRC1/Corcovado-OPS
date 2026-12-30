@@ -3812,9 +3812,7 @@ function seccionTraslados(d) {
   const opcC = (actual, ocupado) => `<option value="">Sin asignar</option>` + (d.capitanes || [])
     .filter(c => c.nombre !== ocupado || c.nombre === actual)
     .map(c => `<option value="${escaparHTML(c.nombre)}"${c.nombre === actual ? " selected" : ""}>${escaparHTML(c.nombre)}</option>`).join("");
-  const opcB = (actual) => `<option value="">Sin asignar</option>` + (d.botes || [])
-    .filter(b => b.gestionado_por_hotel || b.nombre === actual)
-    .map(b => `<option value="${escaparHTML(b.nombre)}"${b.nombre === actual ? " selected" : ""}>${escaparHTML(b.nombre)}${b.capacidad_max ? ` (${b.capacidad_max})` : ""}</option>`).join("");
+  const opcB = (actual) => opcionesDeBote(d.botes, actual);
 
   const fila = (c) => {
     // La clave de la corrida viaja en el propio control: no hay id porque la corrida no
@@ -4023,6 +4021,29 @@ async function asignarTraslado(clave, campo, valor, volver) {
 //
 // La unidad es (fecha, tour, grupo), no la reserva: el grupo es lo que el lodge usa para
 // partir un tour que no cabe en un bote, y todo el grupo sube al mismo.
+// Las opciones del selector de BOTE, para las corridas y para los tours en bote.
+//
+// TODOS LOS DEL CATÁLOGO, los del hotel primero. Lo reportó el lodge: «en asignar botes
+// no aparece EXTERNO a pesar de que está en el catálogo». Los dos selectores enseñaban
+// solo los botes gestionados por el hotel, y EXTERNO está marcado —a propósito— como NO
+// gestionado: es esa marca la que lo hace pedir voucher (ver vouchers.catalogos_externos).
+// Con el filtro, la marca que lo convierte en externo era la misma que lo escondía.
+//
+// Se ofrecen todos y no «los del hotel y EXTERNO» por nombre: el día que el lodge dé de
+// alta a un proveedor con nombre propio, tiene que aparecer aquí sin tocar código, igual
+// que ya aparece en vouchers.
+function opcionesDeBote(botes, actual) {
+  const lista = (botes || []).slice().sort((a, b) =>
+    (b.gestionado_por_hotel ? 1 : 0) - (a.gestionado_por_hotel ? 1 : 0)
+    || String(a.nombre).localeCompare(String(b.nombre)));
+  // El que ya está puesto se ofrece aunque lo hayan desactivado en el catálogo: si no,
+  // el selector lo mostraría como «Sin asignar» y guardar cualquier otra casilla de la
+  // fila lo borraría.
+  if (actual && !lista.some(b => b.nombre === actual)) lista.push({ nombre: actual });
+  return `<option value="">Sin asignar</option>` + lista
+    .map(b => `<option value="${escaparHTML(b.nombre)}"${b.nombre === actual ? " selected" : ""}>${escaparHTML(b.nombre)}${b.capacidad_max ? ` (${b.capacidad_max})` : ""}</option>`).join("");
+}
+
 function seccionToursEnBote(d) {
   if (!d || !d.tours) return "";
   if (!d.tours.length) {
@@ -4035,9 +4056,7 @@ function seccionToursEnBote(d) {
   const opcC = (actual, ocupado) => `<option value="">Sin asignar</option>` + (d.capitanes || [])
     .filter(c => c.nombre !== ocupado || c.nombre === actual)
     .map(c => `<option value="${escaparHTML(c.nombre)}"${c.nombre === actual ? " selected" : ""}>${escaparHTML(c.nombre)}</option>`).join("");
-  const opcB = (actual) => `<option value="">Sin asignar</option>` + (d.botes || [])
-    .filter(b => b.gestionado_por_hotel || b.nombre === actual)
-    .map(b => `<option value="${escaparHTML(b.nombre)}"${b.nombre === actual ? " selected" : ""}>${escaparHTML(b.nombre)}${b.capacidad_max ? ` (${b.capacidad_max})` : ""}</option>`).join("");
+  const opcB = (actual) => opcionesDeBote(d.botes, actual);
   const celdaGuia = (actual) => actual
     ? escaparHTML(actual)
     : `<span style="color:var(--warn-text);font-size:calc(var(--t-xs) * var(--escala));">sin guía — se pone en la Agenda</span>`;

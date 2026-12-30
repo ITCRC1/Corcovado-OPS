@@ -720,8 +720,10 @@ def mapear(cruda):
         "hora_salida_fija": sal_fija,
         "hora_vuelo_entrada": _hora(llegada),
         "hora_vuelo_salida": _hora(salida),
-        "vuelo_entrada": None,
-        "vuelo_salida": None,
+        # El vuelo que diga el bloque de transporte: «RZ1070» o un charter. La nota lo
+        # puede completar después (incorporar_texto_de_nota).
+        "vuelo_entrada": pdf_parser.vuelo_de(llegada),
+        "vuelo_salida": pdf_parser.vuelo_de(salida),
 
         # Opera no marca "guía sugerido" ni vínculos de grupo como tales; si están,
         # están escritos en las notas y los detectores del importador los encuentran.
