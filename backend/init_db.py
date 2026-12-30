@@ -600,6 +600,7 @@ def _migrar(conn):
     # propósito, y solo a quien administra. Ver la función.
     _sin_tumbar_el_arranque(conn, _proveeduria_para_quien_administra)
     _sin_tumbar_el_arranque(conn, _controles_fin_para_quien_administra)
+    _sin_tumbar_el_arranque(conn, _combustible_para_quien_administra)
     _sin_tumbar_el_arranque(conn, _controles_fin_sin_260_ni_270)
     # Y después de ésa: reparte los dos filtros de la compra externa a quien acaba de
     # quedarse con Proveeduría, para que el día del cambio nadie se quede sin poder
@@ -1518,6 +1519,49 @@ def _controles_fin_para_quien_administra(conn):
     if tocados:
         conn.commit()
         print("Controles diarios financieros encendidos para quien administra: " + ", ".join(tocados))
+    return len(tocados)
+
+
+def _combustible_para_quien_administra(conn):
+    """Le da «Control de combustible» en modificar a quien administra, una sola vez.
+
+    Owner, 2026-12-30: «por ahora en modificar a administración, y después se les otorga
+    en ver o modificar a los demás según corresponda». El permiso está fuera de POR_ROL a
+    propósito (auth.NO_AUTOMATICAS), así que sin esto no lo tendría nadie.
+
+    «ADMINISTRACIÓN» ES QUIEN ADMINISTRA USUARIOS, la misma definición que Proveeduría y
+    Controles financieros (ver _proveeduria_para_quien_administra): no depende de cómo se
+    llame el rol en cada instalación.
+
+    CORRE UNA SOLA VEZ, con su marca en sistema_meta: quitárselo después a alguien no se
+    deshace en el siguiente arranque. Y no pisa lo ya decidido: quien lo tiene en «ver»
+    se queda en «ver».
+    """
+    import json as _json
+    if not {r[1] for r in conn.execute("PRAGMA table_info(sistema_meta)")}:
+        return 0
+    if _meta(conn, "combustible_repartido"):
+        return 0
+    tocados = []
+    for u in conn.execute(
+            "SELECT id, username, permisos_json FROM usuario "
+            "WHERE permisos_json IS NOT NULL AND permisos_json != ''").fetchall():
+        try:
+            rejilla = _json.loads(dict(u)["permisos_json"])
+        except ValueError:
+            continue
+        if not isinstance(rejilla, dict):
+            continue
+        if rejilla.get("usuarios") != "escribir" or "combustible" in rejilla:
+            continue
+        rejilla["combustible"] = "escribir"
+        conn.execute("UPDATE usuario SET permisos_json = ? WHERE id = ?",
+                     (_json.dumps(rejilla, ensure_ascii=False), u["id"]))
+        tocados.append(dict(u)["username"])
+    _meta(conn, "combustible_repartido", "1")
+    if tocados:
+        conn.commit()
+        print("Control de combustible (modificar) para quien administra: " + ", ".join(tocados))
     return len(tocados)
 
 

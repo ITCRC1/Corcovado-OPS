@@ -463,6 +463,61 @@ def el_permiso_abre_solo_la_pestana(c):
              "quien tiene Controles financieros sin el permiso no ve la pestaña de combustible")
 
 
+def el_arranque_se_lo_da_a_administracion_una_vez(c):
+    """«POR AHORA EN MODIFICAR A ADMINISTRACION, y despues se les otorga a los demas»
+    (owner, 2026-12-30). Sobre una base que ya tiene usuarios, como la de produccion: el
+    arranque se lo da a quien administra usuarios y a nadie mas, no pisa lo ya decidido,
+    y quitarselo despues no se deshace en el siguiente arranque."""
+    import json
+    conn, cb, ci = _base()
+    conn.execute("DELETE FROM sistema_meta WHERE clave = 'combustible_repartido'")
+    conn.commit()
+    jefa = _usuario(conn, "jefa", '{"usuarios": "escribir", "controles_fin": "escribir"}')
+    vista = _usuario(conn, "auditor", '{"usuarios": "escribir", "combustible": "ver"}')
+    lector = _usuario(conn, "lector", '{"usuarios": "ver", "controles_fin": "ver"}')
+    campo = _usuario(conn, "lancha", '{"transporte": "escribir"}')
+    conn.close()
+
+    import init_db
+    import main
+    init_db.init_db(reset=False)
+
+    def rejilla(u):
+        cx = comun.conexion()
+        fila = cx.execute("SELECT permisos_json FROM usuario WHERE id = ?", (u["id"],)).fetchone()
+        cx.close()
+        return json.loads(fila[0])
+    c.igual(rejilla(jefa).get("combustible"), "escribir",
+            "quien administra queda con el combustible en modificar")
+    c.igual(rejilla(jefa).get("controles_fin"), "escribir", "sin tocarle lo demas")
+    c.igual(rejilla(vista).get("combustible"), "ver",
+            "a quien ya lo tenia decidido en ver no se le sube")
+    c.igual(rejilla(lector).get("combustible"), None, "quien solo mira Usuarios no lo recibe")
+    c.igual(rejilla(campo).get("combustible"), None, "ni el resto")
+
+    # HASTA EL EFECTO: con eso ya puede abrir la pestaña y ser nombrada encargada.
+    cx = comun.conexion()
+    c.cierto(jefa["id"] in [u["id"] for u in ci.candidatos(cx)],
+             "y ya se la puede nombrar encargada")
+    cx.close()
+    jefa_hoy = dict(jefa, permisos_json=json.dumps(rejilla(jefa)))
+    main.comb_inv_encargado({"usuario_id": jefa["id"]}, user=jefa_hoy)
+    r = main.comb_inv_salida({"lugar": "lodge", "combustible": "diesel", "galones": "5",
+                              "destino": "planta", "confirmar": True}, user=jefa_hoy)
+    c.igual(r["status"], "ok", "nombrada, registra")
+
+    # LA FORMA DE ESQUIVARLO: se lo quitan y el siguiente arranque se lo devuelve.
+    sin = rejilla(jefa)
+    del sin["combustible"]
+    cx = comun.conexion()
+    cx.execute("UPDATE usuario SET permisos_json = ? WHERE id = ?", (json.dumps(sin), jefa["id"]))
+    cx.commit()
+    cx.close()
+    init_db.init_db(reset=False)
+    c.igual(rejilla(jefa).get("combustible"), None,
+            "quitado a mano, el siguiente arranque NO se lo devuelve")
+
+
 def la_planta_toma_sus_salidas_y_no_todo_el_diesel(c):
     """ANTES, el diesel de planta contaba como comprado TODO el diesel de las boletas,
     tambien el de Transporte, que va a los botes. Desde el control, lo que entra al tanque
@@ -552,6 +607,7 @@ PRUEBAS = [
     la_boleta_recibida_no_se_borra_y_se_puede_anular,
     solo_el_encargado_mueve_el_inventario,
     el_permiso_abre_solo_la_pestana,
+    el_arranque_se_lo_da_a_administracion_una_vez,
     la_planta_toma_sus_salidas_y_no_todo_el_diesel,
     el_control_vive_en_controles_financieros,
     la_base_ya_instalada_recibe_las_tablas,
