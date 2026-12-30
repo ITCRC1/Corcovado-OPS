@@ -375,6 +375,10 @@ COLUMNAS_NUEVAS = [
     # tabla 'traslado' ya existe en la base instalada, así que el CREATE TABLE IF NOT
     # EXISTS no corre y esta columna no aparecería sola. Ver transporte_terrestre.
     ("traslado", "terrestre_nombre", "TEXT"),
+    # El área que registró una salida desde su pantalla (Transporte, Mantenimiento o
+    # Proveeduría); NULL es desde el Control de combustible. Lo pidió el lodge
+    # (2026-12-31) para cuando el encargado no esté. Ver ci.salida.
+    ("comb_mov", "area", "TEXT"),
 ]
 
 

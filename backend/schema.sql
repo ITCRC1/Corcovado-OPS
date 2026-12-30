@@ -914,7 +914,9 @@ CREATE TABLE IF NOT EXISTS comb_mov (
     retira TEXT,
     nota TEXT,
     creado_por TEXT,
-    creado_en TEXT DEFAULT (datetime('now'))
+    creado_en TEXT DEFAULT (datetime('now')),
+    -- El área que registró la salida desde su pantalla; NULL = desde el Control.
+    area TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_comb_mov_fecha ON comb_mov(fecha);
 CREATE INDEX IF NOT EXISTS idx_comb_mov_boleta ON comb_mov(boleta_id);

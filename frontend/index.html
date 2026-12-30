@@ -5577,7 +5577,9 @@ function seccionCombustible(area) {
             onclick="verCombustible(null, '${area}')">Ver boletas</button>
           ${puedeEscribir(a.permiso) ? `<button class="btn btn-primary"
             style="padding:2px 9px;font-size:calc(var(--t-sm) * var(--escala));"
-            onclick="nuevaBoletaComb('${area}')">Nueva boleta</button>` : ""}
+            onclick="nuevaBoletaComb('${area}')">Nueva boleta</button>
+          <button class="btn" style="padding:2px 9px;font-size:calc(var(--t-sm) * var(--escala));"
+            onclick="abrirSalidaComb('${area}')">Registrar salida</button>` : ""}
         </p>
         <div id="${a.panel}"></div>
       </div>`;
@@ -5692,7 +5694,135 @@ function pintarCombustible(area = "transporte") {
             </td>
           </tr>`).join("")}
         </table>` : ""}
+      ${seccionSalidasComb(area, d.salidas, puede)}
     </div>`;
+}
+
+// ---------- Las salidas desde el área ----------
+//
+// Lo pidió el lodge (2026-12-31): registrar salidas también desde Transporte,
+// Mantenimiento y Proveeduría, «en caso que la persona principal no esté o no se dejen
+// de registrar salidas». Es la MISMA salida del Control —baja el mismo saldo— y queda
+// marcada con el área. Cada área, solo su combustible (ci.combustibles_de_area).
+window._combSalida = {};
+const COMB_DESTINO_DE_AREA = { transporte: "botes", mantenimiento: "planta", proveeduria: "vehiculos" };
+
+async function abrirSalidaComb(area) {
+  const a = COMB_AREAS[area];
+  const panel = document.getElementById(a.panel);
+  if (!panel) return;
+  if (panel.dataset.abierto !== "si" || !(window._combData[area] || {}).salidas) await verCombustible({}, area);
+  const s = (window._combData[area] || {}).salidas;
+  if (!s) return;
+  window._combSalida[area] = {
+    lugar: "lodge", combustible: Object.keys(s.combustibles)[0], galones: "",
+    destino: COMB_DESTINO_DE_AREA[area] || "botes", unidad: "", fecha: hoyISO(), retira: "", nota: "" };
+  pintarCombustible(area);
+  const caja = document.getElementById(`comb-sal-form-${area}`);
+  if (caja) caja.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function combSalCampo(area, k, v, redibujar) {
+  const f = window._combSalida[area];
+  if (!f) return;
+  f[k] = v;
+  if (k === "destino") f.unidad = "";   // otro destino, otra lista
+  if (redibujar) pintarCombustible(area);
+}
+
+function seccionSalidasComb(area, s, puede) {
+  if (!s) return "";
+  const f = window._combSalida[area];
+  const gls = (n) => `${Number(n).toLocaleString("es-CR", { maximumFractionDigits: 2 })} gls`;
+  const hay = Object.entries(s.lugares).map(([l, nombre]) => `${escaparHTML(nombre)}: ${
+    Object.entries(s.combustibles).map(([k, t]) => `<b style="${(s.saldos[l] || {})[k] < 0 ? "color:var(--warn-text);" : ""}">${gls((s.saldos[l] || {})[k] || 0)}</b>${
+      Object.keys(s.combustibles).length > 1 ? ` de ${escaparHTML(t.toLowerCase())}` : ""}`).join(" · ")}`).join(" &nbsp;|&nbsp; ");
+  const empezo = s.empezo;
+  let form = "";
+  if (f && puede) {
+    const campo = (k, etiqueta, extra = "") => `<label class="cf-campo"><span>${etiqueta}</span>
+      <input value="${escaparAtributo(f[k] || "")}" onchange="combSalCampo('${area}', '${k}', this.value)" ${extra}></label>`;
+    const select = (k, etiqueta, opciones, redibujar) => `<label class="cf-campo"><span>${etiqueta}</span>
+      <select onchange="combSalCampo('${area}', '${k}', this.value, ${redibujar ? "true" : "false"})">${
+        Object.entries(opciones).map(([v, t]) => `<option value="${escaparAtributo(v)}" ${f[k] === v ? "selected" : ""}>${escaparHTML(t)}</option>`).join("")}</select></label>`;
+    const lista = (s.unidades || {})[f.destino] || [];
+    // La planta se elige de la lista, como en el Control: de cuál sea depende el
+    // indicador de Utilities. Lo demás se elige o se escribe.
+    if (f.destino === "planta" && lista.length && !lista.includes(f.unidad)) f.unidad = lista[0];
+    const unidad = f.destino === "planta"
+      ? (lista.length ? select("unidad", "Planta", Object.fromEntries(lista.map(u => [u, u]))) : "")
+      : `<label class="cf-campo"><span>${{ botes: "Bote", vehiculos: "Vehículo", otros: "¿A qué?" }[f.destino]}</span>
+          <input list="comb-sal-unid-${area}" value="${escaparAtributo(f.unidad || "")}" onchange="combSalCampo('${area}', 'unidad', this.value)" style="min-width:170px;">
+          <datalist id="comb-sal-unid-${area}">${lista.map(u => `<option value="${escaparAtributo(u)}">`).join("")}</datalist></label>`;
+    form = `<div id="comb-sal-form-${area}" style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:0 0 10px;">
+      <p style="font-weight:600;margin:0 0 8px;font-size:calc(var(--t-sm) * var(--escala));">Registrar una salida</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px;">
+        ${select("lugar", "Sale de", s.lugares)}
+        ${Object.keys(s.combustibles).length > 1 ? select("combustible", "Combustible", s.combustibles)
+          : `<label class="cf-campo"><span>Combustible</span><b style="padding:6px 0;">${escaparHTML(Object.values(s.combustibles)[0])}</b></label>`}
+        ${campo("galones", "Galones", 'inputmode="decimal" style="width:90px;"')}
+        <label class="cf-campo"><span>Fecha</span><input type="date" value="${escaparAtributo(f.fecha)}" min="${escaparAtributo(s.inicio)}" max="${escaparAtributo(s.hoy)}"
+          onchange="combSalCampo('${area}', 'fecha', this.value)"></label></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+        ${select("destino", "Va a", s.destinos, true)}${unidad}
+        ${campo("retira", "Quién retira")}${campo("nota", "Nota", 'style="min-width:180px;"')}</div>
+      <div style="margin-top:10px;display:flex;gap:8px;">
+        <button class="btn btn-primary" onclick="guardarSalidaComb('${area}')">Guardar</button>
+        <button class="btn" onclick="window._combSalida['${area}'] = null; pintarCombustible('${area}')">Cancelar</button></div>
+    </div>`;
+  }
+  return `
+    <div style="margin-top:16px;padding-top:10px;border-top:1px solid var(--border);">
+      <p style="font-weight:600;font-size:calc(var(--t-sm) * var(--escala));margin:0 0 4px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        Salidas de combustible
+        ${puede && !f ? `<button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));"
+          onclick="abrirSalidaComb('${area}')" ${empezo ? "" : "disabled"}>Registrar salida</button>` : ""}</p>
+      <p style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));margin:0 0 8px;">
+        Lo que se entrega de la bodega de combustible. Baja el inventario del Control de combustible igual que
+        si la registrara el encargado, y allí queda dicho que se registró aquí.
+        ${empezo ? `<br>Hay ahora — ${hay}` : `<br><b>El control de combustible empieza el ${escaparHTML(s.inicio)}</b>: hasta entonces no se registran salidas.`}</p>
+      ${empezo ? form : ""}
+      ${(s.lista || []).length ? `<table>
+        <tr><th>Fecha</th><th>Combustible</th><th>Galones</th><th>De</th><th>Va a</th><th>Retira</th><th>Registró</th><th></th></tr>
+        ${s.lista.map(m => `<tr>
+          <td style="white-space:nowrap;">${escaparHTML(m.fecha)}</td>
+          <td>${escaparHTML((s.combustibles[m.combustible] || m.combustible))}</td>
+          <td><b>${gls(m.galones)}</b></td>
+          <td>${escaparHTML(s.lugares[m.lugar] || m.lugar)}</td>
+          <td>${escaparHTML(s.destinos[m.destino] || m.destino || "")}${m.unidad ? ` · <b>${escaparHTML(m.unidad)}</b>` : ""}${m.nota ? `<br><span style="color:var(--muted);">${escaparHTML(m.nota)}</span>` : ""}</td>
+          <td>${escaparHTML(m.retira || "—")}</td>
+          <td style="color:var(--muted);">${escaparHTML(m.creado_por || "—")}</td>
+          <td>${puede ? `<button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);"
+            onclick="borrarSalidaComb('${area}', ${m.id})">Borrar</button>` : ""}</td></tr>`).join("")}
+      </table>` : `<p class="empty" style="padding:6px 0;">No se registraron salidas aquí en esas fechas.</p>`}
+    </div>`;
+}
+
+async function guardarSalidaComb(area, confirmar = false) {
+  const a = COMB_AREAS[area];
+  const f = window._combSalida[area];
+  if (!f) return;
+  const r = await fetchAuth(`${API}${a.api}/salida`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({}, f, confirmar ? { confirmar: true } : {})) });
+  const j = await r.json().catch(() => ({}));
+  // SALE MÁS DE LO QUE HAY: se pregunta, no se bloquea (igual que en el Control).
+  if (r.status === 409) {
+    if (confirm((j.detail || "Sale más de lo que hay.") + "\n\n¿Registrarla igual?")) return guardarSalidaComb(area, true);
+    return;
+  }
+  if (!r.ok) { avisar(j.detail || "No se pudo registrar la salida", true); return; }
+  avisar("Salida registrada");
+  window._combSalida[area] = null;
+  await verCombustible({}, area);
+}
+
+async function borrarSalidaComb(area, id) {
+  if (!confirm("¿Borrar esta salida? Sus galones vuelven al inventario.")) return;
+  const r = await fetchAuth(`${API}${COMB_AREAS[area].api}/salida/${id}`, { method: "DELETE" });
+  if (!r.ok) { avisar((await r.json().catch(() => ({}))).detail || "No se pudo borrar", true); return; }
+  avisar("Salida borrada");
+  await verCombustible({}, area);
 }
 
 // La boleta nueva. Los cuatro renglones del papel vienen puestos para que llenarla sea
@@ -9531,7 +9661,8 @@ function cfCombForm() {
 
 function cfCombDetalle(m, d) {
   if (m.tipo === "entrada") return `Boleta ${escaparHTML(m.boleta_area_nombre || "")} n.º ${m.boleta_numero ?? "?"} · ${escaparHTML(m.producto || "")}`;
-  if (m.tipo === "salida") return `${escaparHTML(d.destinos[m.destino] || m.destino)}${m.unidad ? ` · <b>${escaparHTML(m.unidad)}</b>` : ""}${m.retira ? ` · retiró ${escaparHTML(m.retira)}` : ""}`;
+  if (m.tipo === "salida") return `${escaparHTML(d.destinos[m.destino] || m.destino)}${m.unidad ? ` · <b>${escaparHTML(m.unidad)}</b>` : ""}${m.retira ? ` · retiró ${escaparHTML(m.retira)}` : ""}${
+    m.area_nombre ? `<br><span class="badge badge-tour" title="La registró ese departamento desde su pantalla, no el encargado">registrada en ${escaparHTML(m.area_nombre)}</span>` : ""}`;
   if (m.tipo === "traslado") return `${escaparHTML(d.lugares[m.lugar])} → ${escaparHTML(d.lugares[m.lugar_destino] || "")}${m.retira ? ` · ${escaparHTML(m.retira)}` : ""}`;
   return `Contado ${cfGal(m.contado)}`;
 }
@@ -9587,7 +9718,7 @@ function cfComb() {
       <li><b>Se arranca:</b> el encargado carga el <b>inventario inicial</b>, lo que hay de verdad en Hacienda y en el Lodge el día que empieza el control.</li>
       <li><b>Se pide:</b> Transporte, Mantenimiento o Proveeduría hacen la boleta en su pantalla. Aparece abajo en <b>Boletas por recibir</b>; no suma nada todavía.</li>
       <li><b>Se aprueba al llegar:</b> el encargado toca <b>Recibir</b>, confirma los galones que llegaron de verdad y dónde quedaron (Hacienda o Lodge), y entra al saldo. <b>No entra</b> la cierra sin sumar (no llegó, se anuló).</li>
-      <li><b>Sale:</b> <b>Registrar salida</b> a botes, planta eléctrica, vehículos u otros, con cuál bote, planta o vehículo. El saldo baja en ese momento. Las plantas, vehículos y equipos se agregan o corrigen en <b>Catálogo → Combustible</b>.</li>
+      <li><b>Sale:</b> <b>Registrar salida</b> a botes, planta eléctrica, vehículos u otros, con cuál bote, planta o vehículo. El saldo baja en ese momento. Las plantas, vehículos y equipos se agregan o corrigen en <b>Catálogo → Combustible</b>. <b>Si el encargado no está</b>, Transporte, Mantenimiento y Proveeduría registran la salida desde su pantalla (cada una su combustible): baja el mismo saldo y en Movimientos dice «registrada en …».</li>
       <li><b>Se mueve o se cuenta:</b> <b>Traslado</b> entre Hacienda y el Lodge; <b>Conteo físico</b> deja el saldo en lo medido y anota la diferencia.</li>
       <li><b>Se ve en cada área:</b> en la lista de boletas de Transporte, Mantenimiento y Proveeduría, cada boleta dice en qué quedó: por recibir, recibida (cuánto y dónde) o no entró.</li>
       <li><b>Se corrige:</b> una boleta por recibir se <b>Edita</b> o se <b>Borra</b> desde su fila. Una que ya entró al saldo: primero <b>Anular recepción</b> en Movimientos. Un movimiento equivocado se <b>Borra</b>.</li>

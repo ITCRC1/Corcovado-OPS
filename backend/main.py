@@ -4112,7 +4112,58 @@ def _comb_listar(area, desde, hasta):
             "productos": cb.productos(conn, area=area),
             "renglones": list(cb.renglones_de(area)),
             "siguiente": cb.siguiente_numero(conn, area=area),
+            "salidas": _comb_salidas_de_area(conn, ci, area, desde, hasta),
         }
+    finally:
+        conn.close()
+
+
+def _comb_salidas_de_area(conn, ci, area, desde, hasta):
+    """Lo que la pantalla del área necesita para registrar salidas: sus salidas del
+    período, cuánto hay de SU combustible en cada lugar (para no sacar a ciegas) y las
+    listas del formulario. Ver ci.salida con `area`."""
+    combs = ci.combustibles_de_area(area)
+    s = ci.saldos(conn)
+    inicio = ci.fecha_inicio(conn)
+    hoy = reloj.hoy().isoformat()
+    return {
+        "lista": ci.movimientos(conn, desde=desde, hasta=hasta, area=area),
+        "saldos": {l: {k: s[l][k] for k in combs} for l in ci.LUGARES},
+        "combustibles": {k: ci.COMBUSTIBLES[k] for k in combs},
+        "lugares": ci.LUGARES,
+        "destinos": ci.DESTINOS,
+        "unidades": ci.unidades(conn),
+        "inicio": inicio,
+        "hoy": hoy,
+        "empezo": hoy >= inicio,
+    }
+
+
+def _comb_salida_area(area, payload, user):
+    """Registra una salida desde la pantalla del área. Igual que la del Control (409 si
+    sale más de lo que hay, para preguntar), pero sin ser el encargado y marcada con el
+    área. El permiso lo pone la ruta: el de escribir en esa área."""
+    import combustible_inventario as ci
+    conn = get_connection()
+    try:
+        return {"status": "ok", "resultado": ci.salida(
+            conn, payload, usuario=user.get("username"), area=area)}
+    except ci.FaltaConfirmar as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ci.MovimientoInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+def _comb_borrar_salida_area(area, mov_id):
+    """Borra una salida hecha por error desde su área: solo las que registró esa área."""
+    import combustible_inventario as ci
+    conn = get_connection()
+    try:
+        return {"status": "ok", "resultado": ci.borrar_mov(conn, mov_id, area=area)}
+    except ci.MovimientoInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
 
@@ -4185,6 +4236,41 @@ def _comb_editar(area, boleta_id, payload):
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
+
+
+# LAS SALIDAS DESDE CADA ÁREA (2026-12-31). Van antes de las rutas con {boleta_id} y de
+# las de reportes de Mantenimiento ({reporte_id}): «salida» caería en esas y daría 422.
+@app.post("/api/combustible/salida")
+def combustible_salida(payload: dict, user: dict = Depends(exige("transporte", escribir=True))):
+    return _comb_salida_area("transporte", payload, user)
+
+
+@app.delete("/api/combustible/salida/{mov_id}")
+def combustible_salida_borrar(mov_id: int,
+                              user: dict = Depends(exige("transporte", escribir=True))):
+    return _comb_borrar_salida_area("transporte", mov_id)
+
+
+@app.post("/api/mantenimiento/diesel/salida")
+def diesel_mant_salida(payload: dict, user: dict = Depends(exige("mantenimiento", escribir=True))):
+    return _comb_salida_area("mantenimiento", payload, user)
+
+
+@app.delete("/api/mantenimiento/diesel/salida/{mov_id}")
+def diesel_mant_salida_borrar(mov_id: int,
+                              user: dict = Depends(exige("mantenimiento", escribir=True))):
+    return _comb_borrar_salida_area("mantenimiento", mov_id)
+
+
+@app.post("/api/proveeduria/gasolina/salida")
+def gasolina_pv_salida(payload: dict, user: dict = Depends(exige("proveeduria", escribir=True))):
+    return _comb_salida_area("proveeduria", payload, user)
+
+
+@app.delete("/api/proveeduria/gasolina/salida/{mov_id}")
+def gasolina_pv_salida_borrar(mov_id: int,
+                              user: dict = Depends(exige("proveeduria", escribir=True))):
+    return _comb_borrar_salida_area("proveeduria", mov_id)
 
 
 @app.put("/api/combustible/{boleta_id}")

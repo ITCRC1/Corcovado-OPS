@@ -463,10 +463,27 @@ def _revisar_saldo(conn, lugar, comb, galones, confirmar):
         raise FaltaConfirmar(disponible, galones, lugar, comb)
 
 
-def salida(conn, datos, usuario=None):
-    """Sale combustible de un lugar hacia un destino: un bote, la planta, un vehículo."""
+def combustibles_de_area(area):
+    """Qué combustible registra cada área en sus salidas: el de sus boletas. Mantenimiento
+    pide diésel y Proveeduría gasolina; Transporte, los dos (botes y vehículos)."""
+    tipo = cb.AREAS[area]["tipo"]
+    return [tipo] if tipo else list(COMBUSTIBLES)
+
+
+def salida(conn, datos, usuario=None, area=None):
+    """Sale combustible de un lugar hacia un destino: un bote, la planta, un vehículo.
+
+    CON `area`, la registra el departamento desde su pantalla, sin ser el encargado (lo
+    pidió el lodge, 2026-12-31: «en caso que la persona principal no esté o no se dejen
+    de registrar salidas»). Es la misma salida —baja el mismo saldo— y queda marcada con
+    el área, para que el Control sepa de dónde vino. Cada área, solo su combustible.
+    """
     lugar = _lugar(datos.get("lugar"), "De dónde sale")
     comb = _combustible(datos.get("combustible"))
+    if area is not None and comb not in combustibles_de_area(area):
+        raise MovimientoInvalido(
+            f"Desde {cb.AREAS[area]['nombre']} se registran salidas de "
+            f"{COMBUSTIBLES[combustibles_de_area(area)[0]].lower()}.")
     galones = _galones(datos.get("galones"))
     destino = _texto(datos.get("destino")).lower()
     if destino not in DESTINOS:
@@ -490,9 +507,9 @@ def salida(conn, datos, usuario=None):
     _revisar_saldo(conn, lugar, comb, galones, datos.get("confirmar"))
     cur = conn.execute(
         "INSERT INTO comb_mov (fecha, tipo, combustible, galones, lugar, destino, unidad, "
-        "retira, nota, creado_por) VALUES (?, 'salida', ?, ?, ?, ?, ?, ?, ?, ?)",
+        "retira, nota, creado_por, area) VALUES (?, 'salida', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (fecha, comb, galones, lugar, destino, unidad, _texto(datos.get("retira")) or None,
-         _texto(datos.get("nota")) or None, usuario))
+         _texto(datos.get("nota")) or None, usuario, area))
     conn.commit()
     return {"id": cur.lastrowid, "saldo": saldos(conn)[lugar][comb]}
 
@@ -537,16 +554,22 @@ def conteo(conn, datos, usuario=None):
             "diferencia": diferencia}
 
 
-def borrar_mov(conn, mov_id):
+def borrar_mov(conn, mov_id, area=None):
     """Borra una salida, un traslado o un conteo hecho por error.
 
     LAS ENTRADAS NO: son de una boleta, y se deshacen anulando su recepción, que la
     devuelve a pendientes. Borrar solo el movimiento dejaría la boleta cerrada y sin
     nada en el saldo.
+
+    CON `area` (desde la pantalla de un departamento), solo una salida que registró ESA
+    área: ni la de otra, ni la del encargado, ni un conteo. Sin esto, el permiso de
+    Proveeduría alcanzaría para deshacer cualquier movimiento del inventario.
     """
-    m = conn.execute("SELECT tipo FROM comb_mov WHERE id = ?", (mov_id,)).fetchone()
-    if not m:
-        raise MovimientoInvalido("Ese movimiento no existe.")
+    m = conn.execute("SELECT tipo, area FROM comb_mov WHERE id = ?", (mov_id,)).fetchone()
+    if not m or (area is not None and (m["tipo"] != "salida" or m["area"] != area)):
+        raise MovimientoInvalido("Ese movimiento no existe." if not m or area is None else
+                                 "Desde aquí solo se borran las salidas registradas en esta "
+                                 "pantalla. Las demás, en el Control de combustible.")
     if m["tipo"] == "entrada":
         raise MovimientoInvalido("Una entrada se deshace anulando la recepción de su boleta.")
     conn.execute("DELETE FROM comb_mov WHERE id = ?", (mov_id,))
@@ -556,9 +579,13 @@ def borrar_mov(conn, mov_id):
 
 # ───────────────────────────── lo que se mira ─────────────────────────────
 
-def movimientos(conn, desde=None, hasta=None):
+def movimientos(conn, desde=None, hasta=None, area=None):
+    """Con `area`, solo las salidas que registró ese departamento (su pantalla)."""
     # Lo de antes del inicio no es del control: no se lista (no cuenta en el saldo).
     donde, params = ["m.fecha >= ?"], [fecha_inicio(conn)]
+    if area is not None:
+        donde.append("m.tipo = 'salida' AND m.area = ?")
+        params.append(area)
     if desde:
         donde.append("m.fecha >= ?")
         params.append(desde)
@@ -575,6 +602,9 @@ def movimientos(conn, desde=None, hasta=None):
         d = dict(r)
         d["boleta_area_nombre"] = (cb.AREAS.get(d["boleta_area"], {}).get("nombre")
                                    if d["boleta_area"] else None)
+        # Quién la registró, si no fue el Control: «registrada en Mantenimiento».
+        d["area_nombre"] = (cb.AREAS.get(d.get("area"), {}).get("nombre")
+                            if d.get("area") else None)
         salida.append(d)
     return salida
 

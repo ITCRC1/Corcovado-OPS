@@ -14,6 +14,7 @@ Lo que hay que fijar, siempre hasta el SALDO, que es lo unico que alguien mira:
   · La planta toma sus salidas, no todo el diesel de las boletas.
 """
 import datetime
+import json
 import os
 import sys
 
@@ -975,6 +976,154 @@ def el_catalogo_de_combustible(c):
              "la salida elige la planta de una lista")
 
 
+def las_areas_registran_salidas_sin_el_encargado(c):
+    """«COLOQUEMOS EN MANTENIMIENTO, TRANSPORTE Y PROVEEDURIA LA BOLETA DE SALIDA, Y QUE
+    ESAS SALIDAS CARGUEN Y MODIFIQUEN EL INVENTARIO... EN CASO QUE LA PERSONA PRINCIPAL NO
+    ESTE» (owner, 2026-12-31). Hasta el efecto: el saldo del Control baja y alli queda
+    dicho que la registro el area. Y las formas de esquivarlo: otro combustible, el
+    permiso en ver, borrar lo de otra area o lo del encargado."""
+    import main
+    import init_db
+    from fastapi import HTTPException
+    conn, cb, ci = _base()
+    enc = _usuario(conn, "bodeguera", '{"combustible": "escribir"}')
+    ci.fijar_encargado(conn, enc["id"])
+    ci.inventario_inicial(conn, {"lodge": {"diesel": "200", "gasolina": "100"}})
+    control = ci.salida(conn, {"lugar": "lodge", "combustible": "diesel", "galones": "10",
+                               "destino": "botes", "unidad": "CHULIN"}, usuario="bodeguera")["id"]
+    conn.close()
+    mant = {"id": 91, "username": "mecanico", "rol": "staff", "permisos_json": '{"mantenimiento": "escribir"}'}
+    prov = {"id": 92, "username": "proveedora", "rol": "staff", "permisos_json": '{"proveeduria": "escribir"}'}
+    trans = {"id": 93, "username": "capitan", "rol": "staff", "permisos_json": '{"transporte": "escribir"}'}
+
+    # MANTENIMIENTO SACA DIESEL PARA LA PLANTA sin ser el encargado.
+    r = main.diesel_mant_salida({"lugar": "lodge", "combustible": "diesel", "galones": "30",
+                                 "destino": "planta", "unidad": PLANTA, "retira": "Leo Prueba"}, user=mant)
+    c.igual(r["resultado"]["saldo"], 160, "Mantenimiento registra la salida y el saldo baja: 200 - 10 - 30")
+    cx = comun.conexion()
+    c.igual(ci.saldos(cx)["lodge"]["diesel"], 160, "es el MISMO saldo del Control")
+    mov = [m for m in ci.movimientos(cx) if m["id"] == r["resultado"]["id"]][0]
+    c.igual((mov["area"], mov["area_nombre"], mov["creado_por"]), ("mantenimiento", "Mantenimiento", "mecanico"),
+            "y en el Control queda dicho que la registro Mantenimiento, y quien")
+    c.igual([x["diesel"] for x in ci.por_destino(cx) if x["unidad"] == PLANTA], [30],
+            "y cuenta en las salidas por destino")
+    cx.close()
+
+    # CADA AREA, SU COMBUSTIBLE.
+    for llamada, que, dice in (
+            (lambda: main.diesel_mant_salida({"lugar": "lodge", "combustible": "gasolina", "galones": "1",
+                                              "destino": "otros", "unidad": "Motosierra"}, user=mant),
+             "Mantenimiento gasolina", "diésel"),
+            (lambda: main.gasolina_pv_salida({"lugar": "lodge", "combustible": "diesel", "galones": "1",
+                                              "destino": "vehiculos", "unidad": "Pickup"}, user=prov),
+             "Proveeduria diesel", "gasolina")):
+        try:
+            llamada()
+            c.cierto(False, f"{que} no deberia registrarse")
+        except HTTPException as e:
+            c.cierto(e.status_code == 400 and dice in e.detail, f"{que} se rechaza y dice que es {dice}")
+    main.combustible_salida({"lugar": "lodge", "combustible": "gasolina", "galones": "15",
+                             "destino": "botes", "unidad": "COATI"}, user=trans)
+    main.combustible_salida({"lugar": "lodge", "combustible": "diesel", "galones": "5",
+                             "destino": "botes", "unidad": "COATI"}, user=trans)
+    c.cierto(True, "Transporte registra diesel y gasolina")
+
+    # SALE MAS DE LO QUE HAY: se pregunta, igual que en el Control.
+    pv_sal = {"lugar": "lodge", "combustible": "gasolina", "galones": "90",
+              "destino": "vehiculos", "unidad": "Pickup Hilux"}
+    try:
+        main.gasolina_pv_salida(pv_sal, user=prov)
+        c.cierto(False, "sacar mas de lo que hay deberia preguntar")
+    except HTTPException as e:
+        c.igual(e.status_code, 409, "sacar mas de lo que hay contesta 409 para preguntar")
+    r = main.gasolina_pv_salida(dict(pv_sal, confirmar=True), user=prov)
+    c.igual(r["resultado"]["saldo"], -5, "confirmada, entra: 100 - 15 - 90")
+    try:
+        main.gasolina_pv_salida(dict(pv_sal, galones="1", fecha=(HOY - datetime.timedelta(days=40)).isoformat(),
+                                     confirmar=True), user=prov)
+        c.cierto(False, "una salida de antes del inicio no deberia entrar")
+    except HTTPException as e:
+        c.igual(e.status_code, 400, "desde el area tampoco se registra antes del inicio")
+
+    # LA PANTALLA DEL AREA: sus salidas y el saldo de SU combustible.
+    hasta = HOY.isoformat()
+    s = main.diesel_mant_listar(desde=INICIO_PRUEBA, hasta=hasta, user=mant)["salidas"]
+    c.igual([m["creado_por"] for m in s["lista"]], ["mecanico"], "Mantenimiento ve solo sus salidas")
+    c.igual((list(s["combustibles"]), s["saldos"]["lodge"], s["empezo"]), (["diesel"], {"diesel": 155}, True),
+            "y cuanto hay de diesel, que es lo suyo")
+    s = main.combustible_listar(desde=INICIO_PRUEBA, hasta=hasta, user=trans)["salidas"]
+    c.igual(sorted(s["combustibles"]), ["diesel", "gasolina"], "Transporte ve los dos combustibles")
+    c.igual(len(s["lista"]), 2, "y sus dos salidas, no la del encargado")
+
+    # BORRAR desde el area: solo lo suyo.
+    id_mant = main.diesel_mant_listar(desde=INICIO_PRUEBA, hasta=hasta, user=mant)["salidas"]["lista"][0]["id"]
+    id_prov = r["resultado"]["id"]
+    for mov_id, que in ((id_prov, "la de Proveeduria"), (control, "la del encargado")):
+        try:
+            main.diesel_mant_salida_borrar(mov_id, user=mant)
+            c.cierto(False, f"Mantenimiento no deberia borrar {que}")
+        except HTTPException as e:
+            c.igual(e.status_code, 400, f"Mantenimiento no borra {que}")
+    main.diesel_mant_salida_borrar(id_mant, user=mant)
+    cx = comun.conexion()
+    c.igual(ci.saldos(cx)["lodge"]["diesel"], 185, "borrar la suya devuelve sus 30 galones")
+    # El encargado sigue pudiendo deshacer lo que registro un area.
+    ci.borrar_mov(cx, id_prov)
+    c.igual(ci.saldos(cx)["lodge"]["gasolina"], 85, "y el encargado borra desde el Control la de un area")
+    cx.close()
+
+    # LA PUERTA: escribir en el area; mirar no alcanza, ni el permiso de otra area.
+    rutas = 0
+    for ruta in main.app.routes:
+        p = getattr(ruta, "path", "")
+        if "/salida" not in p or p.startswith("/api/controles-fin"):
+            continue
+        area = ("transporte" if p.startswith("/api/combustible") else
+                "mantenimiento" if p.startswith("/api/mantenimiento") else "proveeduria")
+        for dep in ruta.dependant.dependencies:
+            if dep.name != "user":
+                continue
+            rutas += 1
+            for permisos, debe in (({area: "escribir"}, True), ({area: "ver"}, False),
+                                   ({"combustible": "escribir"}, False)):
+                try:
+                    dep.call(user={"id": 1, "username": "x", "rol": "staff", "permisos_json": json.dumps(permisos)})
+                    abre = True
+                except HTTPException:
+                    abre = False
+                c.igual(abre, debe, f"{sorted(ruta.methods)} {p} con {permisos}")
+    c.igual(rutas, 6, "las seis rutas de salida de las areas pasan por la puerta de su area")
+
+    # UNA BASE DE ANTES no tiene la columna: la agrega el arranque sin perder movimientos.
+    cx = comun.conexion()
+    n = cx.execute("SELECT COUNT(*) FROM comb_mov").fetchone()[0]
+    cx.execute("ALTER TABLE comb_mov DROP COLUMN area")
+    cx.commit()
+    cx.close()
+    init_db.init_db(reset=False)
+    cx = comun.conexion()
+    c.cierto("area" in {r[1] for r in cx.execute("PRAGMA table_info(comb_mov)")},
+             "el arranque agrega la columna area a una base de antes")
+    c.igual(cx.execute("SELECT COUNT(*) FROM comb_mov").fetchone()[0], n, "sin perder movimientos")
+    cx.close()
+
+    # LA PANTALLA: el boton en las tres areas, el 409 se pregunta, y el Control lo dice.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        h = f.read()
+    def funcion(nombre):
+        t = h[h.find(nombre):]
+        return t[:t.find("\n}")]
+    c.cierto("abrirSalidaComb('${area}')" in funcion("function seccionCombustible("),
+             "la seccion de combustible de cada area tiene Registrar salida")
+    c.cierto("seccionSalidasComb(area, d.salidas, puede)" in funcion("function pintarCombustible("),
+             "y la lista del area dibuja sus salidas")
+    g = funcion("async function guardarSalidaComb(")
+    c.cierto("${a.api}/salida" in g and "r.status === 409" in g and "confirm(" in g,
+             "guardar va a la ruta del area y un 409 se pregunta")
+    c.cierto("registrada en ${escaparHTML(m.area_nombre)}" in funcion("function cfCombDetalle("),
+             "en el Control la salida dice en que area se registro")
+
+
 PRUEBAS = [
     una_solicitud_entra_al_saldo_cuando_llega,
     salidas_traslados_y_conteos_dejan_el_saldo_real,
@@ -988,6 +1137,7 @@ PRUEBAS = [
     la_base_ya_instalada_recibe_las_tablas,
     el_control_empieza_el_dia_de_inicio,
     el_catalogo_de_combustible,
+    las_areas_registran_salidas_sin_el_encargado,
 ]
 
 if __name__ == "__main__":
