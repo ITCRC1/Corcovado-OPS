@@ -159,8 +159,28 @@ def crear(conn, datos, usuario=None, area=AREA_DE_SIEMPRE):
     la suma por tipo contara boletas que no pidieron nada de ese producto.
     """
     area = _area(area)
-    tipo = AREAS[area]["tipo"]
     fecha = _texto(datos.get("fecha")) or reloj.hoy().isoformat()
+    lineas = _lineas_validas(datos, AREAS[area]["tipo"])
+
+    numero = siguiente_numero(conn, area)
+    cur = conn.execute(
+        """INSERT INTO comb_boleta (area, numero, fecha, solicitado_por, observaciones,
+               creado_por)
+           VALUES (?,?,?,?,?,?)""",
+        (area, numero, fecha, _texto(datos.get("solicitado_por")) or None,
+         _texto(datos.get("observaciones")) or None, usuario))
+    boleta_id = cur.lastrowid
+    for producto, cantidad, orden in lineas:
+        conn.execute(
+            "INSERT INTO comb_linea (boleta_id, producto, cantidad, orden) "
+            "VALUES (?,?,?,?)", (boleta_id, producto, cantidad, orden))
+    conn.commit()
+    return boleta(conn, boleta_id)
+
+
+def _lineas_validas(datos, tipo):
+    """Los renglones que se guardan: (producto, cantidad, orden). Uno solo para crear y
+    para editar, para que una boleta corregida pase por las mismas reglas que una nueva."""
     lineas = []
     for i, l in enumerate(datos.get("lineas") or []):
         producto = _texto(l.get("producto"))
@@ -185,15 +205,36 @@ def crear(conn, datos, usuario=None, area=AREA_DE_SIEMPRE):
     if not lineas:
         raise BoletaInvalida(
             "La boleta no pide nada: poné la cantidad de al menos un producto.")
+    return lineas
 
-    numero = siguiente_numero(conn, area)
-    cur = conn.execute(
-        """INSERT INTO comb_boleta (area, numero, fecha, solicitado_por, observaciones,
-               creado_por)
-           VALUES (?,?,?,?,?,?)""",
-        (area, numero, fecha, _texto(datos.get("solicitado_por")) or None,
-         _texto(datos.get("observaciones")) or None, usuario))
-    boleta_id = cur.lastrowid
+
+def editar(conn, boleta_id, datos, area=None):
+    """Corrige una boleta: fecha, quién pidió, observaciones y renglones.
+
+    EL NÚMERO NO CAMBIA: es el que está en el papel. Con `area`, solo una de esa área (la
+    misma regla que boleta()); sin ella —desde el Control de combustible— cualquiera, y
+    los renglones se validan con el combustible del área DE LA BOLETA.
+
+    UNA BOLETA QUE YA ENTRÓ AL INVENTARIO NO SE CORRIGE: sus galones ya están en el saldo,
+    y cambiarle los renglones dejaría el saldo contando lo que la boleta ya no dice. Se
+    anula la recepción primero, igual que para borrarla.
+    """
+    d = boleta(conn, boleta_id, area=area)
+    if not d:
+        raise BoletaInvalida("Esa boleta no existe.")
+    rec = conn.execute("SELECT estado FROM comb_recepcion WHERE boleta_id = ?",
+                       (boleta_id,)).fetchone()
+    if rec and rec["estado"] == "recibida":
+        raise BoletaInvalida(
+            f"La boleta {d['numero']} ya entró al inventario de combustible: el encargado "
+            f"tiene que anular la recepción en el Control de combustible antes de corregirla.")
+    lineas = _lineas_validas(datos, AREAS[_area(d["area"])]["tipo"])
+    fecha = _texto(datos.get("fecha")) or d["fecha"]
+    conn.execute(
+        "UPDATE comb_boleta SET fecha = ?, solicitado_por = ?, observaciones = ? WHERE id = ?",
+        (fecha, _texto(datos.get("solicitado_por")) or None,
+         _texto(datos.get("observaciones")) or None, boleta_id))
+    conn.execute("DELETE FROM comb_linea WHERE boleta_id = ?", (boleta_id,))
     for producto, cantidad, orden in lineas:
         conn.execute(
             "INSERT INTO comb_linea (boleta_id, producto, cantidad, orden) "

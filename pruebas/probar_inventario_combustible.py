@@ -407,7 +407,7 @@ def solo_el_encargado_mueve_el_inventario(c):
                     # «Ver como empleado»: un empleado tiene Controles financieros, no esto.
                     c.cierto(not abre(dep, admin, como_depto="0210"),
                              f"{r.path}: viendo como empleado no abre")
-    c.igual(rutas, 10, "las diez rutas del control pasan por esa puerta")
+    c.igual(rutas, 13, "las trece rutas del control pasan por esa puerta")
 
 
 def el_permiso_abre_solo_la_pestana(c):
@@ -518,6 +518,100 @@ def el_arranque_se_lo_da_a_administracion_una_vez(c):
             "quitado a mano, el siguiente arranque NO se lo devuelve")
 
 
+def una_boleta_pendiente_se_corrige_o_se_borra(c):
+    """«COMO ELIMINAR UNA BOLETA O EDITARLA» (owner, 2026-12-30). Desde su area y desde el
+    Control. Hasta el efecto: lo corregido es lo que entra al saldo. Y las formas de
+    esquivarlo: corregir una que ya entro, la de otra area, o sin ser el encargado."""
+    conn, cb, ci = _base()
+    import main
+    from fastapi import HTTPException
+    enc = _usuario(conn, "bodeguera", '{"combustible": "escribir"}')
+    mira = _usuario(conn, "mirona", '{"combustible": "ver"}')
+    ci.fijar_encargado(conn, enc["id"])
+    m = cb.crear(conn, {"fecha": AYER, "solicitado_por": "Noa Brenes", "lineas": [
+        {"producto": "Diesel pichinga 20 gls", "cantidad": "6"}]}, area="mantenimiento")
+    t = cb.crear(conn, {"fecha": AYER, "lineas": [
+        {"producto": "Gasolina regular pichinga 18 gls", "cantidad": "2"}]}, area="transporte")
+    conn.close()
+    mant = {"username": "m", "permisos_json": '{"mantenimiento": "escribir"}'}
+
+    # DESDE EL AREA: corregir la cantidad; el numero no cambia.
+    r = main.diesel_mant_editar(m["id"], {"fecha": AYER, "solicitado_por": "Noa Brenes",
+                                          "lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "4"}]},
+                                user=mant)
+    c.igual((r["boleta"]["numero"], r["boleta"]["lineas"][0]["cantidad"]), (m["numero"], 4),
+            "el area corrige su boleta y el numero sigue siendo el mismo")
+    for mal, que in (({"lineas": [{"producto": "Gasolina extra", "cantidad": "1"}]}, "gasolina en la de diesel"),
+                     ({"lineas": []}, "una boleta vacia")):
+        try:
+            main.diesel_mant_editar(m["id"], mal, user=mant)
+            c.cierto(False, f"no deberia poder guardarse {que}")
+        except HTTPException as e:
+            c.igual(e.status_code, 400, f"corregir no deja guardar {que}")
+    try:
+        main.diesel_mant_editar(t["id"], {"lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "1"}]}, user=mant)
+        c.cierto(False, "Mantenimiento no deberia corregir una boleta de Transporte")
+    except HTTPException as e:
+        c.igual(e.status_code, 400, "la boleta de otra area no se corrige desde aqui")
+
+    # DESDE EL CONTROL: solo el encargado corrige o borra; mirar no alcanza.
+    cuerpo = {"fecha": AYER, "lineas": [{"producto": "Gasolina regular pichinga 18 gls", "cantidad": "3"}]}
+    try:
+        main.comb_inv_editar_boleta(t["id"], cuerpo, user=mira)
+        c.cierto(False, "quien solo mira no deberia corregir")
+    except HTTPException as e:
+        c.igual(e.status_code, 403, "quien solo mira no corrige desde el control")
+    r = main.comb_inv_editar_boleta(t["id"], cuerpo, user=enc)
+    c.igual(r["resultado"]["lineas"][0]["cantidad"], 3, "el encargado corrige desde el control")
+    # Desde el control se valida con el combustible del area DE LA BOLETA.
+    try:
+        main.comb_inv_editar_boleta(m["id"], {"lineas": [{"producto": "Gasolina extra", "cantidad": "1"}]}, user=enc)
+        c.cierto(False, "desde el control no deberia entrar gasolina en la boleta de diesel")
+    except HTTPException as e:
+        c.igual(e.status_code, 400, "desde el control rige el combustible del area de la boleta")
+    c.cierto(main.comb_inv_pdf_boleta(t["id"], user=mira) is not None, "el PDF lo baja quien mira")
+
+    # HASTA EL SALDO: lo que entra es lo corregido (4 pichingas de 20 = 80), no lo de antes.
+    main.comb_inv_recibir(m["id"], {"lugar": "lodge"}, user=enc)
+    cx = comun.conexion()
+    c.igual(ci.saldos(cx)["lodge"]["diesel"], 80, "al recibirla entra lo corregido: 80 y no 120")
+    cx.close()
+    # LA FORMA DE ESQUIVARLO: corregir o borrar una que ya entro al saldo.
+    for llamada, que in ((lambda: main.diesel_mant_editar(m["id"], {"lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "9"}]}, user=mant), "corregirla desde el area"),
+                         (lambda: main.comb_inv_editar_boleta(m["id"], {"lineas": [{"producto": "Diesel pichinga 20 gls", "cantidad": "9"}]}, user=enc), "corregirla desde el control"),
+                         (lambda: main.comb_inv_borrar_boleta(m["id"], user=enc), "borrarla desde el control")):
+        try:
+            llamada()
+            c.cierto(False, f"una boleta que ya entro no deberia dejar {que}")
+        except HTTPException as e:
+            c.cierto(e.status_code == 400 and "anular la recepción" in e.detail,
+                     f"ya recibida no deja {que}, y dice que hay que anular la recepcion")
+    cx = comun.conexion()
+    c.igual(ci.saldos(cx)["lodge"]["diesel"], 80, "y el saldo sigue igual")
+    cx.close()
+
+    # Borrar una pendiente desde el control: sale de la lista y no deja nada colgando.
+    try:
+        main.comb_inv_borrar_boleta(t["id"], user=mira)
+        c.cierto(False, "quien solo mira no deberia borrar")
+    except HTTPException as e:
+        c.igual(e.status_code, 403, "quien solo mira no borra")
+    main.comb_inv_borrar_boleta(t["id"], user=enc)
+    cx = comun.conexion()
+    c.cierto(cb.boleta(cx, t["id"]) is None, "el encargado borra una pendiente desde el control")
+    c.igual([b["id"] for b in ci.pendientes(cx)], [], "y ya no espera para entrar")
+    cx.close()
+
+    # LA PANTALLA DEL AREA tiene su boton de corregir, con el mismo formulario.
+    with open(os.path.join(RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        h = f.read()
+    c.cierto('onclick="editarBoletaComb(${b.id}, \'${area}\')">Editar</button>' in h,
+             "la lista de boletas del area tiene Editar")
+    g = h[h.find("async function guardarBoletaComb("):]
+    g = g[:g.find("\n}")]
+    c.cierto('method: ed ? "PUT" : "POST"' in g, "y corregir manda PUT con el mismo formulario")
+
+
 def la_planta_toma_sus_salidas_y_no_todo_el_diesel(c):
     """ANTES, el diesel de planta contaba como comprado TODO el diesel de las boletas,
     tambien el de Transporte, que va a los botes. Desde el control, lo que entra al tanque
@@ -567,7 +661,7 @@ def el_control_vive_en_controles_financieros(c):
     rutas = {getattr(r, "path", "") for r in main.app.routes}
     for ruta in ("", "/encargado", "/recibir/{boleta_id}", "/sin-ingreso/{boleta_id}",
                  "/cerrar-anteriores", "/recepcion/{boleta_id}", "/salida", "/traslado",
-                 "/conteo", "/mov/{mov_id}"):
+                 "/conteo", "/mov/{mov_id}", "/boleta/{boleta_id}", "/boleta/{boleta_id}/pdf"):
         c.cierto("/api/controles-fin/combustible" + ruta in rutas, f"existe la ruta combustible{ruta}")
     post = p[p.find("async function cfCombPost("):]
     post = post[:post.find("\n}")]
@@ -575,7 +669,15 @@ def el_control_vive_en_controles_financieros(c):
              "un 409 se pregunta y se reenvia con confirmar")
     comb = p[p.find("function cfComb() {"):]
     comb = comb[:comb.find("\n}")]
-    c.cierto("${soy ? `<div class=\"filterbar\"" in comb, "los botones de registrar son solo del encargado")
+    # LOS BOTONES SE VEN SIEMPRE (owner, 2026-12-30: «no veo cómo hacer una salida»), y
+    # para quien no es el encargado salen apagados con el motivo. Se SIGUE exigiendo en el
+    # servidor (solo_el_encargado_mueve_el_inventario): esto es solo que se vean.
+    for boton in ("cfCombAbrir('salida')\" ${apagado}", "cfCombAbrir('recibir', ${b.id})\" ${apagado}",
+                  "cfCombEditarBoleta(${b.id})\" ${apagado}", "cfCombBorrar(${m.id})\" ${apagado}"):
+        c.cierto(boton in comb, f"el boton {boton.split('(')[0]} se ve, apagado para quien no es el encargado")
+    c.cierto('const apagado = soy ? "" : `disabled title=' in comb, "apagado = deshabilitado y con el motivo")
+    c.cierto("¿Cómo funciona?" in comb and "Se aprueba al llegar" in comb, "el recorrido esta explicado")
+    c.cierto("Nombrarme encargado" in comb, "quien administra puede nombrarse de un toque")
     c.cierto("negativos ?" in comb, "un saldo negativo se avisa")
     # BORRAR UNA BOLETA dice el motivo del rechazo: es lo que lleva a anular la recepcion.
     bor = p[p.find("async function borrarBoletaComb("):]
@@ -608,6 +710,7 @@ PRUEBAS = [
     solo_el_encargado_mueve_el_inventario,
     el_permiso_abre_solo_la_pestana,
     el_arranque_se_lo_da_a_administracion_una_vez,
+    una_boleta_pendiente_se_corrige_o_se_borra,
     la_planta_toma_sus_salidas_y_no_todo_el_diesel,
     el_control_vive_en_controles_financieros,
     la_base_ya_instalada_recibe_las_tablas,

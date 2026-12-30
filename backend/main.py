@@ -4166,6 +4166,37 @@ def _comb_borrar(area, boleta_id):
         conn.close()
 
 
+def _comb_editar(area, boleta_id, payload):
+    """Corrige una boleta sin cambiarle el número. Con área, solo una de esa área (ver
+    cb.editar); con None, la del Control de combustible."""
+    import combustible as cb
+    conn = get_connection()
+    try:
+        return {"status": "ok", "boleta": cb.editar(conn, boleta_id, payload, area=area)}
+    except cb.BoletaInvalida as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.put("/api/combustible/{boleta_id}")
+def combustible_editar(boleta_id: int, payload: dict,
+                       user: dict = Depends(exige("transporte", escribir=True))):
+    return _comb_editar("transporte", boleta_id, payload)
+
+
+@app.put("/api/mantenimiento/diesel/{boleta_id}")
+def diesel_mant_editar(boleta_id: int, payload: dict,
+                       user: dict = Depends(exige("mantenimiento", escribir=True))):
+    return _comb_editar("mantenimiento", boleta_id, payload)
+
+
+@app.put("/api/proveeduria/gasolina/{boleta_id}")
+def gasolina_pv_editar(boleta_id: int, payload: dict,
+                       user: dict = Depends(exige("proveeduria", escribir=True))):
+    return _comb_editar("proveeduria", boleta_id, payload)
+
+
 @app.get("/api/combustible")
 def combustible_listar(desde: str = None, hasta: str = None,
                        user: dict = Depends(exige("transporte"))):
@@ -4320,6 +4351,8 @@ def comb_inv_ver(desde: str = None, hasta: str = None,
             "por_destino": ci.por_destino(conn, desde, hasta),
             "encargado": ci.encargado(conn),
             "soy_encargado": ci.es_encargado(conn, user),
+            # Quién mira: para que quien administra pueda nombrarse a sí mismo de un toque.
+            "yo": user.get("id"),
             "es_admin": admin,
             "candidatos": ci.candidatos(conn) if admin else [],
             "unidades": ci.unidades(conn),
@@ -4394,6 +4427,49 @@ def comb_inv_conteo(payload: dict, user: dict = Depends(exige_combustible())):
 @app.delete("/api/controles-fin/combustible/mov/{mov_id}")
 def comb_inv_borrar(mov_id: int, user: dict = Depends(exige_combustible())):
     return _comb_mover(user, lambda conn, ci: ci.borrar_mov(conn, mov_id))
+
+
+# LAS BOLETAS DESDE EL CONTROL. El encargado corrige o borra una boleta pendiente sin ir
+# a la pantalla del área que la pidió (lo pidió el lodge: «cómo eliminar una boleta o
+# editarla»). Mismas reglas que desde el área —cb.editar y cb.borrar—: una que ya entró
+# al saldo no se toca hasta anular la recepción.
+
+def _comb_boleta_del_control(conn, ci, boleta_id, accion):
+    import combustible as cb
+    d = cb.boleta(conn, boleta_id)
+    if not d:
+        raise ci.MovimientoInvalido("Esa boleta no existe.")
+    try:
+        return accion(cb, d)
+    except cb.BoletaInvalida as e:
+        raise ci.MovimientoInvalido(str(e))
+
+
+@app.put("/api/controles-fin/combustible/boleta/{boleta_id}")
+def comb_inv_editar_boleta(boleta_id: int, payload: dict,
+                           user: dict = Depends(exige_combustible())):
+    return _comb_mover(user, lambda conn, ci: _comb_boleta_del_control(
+        conn, ci, boleta_id, lambda cb, d: cb.editar(conn, boleta_id, payload)))
+
+
+@app.delete("/api/controles-fin/combustible/boleta/{boleta_id}")
+def comb_inv_borrar_boleta(boleta_id: int, user: dict = Depends(exige_combustible())):
+    return _comb_mover(user, lambda conn, ci: _comb_boleta_del_control(
+        conn, ci, boleta_id, lambda cb, d: cb.borrar(conn, boleta_id, area=d["area"])))
+
+
+@app.get("/api/controles-fin/combustible/boleta/{boleta_id}/pdf")
+def comb_inv_pdf_boleta(boleta_id: int, user: dict = Depends(exige_combustible())):
+    """El PDF de cualquier boleta: mirarla no es moverla, así que no pide ser encargado."""
+    import combustible as cb
+    conn = get_connection()
+    try:
+        d = cb.boleta(conn, boleta_id)
+    finally:
+        conn.close()
+    if not d:
+        raise HTTPException(status_code=404, detail="Esa boleta no existe")
+    return _comb_pdf(d["area"], boleta_id)
 
 
 # ---------------------------------------------------------------------------

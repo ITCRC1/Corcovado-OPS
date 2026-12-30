@@ -5683,7 +5683,9 @@ function pintarCombustible(area = "transporte") {
             <td style="white-space:nowrap;">
               <button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));"
                 onclick="bajarBoletaComb(${b.id}, ${b.numero}, '${area}')">PDF</button>
-              ${puede ? `<button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));
+              ${puede ? `<button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));"
+                 onclick="editarBoletaComb(${b.id}, '${area}')">Editar</button>
+                 <button class="btn" style="padding:1px 8px;font-size:calc(var(--t-xs) * var(--escala));
                  color:var(--warn-text);" onclick="borrarBoletaComb(${b.id}, ${b.numero}, '${area}')"
                  >Borrar</button>` : ""}
             </td>
@@ -5695,48 +5697,54 @@ function pintarCombustible(area = "transporte") {
 // La boleta nueva. Los cuatro renglones del papel vienen puestos para que llenarla sea
 // escribir cuatro números — y se puede agregar otro, como el que en el papel aparece
 // escrito a mano con lapicero.
-function nuevaBoletaComb(area = "transporte") {
+// EDITAR USA EL MISMO FORMULARIO (lo pidió el lodge: «cómo editar una boleta»). `ed` es
+// la boleta a corregir —{id, numero, fecha, solicitado_por, observaciones, lineas}—, la
+// ruta adonde mandar el cambio y qué hacer después; sin `ed`, es una boleta nueva.
+function nuevaBoletaComb(area = "transporte", ed = null) {
   const a = COMB_AREAS[area];
   const d = window._combData[area] || {};
   // La lista de reserva (COMB_AREAS) es para cuando la API todavía no contestó.
   const renglones = (d.renglones || []).length ? d.renglones : a.renglones;
-  window._combLineas = renglones.map(p => ({ producto: p, cantidad: "" }));
+  window._combLineas = ed
+    ? ed.lineas.map(l => ({ producto: l.producto, cantidad: String(l.cantidad) }))
+    : renglones.map(p => ({ producto: p, cantidad: "" }));
   // De qué área es la boleta abierta: guardarla tiene que ir a SU ruta, con su permiso.
   window._combArea = area;
+  window._combEditar = ed;
 
   const fondo = document.createElement("div");
   fondo.className = "modal-fondo"; fondo.id = "modal-comb";
   fondo.onclick = (e) => { if (e.target === fondo) fondo.remove(); };
   fondo.innerHTML = `<div class="modal-caja" style="max-width:560px;">
     <div class="modal-encabezado">
-      <div><p class="title">Solicitud de producto · ${escaparHTML(a.titulo)}</p>
-        <p class="subtitle">Boleta nº ${d.siguiente || ""} · se baja en PDF para
-          imprimirla y firmarla</p></div>
+      <div><p class="title">${ed ? "Corregir la boleta" : "Solicitud de producto"} · ${escaparHTML(a.titulo)}</p>
+        <p class="subtitle">${ed ? `Boleta nº ${ed.numero} · el número no cambia`
+          : `Boleta nº ${d.siguiente || ""} · se baja en PDF para imprimirla y firmarla`}</p></div>
       <button class="btn" onclick="document.getElementById('modal-comb').remove()">Cerrar</button>
     </div>
     <div class="modal-cuerpo">
-      <datalist id="comb-l-prod">${(d.productos || []).map(
+      <datalist id="comb-l-prod">${(d.productos || (ed ? a.renglones : [])).map(
         p => `<option value="${escaparAtributo(p)}">`).join("")}</datalist>
       <div style="display:flex;gap:9px;flex-wrap:wrap;align-items:flex-end;">
         <label style="font-size:calc(var(--t-sm) * var(--escala));">Fecha
-          <input type="date" id="comb-fecha" value="${hoyISO()}"
+          <input type="date" id="comb-fecha" value="${escaparAtributo(ed ? ed.fecha : hoyISO())}"
                  style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:4px 7px;"></label>
         <label style="font-size:calc(var(--t-sm) * var(--escala));flex:1;min-width:180px;">Solicitado por
-          <input id="comb-quien" placeholder="nombre de quien pide"
+          <input id="comb-quien" placeholder="nombre de quien pide" value="${escaparAtributo(ed ? ed.solicitado_por || "" : "")}"
                  style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:4px 7px;width:100%;"></label>
       </div>
       <div id="comb-lineas" style="margin-top:10px;"></div>
       <button class="btn" style="padding:2px 9px;font-size:calc(var(--t-sm) * var(--escala));margin-top:6px;"
         onclick="agregarLineaComb()">+ Otro producto</button>
       <label style="font-size:calc(var(--t-sm) * var(--escala));display:block;margin-top:10px;">Observaciones
-        <input id="comb-obs" placeholder="opcional"
+        <input id="comb-obs" placeholder="opcional" value="${escaparAtributo(ed ? ed.observaciones || "" : "")}"
                style="font:inherit;font-size:calc(var(--t-sm) * var(--escala));padding:4px 7px;width:100%;"></label>
       <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:9px 0 0;">
         Los renglones sin cantidad no entran en la boleta, igual que en el papel.
         ${a.solo ? `<br>${escaparHTML(a.solo)}` : ""}</p>
       <p style="margin:13px 0 0;">
         <button class="btn btn-primary" onclick="guardarBoletaComb()">
-          Crear y bajar el PDF</button>
+          ${ed ? "Guardar los cambios" : "Crear y bajar el PDF"}</button>
       </p>
     </div></div>`;
   document.body.appendChild(fondo);
@@ -5773,16 +5781,24 @@ function quitarLineaComb(i) {
 
 async function guardarBoletaComb() {
   const area = window._combArea || "transporte";
+  const ed = window._combEditar;
   const v = (id) => (document.getElementById(id) || {}).value || "";
-  const res = await fetchAuth(`${API}${COMB_AREAS[area].api}`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
+  const res = await fetchAuth(ed ? ed.url : `${API}${COMB_AREAS[area].api}`, {
+    method: ed ? "PUT" : "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       fecha: v("comb-fecha"), solicitado_por: v("comb-quien"),
       observaciones: v("comb-obs"), lineas: window._combLineas,
     }),
   });
   if (!res.ok) {
-    avisar((await res.json().catch(() => ({}))).detail || "No se pudo crear", true);
+    avisar((await res.json().catch(() => ({}))).detail || (ed ? "No se pudo guardar" : "No se pudo crear"), true);
+    return;
+  }
+  if (ed) {
+    document.getElementById("modal-comb")?.remove();
+    window._combEditar = null;
+    avisar(`Boleta ${ed.numero} corregida`);
+    if (ed.alGuardar) await ed.alGuardar();
     return;
   }
   const b = (await res.json()).boleta;
@@ -5804,6 +5820,15 @@ async function bajarBoletaComb(id, numero, area = "transporte") {
   a.download = `${area_.archivo}_${numero}.pdf`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+// Corregir una boleta desde la pantalla de su área. Si ya entró al inventario el servidor
+// lo rechaza y dice por qué: hay que anular la recepción en el Control de combustible.
+function editarBoletaComb(id, area = "transporte") {
+  const b = ((window._combData[area] || {}).boletas || []).find(x => x.id === id);
+  if (!b) return;
+  nuevaBoletaComb(area, { ...b, url: `${API}${COMB_AREAS[area].api}/${id}`,
+                          alGuardar: () => verCombustible({}, area) });
 }
 
 async function borrarBoletaComb(id, numero, area = "transporte") {
@@ -9371,10 +9396,38 @@ async function cfCombBorrar(id) {
     await cfCombRecargar();
 }
 
-async function cfCombEncargado() {
-  const v = (document.getElementById("comb-inv-enc") || {}).value || "";
+async function cfCombEncargado(id) {
+  const v = id != null ? String(id) : (document.getElementById("comb-inv-enc") || {}).value || "";
   const j = await cfCombPost(`${API}/api/controles-fin/combustible/encargado`, { usuario_id: v || null });
   if (j) { avisar(j.encargado ? `Encargado: ${j.encargado.nombre}` : "Sin encargado"); await cfCombRecargar(); }
+}
+
+// LAS BOLETAS PENDIENTES, DESDE EL CONTROL: corregirlas, borrarlas o bajar su PDF sin ir a
+// la pantalla del área (lo pidió el lodge). Corregir usa el mismo formulario del área.
+function cfCombEditarBoleta(id) {
+  const b = (window._cf.comb.datos.pendientes || []).find(x => x.id === id);
+  if (!b) return;
+  nuevaBoletaComb(b.area, { ...b, url: `${API}/api/controles-fin/combustible/boleta/${id}`,
+                            alGuardar: cfCombRecargar });
+}
+
+async function cfCombBorrarBoleta(id, numero, area) {
+  if (!confirm(`Se borra la boleta ${numero} de ${area}.\n\nEl número NO se reutiliza: si ya `
+               + "se imprimió y se entregó, esa hoja sigue existiendo fuera del sistema.\n\n¿Borrarla?")) return;
+  if (await cfCombPost(`${API}/api/controles-fin/combustible/boleta/${id}`, null, "DELETE")) {
+    avisar(`Boleta ${numero} borrada`);
+    await cfCombRecargar();
+  }
+}
+
+async function cfCombPdfBoleta(id, numero, area) {
+  const res = await fetchAuth(`${API}/api/controles-fin/combustible/boleta/${id}/pdf`);
+  if (!res.ok) { avisar("No se pudo generar el PDF", true); return; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = `${(COMB_AREAS[area] || {}).archivo || "Combustible"}_${numero}.pdf`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
 // Un campo del formulario: lo que muestra sale de c.form y lo que se escribe vuelve ahí.
@@ -9459,15 +9512,38 @@ function cfComb() {
   const negativos = Object.values(d.saldos).some(x => Object.values(x).some(v => v < 0));
 
   // QUIÉN REGISTRA. Uno solo, lo nombra quien administra.
+  //
+  // Owner, 2026-12-30: «no veo cómo hacer una salida, ni el proceso de aprobación, ni cómo
+  // eliminar o editar una boleta». Los botones existían, pero solo se DIBUJABAN para el
+  // encargado, y sin encargado nombrado la pantalla no decía qué faltaba. Ahora se ven
+  // siempre —apagados, con el motivo, para quien no es el encargado— y arriba se explica
+  // el recorrido.
   const enc = d.encargado;
+  const puedoSerlo = (d.candidatos || []).some(u => u.id === d.yo);
+  const motivo = soy ? "" : enc
+    ? `Solo ${enc.nombre}, el encargado de combustible, registra.`
+    : "Todavía no hay encargado de combustible: lo nombra quien administra.";
   let cab = enc
     ? `<p class="subtitle" style="margin:0 0 10px;">Registra los movimientos: <b>${escaparHTML(enc.nombre)}</b>${soy ? " (vos)" : ""}${enc.activo ? "" : " · <span style='color:var(--danger-text);'>usuario desactivado</span>"}. Los demás pueden mirar.</p>`
-    : cfCaja("amarillo", `Todavía no hay encargado de combustible, así que nadie puede registrar movimientos. ${d.es_admin ? "Elegilo acá abajo." : "Lo nombra quien administra."}`);
+    : cfCaja("amarillo", `<b>Falta nombrar al encargado de combustible.</b> Hasta que haya uno, nadie puede recibir boletas ni registrar salidas.
+        ${d.es_admin ? (puedoSerlo ? "Podés nombrarte a vos o elegir a otra persona acá abajo." : "Elegilo acá abajo.") : "Lo nombra quien administra."}`);
   if (d.es_admin) cab += `<div class="filterbar" style="margin:0 0 14px;"><span style="color:var(--muted);">Encargado:</span>
       <select id="comb-inv-enc"><option value="">— nadie —</option>${(d.candidatos || []).map(u =>
         `<option value="${u.id}" ${enc && enc.id === u.id ? "selected" : ""}>${escaparHTML(u.nombre)} (${escaparHTML(u.username)})</option>`).join("")}</select>
       <button class="btn" onclick="cfCombEncargado()">Guardar</button>
+      ${puedoSerlo && !soy ? `<button class="btn btn-primary" onclick="cfCombEncargado(${d.yo})">Nombrarme encargado</button>` : ""}
       <span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">Solo aparecen usuarios con el permiso «Control de combustible» en modificar (se da en Usuarios).</span></div>`;
+
+  // EL RECORRIDO, a la vista: lo que antes había que adivinar.
+  cab += `<details class="detail-panel" style="margin:0 0 14px;padding:10px 14px;" ${enc ? "" : "open"}>
+    <summary style="cursor:pointer;font-weight:600;">¿Cómo funciona?</summary>
+    <ol style="margin:8px 0 0;padding-left:20px;line-height:1.55;font-size:calc(var(--t-sm) * var(--escala));">
+      <li><b>Se pide:</b> Transporte, Mantenimiento o Proveeduría hacen la boleta en su pantalla. Aparece abajo en <b>Boletas por recibir</b>; no suma nada todavía.</li>
+      <li><b>Se aprueba al llegar:</b> el encargado toca <b>Recibir</b>, confirma los galones que llegaron de verdad y dónde quedaron (Hacienda o Lodge), y entra al saldo. <b>No entra</b> la cierra sin sumar (no llegó, se anuló).</li>
+      <li><b>Sale:</b> <b>Registrar salida</b> a botes, planta eléctrica, vehículos u otros, con cuál bote o vehículo. El saldo baja en ese momento.</li>
+      <li><b>Se mueve o se cuenta:</b> <b>Traslado</b> entre Hacienda y el Lodge; <b>Conteo físico</b> deja el saldo en lo medido y anota la diferencia.</li>
+      <li><b>Se corrige:</b> una boleta por recibir se <b>Edita</b> o se <b>Borra</b> desde su fila. Una que ya entró al saldo: primero <b>Anular recepción</b> en Movimientos. Un movimiento equivocado se <b>Borra</b>.</li>
+    </ol></details>`;
 
   // LOS SALDOS: lo disponible de verdad, en cada lugar y de cada combustible.
   const cont = d.ultimos_conteos || {};
@@ -9478,6 +9554,8 @@ function cfComb() {
   })).join("");
   const total = (k) => Object.keys(L).reduce((a, l) => a + d.saldos[l][k], 0);
 
+  // Apagado y con el motivo al pasar el dedo: el botón se ve, así se sabe que existe.
+  const apagado = soy ? "" : `disabled title="${escaparAtributo(motivo)}"`;
   const pend = d.pendientes || [];
   const tablaPend = !pend.length ? `<p class="subtitle">No hay boletas esperando.</p>` : `
     <table style="${CF_TABLA}"><tr><th style="${CF_THL}">Área</th><th style="${CF_THL}">N.º</th><th style="${CF_THL}">Fecha</th>
@@ -9487,8 +9565,12 @@ function cfComb() {
       <td style="${CF_TDL}white-space:nowrap;">${escaparHTML(b.fecha)}</td>
       <td style="${CF_TDL}">${b.lineas.map(l => `${escaparHTML(l.producto)} <b>${l.cantidad}</b>${l.galones != null ? ` <span style="color:var(--muted);">(${cfGal(l.galones)})</span>` : ""}`).join("<br>")}</td>
       <td style="${CF_TDL}">${escaparHTML(b.solicitado_por || "—")}</td>
-      <td style="${CF_TDL}white-space:nowrap;">${soy ? `<button class="btn btn-primary" style="padding:1px 9px;" onclick="cfCombAbrir('recibir', ${b.id})">Recibir</button>
-        <button class="btn" style="padding:1px 9px;" onclick="cfCombSinIngreso(${b.id}, ${b.numero})">No entra</button>` : ""}</td></tr>`).join("")}
+      <td style="${CF_TDL}white-space:nowrap;">
+        <button class="btn btn-primary" style="padding:1px 9px;" onclick="cfCombAbrir('recibir', ${b.id})" ${apagado}>Recibir</button>
+        <button class="btn" style="padding:1px 9px;" onclick="cfCombSinIngreso(${b.id}, ${b.numero})" ${apagado}>No entra</button>
+        <button class="btn" style="padding:1px 9px;" onclick="cfCombEditarBoleta(${b.id})" ${apagado}>Editar</button>
+        <button class="btn" style="padding:1px 9px;color:var(--warn-text);" onclick="cfCombBorrarBoleta(${b.id}, ${b.numero}, '${escaparAtributo(b.area_nombre)}')" ${apagado}>Borrar</button>
+        <button class="btn" style="padding:1px 9px;" onclick="cfCombPdfBoleta(${b.id}, ${b.numero}, '${escaparAtributo(b.area)}')" title="Bajar la boleta en PDF">PDF</button></td></tr>`).join("")}
     </table>
     ${soy ? `<div class="filterbar" style="margin:8px 0 0;font-size:calc(var(--t-xs) * var(--escala));">
       <span style="color:var(--muted);">Para empezar: cerrar sin ingreso las anteriores al</span>
@@ -9515,9 +9597,9 @@ function cfComb() {
       <td style="${CF_TD}">${signo(m)}</td><td style="${CF_TDL}">${escaparHTML(L[m.lugar] || m.lugar)}</td>
       <td style="${CF_TDL}">${cfCombDetalle(m, d)}${m.nota ? `<br><span style="color:var(--muted);">${escaparHTML(m.nota)}</span>` : ""}</td>
       <td style="${CF_TDL}">${escaparHTML(m.creado_por || "—")}</td>
-      <td style="${CF_TDL}white-space:nowrap;">${!soy ? "" : m.tipo === "entrada"
-        ? `<button class="btn" style="padding:1px 8px;" onclick="cfCombAnular(${m.boleta_id}, ${m.boleta_numero ?? 0})" title="La boleta vuelve a «por recibir»">Anular recepción</button>`
-        : `<button class="btn" style="padding:1px 8px;color:var(--warn-text);" onclick="cfCombBorrar(${m.id})">Borrar</button>`}</td></tr>`).join("")}
+      <td style="${CF_TDL}white-space:nowrap;">${m.tipo === "entrada"
+        ? `<button class="btn" style="padding:1px 8px;" onclick="cfCombAnular(${m.boleta_id}, ${m.boleta_numero ?? 0})" ${soy ? 'title="La boleta vuelve a «por recibir»"' : apagado}>Anular recepción</button>`
+        : `<button class="btn" style="padding:1px 8px;color:var(--warn-text);" onclick="cfCombBorrar(${m.id})" ${apagado}>Borrar</button>`}</td></tr>`).join("")}
     </table>`;
 
   const h = (t) => `<p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:20px 0 8px;">${t}</p>`;
@@ -9525,10 +9607,11 @@ function cfComb() {
     <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(175px,1fr));">${tarjetas}</div>
     <p class="subtitle" style="margin:6px 0 12px;">Total disponible: <b>${cfGal(total("diesel"))}</b> de diésel · <b>${cfGal(total("gasolina"))}</b> de gasolina.</p>
     ${negativos ? cfCaja("rojo", "Un saldo en negativo quiere decir que salió combustible que no tiene entrada: falta recibir una boleta, o hacer un conteo físico.") : ""}
-    ${soy ? `<div class="filterbar" style="margin:0 0 14px;">
-      <button class="btn btn-primary" onclick="cfCombAbrir('salida')">Registrar salida</button>
-      <button class="btn" onclick="cfCombAbrir('traslado')">Traslado Hacienda ↔ Lodge</button>
-      <button class="btn" onclick="cfCombAbrir('conteo')">Conteo físico</button></div>` : ""}
+    <div class="filterbar" style="margin:0 0 14px;">
+      <button class="btn btn-primary" onclick="cfCombAbrir('salida')" ${apagado}>Registrar salida</button>
+      <button class="btn" onclick="cfCombAbrir('traslado')" ${apagado}>Traslado Hacienda ↔ Lodge</button>
+      <button class="btn" onclick="cfCombAbrir('conteo')" ${apagado}>Conteo físico</button>
+      ${soy ? "" : `<span style="color:var(--muted);font-size:calc(var(--t-xs) * var(--escala));">${escaparHTML(motivo)}</span>`}</div>
     ${cfCombForm()}
     ${h(`Boletas por recibir${pend.length ? ` (${pend.length})` : ""}`)}
     <p class="subtitle" style="margin:0 0 8px;">Las solicitudes de Transporte, Mantenimiento y Proveeduría. Una solicitud no es combustible en bodega: entra al saldo cuando el encargado confirma que llegó, con lo que llegó.</p>
