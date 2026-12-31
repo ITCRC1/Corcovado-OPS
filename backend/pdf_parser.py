@@ -90,7 +90,33 @@ ARRIVAL_DATE_HEADER_RE = re.compile(r"^Arrival Date\s+(\d{2}-\d{2}-\d{2})")
 
 # Números de vuelo: el PDF los escribe de varias formas ("RZ1054", "RZ 1056",
 # "Sansa 1054", "Flight RZ1054@13:00"). Se normalizan a formato "RZ1054".
-VUELO_RE = re.compile(r"\b(?:RZ|SANSA)\s?(\d{3,4})\b", re.IGNORECASE)
+#
+# ENTRE LA AEROLÍNEA Y EL NÚMERO PUEDE IR TEXTO, y no se leía. Lo reportó el lodge con
+# la nota de un grupo de cinco cuartos (29-12 al 01-01): «SALIDA: Via Drake Sansa flight
+# #5771@11:30». El punto y la hora salían bien y el vuelo quedaba VACÍO —sin dar ningún
+# error—, porque el patrón pedía el número pegado a «Sansa». Se admiten las palabras de
+# en medio que se escriben de verdad: «flight», «vuelo», «#», «No.», «Nº», un guion.
+_ENTRE_AEROLINEA_Y_NUMERO = (r"(?:[ \t]*(?:flights?|flt|vuelos?)\.?)?"
+                             r"(?:[ \t]*(?:n[oº°]\.?|num\.?|number|n[uú]mero|#))?"
+                             r"[ \t]*-?[ \t]*")
+# Y lo que viene detrás no puede ser una marca de hora: «vuelo 1130 am» es una hora.
+_NO_ES_HORA = r"(?![ \t]*(?:[ap]\.?[ \t]?m\b|h(?:rs?|s)?\b))"
+VUELO_RE = re.compile(r"\b(?:RZ|SANSA)" + _ENTRE_AEROLINEA_Y_NUMERO + r"(\d{3,4})\b"
+                      + _NO_ES_HORA, re.IGNORECASE)
+# «flight #5771» sin nombrar la aerolínea. A la pista de Drake el vuelo de línea es de
+# Sansa (RZ), así que se lee como tal — SALVO que la nota nombre otra aerolínea: ahí
+# ponerle «RZ» sería inventar un vuelo que no existe, y es mejor dejarlo vacío para que
+# alguien lo mire. El charter se decide antes (ver vuelo_de).
+VUELO_SUELTO_RE = re.compile(r"\b(?:flights?|flt|vuelos?)\.?"
+                             r"(?:[ \t]*(?:n[oº°]\.?|num\.?|number|n[uú]mero|#))?"
+                             r"[ \t]*-?[ \t]*(\d{3,4})\b" + _NO_ES_HORA, re.IGNORECASE)
+# Con el nombre completo: «Copa» a secas es también Copa de Árbol, un sitio de recogida.
+_OTRAS_AEROLINEAS = re.compile(r"\b(?:skyway|green\s+airways|aerobell|carmonair|"
+                               r"nature\s+air|avianca|copa\s+airlines|volaris|"
+                               r"united\s+airlines|american\s+airlines|delta\s+air\w*|"
+                               r"jetblue|alaska\s+airlines|spirit\s+airlines|southwest|"
+                               r"iberia|lufthansa|klm|air\s+canada|westjet|condor|"
+                               r"edelweiss|british\s+airways)\b", re.IGNORECASE)
 
 # Las horas vienen escritas de muchas formas: "13:00", "3:00 p.m.", "3:00PM",
 # "08:35", "2:20 PM". Se capturan todas y se normalizan a "3:00 p.m." / "8:35 a.m."
@@ -746,7 +772,13 @@ def vuelo_de(texto):
     m = VUELO_RE.search(str(texto))
     if m:
         return normalizar_vuelo(m)
-    return VUELO_CHARTER if es_un_charter(texto) else None
+    if es_un_charter(texto):
+        return VUELO_CHARTER
+    # «flight #5771» a secas: es de Sansa, si no se nombra otra aerolínea.
+    m = VUELO_SUELTO_RE.search(str(texto))
+    if m and not _OTRAS_AEROLINEAS.search(str(texto)):
+        return normalizar_vuelo(m)
+    return None
 
 
 def punto_de(texto):

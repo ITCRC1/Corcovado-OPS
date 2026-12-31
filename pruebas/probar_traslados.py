@@ -2440,6 +2440,109 @@ def el_vuelo_charter_se_trata_como_un_vuelo(c):
             .get("vuelo_entrada"), "RZ1070", "el vuelo de linea sigue igual")
 
 
+def el_vuelo_con_texto_entre_la_aerolinea_y_el_numero_se_lee(c):
+    """LO REPORTO EL LODGE con la nota de un grupo de cinco cuartos (29-12 al 01-01):
+
+        ENTRADA: Via Drake Charter 11:15
+        SALIDA: Via Drake Sansa flight #5771@11:30
+
+    El punto y las dos horas salian bien y el vuelo de salida quedaba VACIO, sin ningun
+    error: el patron pedia el numero pegado a «Sansa», y aqui entre los dos va «flight #».
+    Se lleva hasta el final —el lector, el bloque de transporte de Opera, el itinerario
+    del huesped— y por el camino de las reservas QUE YA ESTAN en la base: el arreglo
+    tiene que llegarles solo en la siguiente sincronizacion, sin tocar nada a mano.
+    Y se prueba como NO debe leerse: un vuelo de otra aerolinea no se vuelve de Sansa, y
+    una hora no se vuelve un numero de vuelo."""
+    base_limpia().close()
+    import contextlib
+    import io
+    import importer
+    import itinerario
+    import loader
+    import opera_mapeo
+    import opera_sync
+    import pdf_parser
+
+    # LA NOTA, TAL CUAL.
+    nota = ("ENTRADA: Via Drake Charter 11:15\nSALIDA: Via Drake Sansa flight #5771@11:30\n"
+            "---------------------------------\n")
+    leido = pdf_parser.leer_texto_de_reserva(nota)
+    c.igual((leido.get("punto_entrada"), leido.get("vuelo_entrada"), leido.get("hora_vuelo_entrada")),
+            ("Drake", "CHARTER", "11:15 a.m."), "la llegada: Drake, charter, 11:15")
+    c.igual((leido.get("punto_salida"), leido.get("vuelo_salida"), leido.get("hora_vuelo_salida")),
+            ("Drake", "RZ5771", "11:30 a.m."), "la salida: Drake, RZ5771, 11:30")
+
+    # LAS OTRAS FORMAS de escribir lo mismo, y las de siempre, que no se pueden romper.
+    for texto, vuelo in (("Sansa flight #5771", "RZ5771"), ("Sansa #5771", "RZ5771"),
+                         ("Sansa Flight No. 5771", "RZ5771"), ("RZ-5771", "RZ5771"),
+                         ("RZ #1070", "RZ1070"), ("Sansa vuelo nº 1052", "RZ1052"),
+                         ("flight #5771", "RZ5771"), ("Vuelo 1068", "RZ1068"),
+                         ("Via Drake Sansa RZ1069 @2: 45 PM", "RZ1069"),
+                         ("SANSA Flight RZ1118 a las 11: 00 a.m", "RZ1118"),
+                         ("Via Drake Sansa @RZ1071 1PM", "RZ1071"), ("Drake rz 1071 1 pm", "RZ1071"),
+                         ("SANSA RZ 5771", "RZ5771"), ("Charter flight 1234", "CHARTER")):
+        c.igual(pdf_parser.vuelo_de(texto), vuelo, f"«{texto}» -> {vuelo}")
+    # LO QUE NO: inventar un vuelo es peor que dejarlo vacio para que alguien lo mire.
+    for texto in ("Skyway flight 1234", "vuelo 1130 am", "flight 1130 hrs", "Via Drake 1130",
+                  "Via Drake #5771", "Via Drake @11:30"):
+        c.igual(pdf_parser.vuelo_de(texto), None, f"«{texto}» no es un vuelo de Sansa")
+
+    # DESDE EL BLOQUE DE TRANSPORTE DE OPERA, el otro camino por donde llega.
+    cruda = {"reservationIdList": [{"type": "Confirmation", "id": "720301"}],
+             "roomStay": {"arrivalDate": "2026-12-29", "departureDate": "2027-01-01"},
+             "reservationTransportation": {
+                 "arrivalTransportation": {"description": "Via Drake Charter 11:15"},
+                 "departureTransportation": {"description": "Via Drake Sansa flight #5771@11:30"}}}
+    m = opera_mapeo.mapear(cruda)
+    c.igual((m["punto_salida"], m["vuelo_salida"]), ("Drake", "RZ5771"),
+            "Opera: la salida trae su vuelo")
+    c.cierto(str(m["hora_vuelo_salida"] or "").startswith("11:30"), "y su hora")
+    c.igual(m["vuelo_entrada"], "CHARTER", "y la llegada su charter")
+
+    # LAS RESERVAS QUE YA ESTAN: se guardaron con el lector viejo, o sea sin vuelo. El
+    # ciclo de Opera relee todo y firma lo que SALE de las reglas (opera_sync.huella_de):
+    # con el lector corregido la firma cambia y la reserva se reescribe sola.
+    def ciclo(r):
+        """Un ciclo de la sincronizacion: armar el lote, quitar lo que no cambio, cargar."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            lote = importer.build_review_batch_desde_reservas([dict(r)])
+            saltadas = opera_sync._quitar_lo_que_no_cambio(lote)
+            loader.load_batch(lote, fuente_pdf="Opera Cloud prueba",
+                              marcar_ausentes_como_canceladas=False,
+                              manda_en=comun.MANDA_OPERA, vistas_por_la_fuente=[dict(r)])
+        return saltadas
+    def guardado():
+        conn = conexion()
+        try:
+            f = conn.execute("SELECT vuelo_entrada, vuelo_salida, substr(hora_vuelo_salida, 1, 5) "
+                             "FROM reserva WHERE conf_no = '720301'").fetchone()
+            return tuple(f) if f else None
+        finally:
+            conn.close()
+    nueva = reserva("720301", "08", "29-12-26", "01-01-27",
+                    **{k: m[k] for k in ("punto_entrada", "punto_salida", "vuelo_entrada",
+                                         "vuelo_salida", "hora_vuelo_entrada", "hora_vuelo_salida",
+                                         "punto_entrada_sin_confirmar", "punto_salida_sin_confirmar")})
+    vieja = dict(nueva, vuelo_entrada=None, vuelo_salida=None)
+    ciclo(vieja)
+    c.igual(guardado(), (None, None, "11:30"), "asi quedo con el lector viejo: sin vuelos")
+    c.igual(ciclo(vieja), 1, "(y un ciclo sin cambios no la reescribe: la firma es la misma)")
+    c.igual(ciclo(nueva), 0, "con el lector corregido la firma cambia y la reserva NO se salta")
+    c.igual(guardado(), ("CHARTER", "RZ5771", "11:30"),
+            "la reserva existente queda corregida en la siguiente sincronizacion")
+
+    # HASTA EL PAPEL DEL HUESPED: la salida lleva su vuelo y no queda aviso pendiente.
+    conn = conexion()
+    try:
+        filas, avisos = itinerario.construir_itinerario(itinerario.datos_de_reserva(conn, "720301"))
+    finally:
+        conn.close()
+    texto = " ".join(str(v) for f in filas for v in f.values())
+    c.cierto("Flight: RZ5771" in texto, "el itinerario escribe el vuelo de salida: RZ5771")
+    c.cierto("Flight: CHARTER" in texto, "y el charter de llegada")
+    c.cierto(not any("número de vuelo" in a for a in avisos), "sin aviso de vuelo pendiente")
+
+
 def el_bote_externo_se_puede_elegir_en_transporte(c):
     """LO REPORTO EL LODGE: «en asignar botes no aparece EXTERNO a pesar de que esta en el
     catalogo como una opcion».
@@ -2511,6 +2614,7 @@ def el_bote_externo_se_puede_elegir_en_transporte(c):
 
 PRUEBAS = [
     el_vuelo_charter_se_trata_como_un_vuelo,
+    el_vuelo_con_texto_entre_la_aerolinea_y_el_numero_se_lee,
     el_bote_externo_se_puede_elegir_en_transporte,
     la_hora_que_solo_trae_otra_habitacion_del_grupo_se_comparte,
     un_vuelo_sin_hora_legible_se_avisa,
