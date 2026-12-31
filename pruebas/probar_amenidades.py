@@ -1015,6 +1015,240 @@ def toda_columna_nueva_esta_en_las_dos_rutas(c):
             "toda columna del INSERT esta repartida en COLUMNAS_POR_AREA")
 
 
+def la_cena_privada_lleva_su_lugar(c):
+    """Lo pidio el lodge (2026-12-31): «se estan habilitando varios lugares distintos
+    para las cenas». Cada cena privada lleva DONDE se monta, elegido de un catalogo.
+
+    Lo que se paga si falla no es una pantalla fea: es la mesa montada en el lugar
+    equivocado. Por eso la prueba llega hasta el final: el lugar tiene que sobrevivir a
+    la siguiente sincronizacion con Opera (que borra y regenera las amenidades) y salir
+    donde lo lee quien monta la mesa: Restaurantes y la hoja de cocina del dia.
+    """
+    import datetime
+    import json
+    import main
+    import restaurantes as rest
+    import init_db
+    from fastapi import HTTPException
+
+    conn = comun.base_limpia()
+    hoy = datetime.date.today()
+
+    def ddmmyy(d):
+        return f"{d.day:02d}-{d.month:02d}-{str(d.year)[2:]}"
+
+    # LA SIEMBRA: solo Bar el Bosque. No se inventan nombres de sitios.
+    c.igual([(l["nombre"], l["activo"]) for l in rest.lugares_de_cena(conn)],
+            [("Bar el Bosque", 1)], "la base nace con un solo lugar: Bar el Bosque")
+    bosque = rest.lugares_de_cena(conn)[0]["id"]
+
+    r = dict(comun.reserva(690900, "12", ddmmyy(hoy - datetime.timedelta(days=1)),
+                           ddmmyy(hoy + datetime.timedelta(days=3)), adl=2,
+                           estado="EN CASA"),
+             notas="Cena privada 2 pax para el aniversario. Alergia al mani.")
+    comun.cargar([r], vistas=[r])
+
+    def fila(like):
+        return conn.execute(f"""SELECT * FROM amenidad_tarea WHERE conf_no = '690900'
+                                 AND amenidad {like} ORDER BY id LIMIT 1""").fetchone()
+    cena = fila("LIKE '%rivad%'")
+    otra = fila("NOT LIKE '%rivad%'")
+    c.cierto(cena is not None and otra is not None, "la reserva trae cena privada y otra amenidad")
+    if cena is None or otra is None:
+        conn.close()
+        return
+    c.igual(cena["lugar"], None, "la cena llega del reporte sin lugar: el reporte no lo sabe")
+
+    def falla(f, *a, contiene=""):
+        try:
+            f(*a)
+            return False
+        except rest.LugarInvalido as e:
+            return contiene in str(e)
+
+    # SOLO DEL CATALOGO, y solo a las cenas privadas.
+    TERRAZA = "Terraza del Río"
+    c.cierto(falla(rest.poner_lugar_de_cena, conn, cena["id"], TERRAZA, contiene="catálogo"),
+             "un lugar que no esta en el catalogo no se acepta")
+    c.cierto(falla(rest.poner_lugar_de_cena, conn, otra["id"], "Bar el Bosque",
+                   contiene="cenas privadas"),
+             "a una amenidad que no es cena privada no se le pone lugar")
+    c.igual(fila("NOT LIKE '%rivad%'")["lugar"], None, "y no se le guardo nada")
+
+    terraza = rest.guardar_lugar_de_cena(conn, "  Terraza   del Río ")
+    c.igual(conn.execute("SELECT nombre FROM cena_lugar WHERE id = ?", (terraza,)).fetchone()[0],
+            TERRAZA, "el nombre se guarda sin los espacios de mas")
+    # Repetido con otra caja y TILDE en mayuscula: LOWER() de SQLite no la baja.
+    c.cierto(falla(rest.guardar_lugar_de_cena, conn, "TERRAZA DEL RÍO", contiene="Ya existe"),
+             "el mismo lugar en mayusculas (con tilde) no entra dos veces")
+    c.cierto(falla(rest.guardar_lugar_de_cena, conn, "   ", contiene="Falta"),
+             "un nombre vacio no entra")
+    c.cierto(falla(rest.guardar_lugar_de_cena, conn, "x" * 61, contiene="largo"),
+             "un nombre larguisimo no entra")
+
+    c.igual(rest.poner_lugar_de_cena(conn, cena["id"], TERRAZA), TERRAZA,
+            "con el lugar ya en el catalogo, la cena lo toma")
+    c.igual((fila("LIKE '%rivad%'")["lugar"], fila("LIKE '%rivad%'")["editado_a_mano"]),
+            (TERRAZA, 1), "queda guardado y marcado como trabajo de una persona")
+
+    # LO IMPORTANTE: LA SIGUIENTE SINCRONIZACION BORRA Y REGENERA LAS AMENIDADES.
+    comun.cargar([r], vistas=[r])
+    cenas = conn.execute("""SELECT lugar FROM amenidad_tarea WHERE conf_no = '690900'
+                             AND amenidad LIKE '%rivad%'""").fetchall()
+    c.igual([x["lugar"] for x in cenas], [TERRAZA],
+            "despues de volver a cargar la reserva, la cena sigue en su lugar (y es una sola)")
+
+    # Y LA MISMA CENA VISTA ANTES POR LA OTRA FUENTE (el PDF): la fila se hereda.
+    conn.execute("""UPDATE amenidad_tarea SET origen = 'PDF-prueba'
+                     WHERE conf_no = '690900' AND amenidad LIKE '%rivad%'""")
+    conn.commit()
+    comun.cargar([r], vistas=[r])
+    cenas = conn.execute("""SELECT lugar FROM amenidad_tarea WHERE conf_no = '690900'
+                             AND amenidad LIKE '%rivad%'""").fetchall()
+    c.igual([x["lugar"] for x in cenas], [TERRAZA],
+            "si la cena venia de la otra fuente, se adopta con su lugar y queda una sola")
+    cena = fila("LIKE '%rivad%'")
+
+    # RENOMBRAR ARRASTRA LAS CENAS: corregir una errata no deja cenas con el nombre viejo.
+    rest.guardar_lugar_de_cena(conn, "Terraza del río (muelle)", terraza)
+    c.igual(fila("LIKE '%rivad%'")["lugar"], "Terraza del río (muelle)",
+            "al renombrar el lugar, la cena lo sigue")
+    c.cierto(falla(rest.guardar_lugar_de_cena, conn, "bar EL bosque", terraza, contiene="Ya existe"),
+             "renombrar a un nombre que ya tiene otro lugar no se puede")
+    rest.guardar_lugar_de_cena(conn, "Terraza del Río", terraza)
+    c.igual(fila("LIKE '%rivad%'")["lugar"], TERRAZA, "y de vuelta")
+
+    # APAGAR LO SACA DEL SELECTOR SIN CAMBIARSELO A LA CENA QUE YA LO TIENE.
+    rest.estado_lugar_de_cena(conn, terraza, False)
+    c.igual([l["nombre"] for l in rest.lugares_de_cena(conn, solo_activos=True)],
+            ["Bar el Bosque"], "apagado, ya no sale en la lista para elegir")
+    c.igual(fila("LIKE '%rivad%'")["lugar"], TERRAZA, "pero la cena que lo tenia lo conserva")
+    c.igual(rest.poner_lugar_de_cena(conn, cena["id"], TERRAZA), TERRAZA,
+            "y guardar la cena con el lugar que ya tenia no falla")
+    rest.poner_lugar_de_cena(conn, cena["id"], "Bar el Bosque")
+    c.cierto(falla(rest.poner_lugar_de_cena, conn, cena["id"], TERRAZA, contiene="catálogo"),
+             "una vez cambiada, el lugar apagado ya no se puede volver a elegir")
+    c.igual(rest.poner_lugar_de_cena(conn, cena["id"], ""), None, "vacio quita el lugar")
+    c.igual(fila("LIKE '%rivad%'")["lugar"], None, "y queda sin lugar")
+    rest.estado_lugar_de_cena(conn, terraza, True)
+    c.cierto(falla(rest.estado_lugar_de_cena, conn, 99999, True, contiene="no existe"),
+             "encender un lugar que no existe avisa")
+
+    # DONDE SE LEE: Amenidades, Restaurantes y la hoja de cocina del dia.
+    noche = hoy + datetime.timedelta(days=1)
+    rest.poner_lugar_de_cena(conn, cena["id"], TERRAZA)
+    conn.execute("UPDATE amenidad_tarea SET fecha = ?, area_responsable = 'Cocina' WHERE id = ?",
+                 (noche.isoformat(), cena["id"]))
+    conn.commit()
+    editor = {"id": 1, "username": "prueba", "rol": "admin", "permisos_json": "{}"}
+    lista = main.listar_amenidades(desde=None, hasta=None, estado=None, user=editor)
+    en_lista = [a for a in lista if a.get("id") == cena["id"]]
+    c.igual([a.get("lugar") for a in en_lista], [TERRAZA], "Amenidades devuelve el lugar de la cena")
+    c.igual([p.get("lugar") for p in rest.info_cenas_privadas(conn, noche.isoformat())],
+            [TERRAZA], "Restaurantes → Actividades especiales recibe el lugar esa noche")
+    cocina = [x for x in main._datos_del_resumen(noche.isoformat())["restricciones_cocina"]
+              if x["conf_no"] == "690900" and "rivad" in x["amenidad"]]
+    c.igual([x.get("lugar") for x in cocina], [TERRAZA], "y la hoja de cocina de esa noche tambien")
+
+    # LAS RUTAS, Y QUIEN PASA POR CADA PUERTA.
+    def usuario(permisos):
+        return {"id": 2, "username": "x", "rol": "staff", "permisos_json": json.dumps(permisos)}
+    nadie = usuario({})
+    casos = {
+        ("POST", "/api/amenidades/{amenidad_id}/lugar"): [
+            ({"amenidades": "escribir"}, True), ({"restaurantes": "escribir"}, True),
+            ({"amenidades": "ver"}, False), ({"catalogo": "escribir"}, False), ({}, False)],
+        ("GET", "/api/catalogo/cena-lugares"): [
+            ({"catalogo": "ver"}, True), ({"amenidades": "ver"}, True),
+            ({"restaurantes": "ver"}, True), ({"tours": "escribir"}, False), ({}, False)],
+        ("POST", "/api/catalogo/cena-lugares"): [
+            ({"catalogo": "escribir"}, True), ({"catalogo": "ver"}, False),
+            ({"amenidades": "escribir"}, False)],
+        ("POST", "/api/catalogo/cena-lugares/{lugar_id}/editar"): [
+            ({"catalogo": "escribir"}, True), ({"amenidades": "escribir"}, False)],
+        ("POST", "/api/catalogo/cena-lugares/{lugar_id}/estado"): [
+            ({"catalogo": "escribir"}, True), ({"restaurantes": "escribir"}, False)],
+    }
+    vistas_rutas = 0
+    for ruta in main.app.routes:
+        for metodo in getattr(ruta, "methods", None) or ():
+            clave = (metodo, getattr(ruta, "path", ""))
+            if clave not in casos:
+                continue
+            vistas_rutas += 1
+            dep = next(d for d in ruta.dependant.dependencies if d.name == "user")
+            for permisos, debe in casos[clave]:
+                try:
+                    dep.call(user=usuario(permisos))
+                    abre = True
+                except HTTPException:
+                    abre = False
+                c.igual(abre, debe, f"{metodo} {clave[1]} con {permisos}")
+    c.igual(vistas_rutas, len(casos), "las cinco rutas existen")
+    try:
+        main.cambiar_lugar_cena(cena["id"], {"lugar": "Playa inventada"}, user=nadie)
+        c.cierto(False, "un lugar fuera del catalogo no deberia entrar por la ruta")
+    except HTTPException as e:
+        c.cierto(e.status_code == 400 and "catálogo" in e.detail, "la ruta contesta 400 con el motivo")
+    c.igual(main.cambiar_lugar_cena(cena["id"], {"lugar": "Bar el Bosque"}, user=nadie)["lugar"],
+            "Bar el Bosque", "y por la ruta se guarda")
+    try:
+        main.cena_lugar_agregar({"nombre": "BAR EL BOSQUE"}, user=nadie)
+        c.cierto(False, "un repetido no deberia entrar por la ruta del catalogo")
+    except HTTPException as e:
+        c.igual(e.status_code, 400, "el catalogo contesta 400 al repetido")
+    c.igual(len(main.cena_lugares(user=nadie)), 2, "el catalogo devuelve los dos lugares")
+    conn.close()
+
+    # LA SIEMBRA ES UNA VEZ: borrar Bar el Bosque no lo hace volver en el siguiente arranque.
+    conn = comun.base_limpia()
+    conn.execute("DELETE FROM cena_lugar")
+    conn.commit()
+    conn.close()
+    init_db.init_db(reset=False)
+    conn = init_db.get_connection()
+    c.igual(conn.execute("SELECT COUNT(*) FROM cena_lugar").fetchone()[0], 0,
+            "lo que se borra a mano no vuelve en el siguiente arranque")
+
+    # MIGRACION SOBRE UNA BASE VIEJA: sin la columna ni la tabla ni la marca.
+    conn.execute("ALTER TABLE amenidad_tarea DROP COLUMN lugar")
+    conn.execute("DROP TABLE cena_lugar")
+    conn.execute("DELETE FROM sistema_meta WHERE clave = 'cena_lugares_sembrados'")
+    conn.commit()
+    conn.close()
+    init_db.init_db(reset=False)
+    conn = init_db.get_connection()
+    c.cierto("lugar" in {x[1] for x in conn.execute("PRAGMA table_info(amenidad_tarea)")},
+             "la base vieja recibe la columna lugar al arrancar")
+    c.igual([x[0] for x in conn.execute("SELECT nombre FROM cena_lugar")], ["Bar el Bosque"],
+            "y el catalogo con Bar el Bosque")
+    conn.close()
+
+    # LA PANTALLA.
+    with open(os.path.join(comun.RAIZ, "frontend", "index.html"), encoding="utf-8") as f:
+        h = f.read()
+    def funcion(nombre):
+        t = h[h.find(nombre):]
+        return t[:t.find("\n}")]
+    c.cierto("guardarLugarCena(" in funcion("function lugarCenaAmenidad"),
+             "Amenidades: la cena privada tiene el selector de lugar")
+    c.cierto("lugarCenaAmenidad(a)" in funcion("function celdaFechaAmenidad"),
+             "y va en la celda de la noche, para quien puede escribir y quien solo mira")
+    c.igual(funcion("function celdaFechaAmenidad").count("lugarCenaAmenidad(a)"), 2,
+            "en las dos ramas de la celda")
+    c.cierto("/api/catalogo/cena-lugares" in funcion("async function loadAmenidades"),
+             "Amenidades carga la lista de lugares")
+    c.cierto("/lugar`" in funcion("async function guardarLugarCena"),
+             "y guarda por la ruta del lugar")
+    c.cierto('id="cat-cena-lugar"' in h and "cargarCatalogoCenaLugares();" in funcion("function loadCatalogoAdmin"),
+             "Catalogo: tiene la seccion de lugares de cena privada")
+    c.cierto('puedeEscribir("catalogo")' in funcion("async function cargarCatalogoCenaLugares"),
+             "y solo quien escribe en Catalogo ve los botones")
+    c.cierto("<th>Lugar</th>" in h and "p.lugar" in h,
+             "Restaurantes: la tabla de cenas privadas tiene la columna Lugar")
+    c.cierto("x.lugar" in h, "la hoja de cocina muestra el lugar")
+
+
 PRUEBAS = [
     se_reconocen_las_tres_formas_reales,
     las_bebidas_NO_son_una_amenidad,
@@ -1060,6 +1294,7 @@ PRUEBAS = [
     el_catalogo_y_los_patrones_no_se_desincronizan,
     las_bebidas_y_la_cortesia_LLEGAN_A_LA_BASE,
     toda_columna_nueva_esta_en_las_dos_rutas,
+    la_cena_privada_lleva_su_lugar,
 ]
 
 

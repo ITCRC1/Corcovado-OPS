@@ -227,7 +227,7 @@ def _guardar_amenidades(cur, r, llegada_iso, origen="PDF"):
 
     trabajo_previo = {}
     for prev in cur.execute(
-        """SELECT id, amenidad, fecha, detalle, tarea, estado, editado_a_mano, oculta
+        """SELECT id, amenidad, fecha, detalle, tarea, estado, editado_a_mano, oculta, lugar
            FROM amenidad_tarea WHERE conf_no = ? AND origen = ? ORDER BY id""",
         (r["conf_no"], origen),
     ).fetchall():
@@ -304,6 +304,8 @@ def _guardar_amenidades(cur, r, llegada_iso, origen="PDF"):
         estado = "PENDIENTE"
         editado = 0
         oculta = 0
+        # Dónde se monta la cena privada: el reporte no lo sabe nunca, lo pone recepción.
+        lugar = None
         # Lo que recepción ya había hecho sobre esta misma amenidad manda sobre lo que
         # dice el reporte: el reporte no sabe qué noche se acordó la cena, ni que la
         # alergia resultó ser también a la lactosa, ni que la cuna ya está puesta.
@@ -318,6 +320,7 @@ def _guardar_amenidades(cur, r, llegada_iso, origen="PDF"):
                 fecha = p["fecha"]
                 detalle = p["detalle"]
                 tarea = p["tarea"] or tarea
+                lugar = p["lugar"]
                 # Los departamentos que recepción le puso a mano. El catálogo solo sabe
                 # de uno; si alguien decidió que esto también le toca a cocina, el
                 # reporte no tiene por qué deshacerlo.
@@ -339,7 +342,7 @@ def _guardar_amenidades(cur, r, llegada_iso, origen="PDF"):
         # recepción o de cocina, y el principio de no pisarlo sigue mandando. En ese caso
         # se hereda aquí abajo, igual que si fuera de esta misma fuente.
         gemela = cur.execute(
-            """SELECT id, estado, editado_a_mano, oculta, fecha, detalle, tarea
+            """SELECT id, estado, editado_a_mano, oculta, fecha, detalle, tarea, lugar
                FROM amenidad_tarea
                WHERE conf_no = ? AND amenidad = ? AND origen <> ?
                ORDER BY id LIMIT 1""",
@@ -355,6 +358,7 @@ def _guardar_amenidades(cur, r, llegada_iso, origen="PDF"):
                     fecha = gemela["fecha"]
                     detalle = gemela["detalle"]
                     tarea = gemela["tarea"] or tarea
+                    lugar = gemela["lugar"]
                     areas_previas = [(x["area"], x["estado"]) for x in cur.execute(
                         "SELECT area, estado FROM amenidad_area WHERE amenidad_id = ? "
                         "ORDER BY rowid", (gemela["id"],))] or areas_previas
@@ -365,11 +369,11 @@ def _guardar_amenidades(cur, r, llegada_iso, origen="PDF"):
         cur.execute(
             """INSERT INTO amenidad_tarea (conf_no, amenidad, detalle, tarea,
                                            area_responsable, fecha, estado,
-                                           editado_a_mano, oculta, origen)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                                           editado_a_mano, oculta, origen, lugar)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (r["conf_no"], nombre, detalle, tarea,
              (areas_previas or [(area, estado)])[0][0], fecha, estado, editado,
-             oculta, origen),
+             oculta, origen, lugar),
         )
         nueva_id = cur.lastrowid
         # Su fila de departamento. Sin esto la amenidad no le aparecería a nadie en la

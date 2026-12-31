@@ -434,6 +434,82 @@ def es_cena_privada(amenidad, tarea=None):
     return False
 
 
+# ---------- DÓNDE SE MONTA LA CENA PRIVADA ----------
+#
+# Lo pidió el lodge (2026-12-31): «en las cenas privadas, elegir el lugar, ya que se
+# están habilitando varios lugares distintos». Es lo que lee quien la monta: la noche ya
+# estaba, el sitio no. NO CAMBIA el restaurante que la sirve —eso sigue siendo Bar el
+# Bosque, o el que se elija con un cambio manual (regla 5 de arriba)—: dice dónde se pone
+# la mesa, no de qué cocina sale.
+
+class LugarInvalido(Exception):
+    """El lugar o la cena no se pueden guardar así."""
+
+
+def lugares_de_cena(conn, solo_activos=False):
+    """Los lugares del catálogo, para el selector (solo activos) y para Catálogo (todos)."""
+    sql = "SELECT id, nombre, activo FROM cena_lugar"
+    if solo_activos:
+        sql += " WHERE activo = 1"
+    return [dict(r) for r in conn.execute(sql + " ORDER BY nombre COLLATE NOCASE")]
+
+
+def guardar_lugar_de_cena(conn, nombre, lugar_id=None):
+    """Agrega un lugar o lo renombra. RENOMBRAR ARRASTRA LAS CENAS que ya lo tenían: sirve
+    para corregir un nombre mal escrito sin dejar cenas con el nombre viejo."""
+    nombre = " ".join(str(nombre or "").split())
+    if not nombre:
+        raise LugarInvalido("Falta el nombre del lugar.")
+    if len(nombre) > 60:
+        raise LugarInvalido("El nombre es muy largo.")
+    # Se compara aquí y no con LOWER() de SQLite, que no baja las tildes.
+    for r in conn.execute("SELECT id, nombre FROM cena_lugar"):
+        if r["nombre"].casefold() == nombre.casefold() and r["id"] != lugar_id:
+            raise LugarInvalido(f"Ya existe el lugar «{r['nombre']}».")
+    if lugar_id is None:
+        cur = conn.execute("INSERT INTO cena_lugar (nombre) VALUES (?)", (nombre,))
+        conn.commit()
+        return cur.lastrowid
+    antes = conn.execute("SELECT nombre FROM cena_lugar WHERE id = ?", (lugar_id,)).fetchone()
+    if not antes:
+        raise LugarInvalido("Ese lugar no existe.")
+    conn.execute("UPDATE cena_lugar SET nombre = ? WHERE id = ?", (nombre, lugar_id))
+    conn.execute("UPDATE amenidad_tarea SET lugar = ? WHERE lugar = ?", (nombre, antes["nombre"]))
+    conn.commit()
+    return lugar_id
+
+
+def estado_lugar_de_cena(conn, lugar_id, activo):
+    """Apagar lo saca del selector; las cenas que ya lo tienen se quedan como están."""
+    n = conn.execute("UPDATE cena_lugar SET activo = ? WHERE id = ?",
+                     (1 if activo else 0, lugar_id)).rowcount
+    conn.commit()
+    if not n:
+        raise LugarInvalido("Ese lugar no existe.")
+
+
+def poner_lugar_de_cena(conn, amenidad_id, lugar):
+    """El lugar de UNA cena privada. Vacío lo quita. Queda editada a mano, para que la
+    siguiente carga del reporte no lo borre (ver loader: el reporte nunca lo sabe)."""
+    fila = conn.execute("SELECT amenidad, tarea, lugar FROM amenidad_tarea WHERE id = ?",
+                        (amenidad_id,)).fetchone()
+    if not fila:
+        raise LugarInvalido("No existe esa amenidad.")
+    if not es_cena_privada(fila["amenidad"], fila["tarea"]):
+        raise LugarInvalido("El lugar es de las cenas privadas.")
+    lugar = " ".join(str(lugar or "").split()) or None
+    # Solo uno del catálogo (activo), o el que ya tenía: apagar un lugar no obliga a
+    # cambiárselo a las cenas que ya lo tenían.
+    if lugar and lugar != fila["lugar"] and lugar not in {
+            x["nombre"] for x in lugares_de_cena(conn, solo_activos=True)}:
+        raise LugarInvalido(f"«{lugar}» no está en el catálogo de lugares. Se agregan en "
+                            f"Catálogo → Lugares de cena privada.")
+    conn.execute("UPDATE amenidad_tarea SET lugar = ?, editado_a_mano = 1 WHERE id = ?",
+                 (lugar, amenidad_id))
+    conn.commit()
+    return lugar
+
+
 def es_sunset(amenidad):
     """Si la amenidad es la Sunset Activity (por su nombre del catálogo)."""
     return (amenidad or "").strip().lower() == SUNSET.lower()
@@ -683,7 +759,7 @@ def info_cenas_privadas(conn, fecha):
     dos puertas distintas.
     """
     filas = conn.execute(
-        f"""SELECT a.id, a.conf_no, a.amenidad, a.detalle, a.tarea, a.estado,
+        f"""SELECT a.id, a.conf_no, a.amenidad, a.detalle, a.tarea, a.estado, a.lugar,
                    r.room_no, r.nombre_principal, (r.adl + r.chl) AS pax,
                    r.arr_date, r.dep_date
             FROM amenidad_tarea a JOIN reserva r ON r.conf_no = a.conf_no

@@ -379,6 +379,8 @@ COLUMNAS_NUEVAS = [
     # Proveeduría); NULL es desde el Control de combustible. Lo pidió el lodge
     # (2026-12-31) para cuando el encargado no esté. Ver ci.salida.
     ("comb_mov", "area", "TEXT"),
+    # Dónde se monta la cena privada (uno de cena_lugar). Lo pidió el lodge (2026-12-31).
+    ("amenidad_tarea", "lugar", "TEXT"),
 ]
 
 
@@ -590,6 +592,7 @@ def _migrar(conn):
         print("Base actualizada, columnas agregadas: " + ", ".join(agregadas))
     _sin_tumbar_el_arranque(conn, _combustible_por_area)
     _sin_tumbar_el_arranque(conn, _sembrar_unidades_de_combustible)
+    _sin_tumbar_el_arranque(conn, _sembrar_lugares_de_cena)
     _renombrar_restaurante(conn, "Vitrales", "Bar el Bosque")
     _corregir_tours_por_tierra(conn)
     _corregir_tours_en_bote(conn)
@@ -1412,6 +1415,23 @@ def _meta(conn, clave, valor=None):
         "ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor", (clave, valor))
     conn.commit()
     return valor
+
+
+def _sembrar_lugares_de_cena(conn):
+    """Pone UNA VEZ el primer lugar de cena privada: Bar el Bosque, que es donde se
+    monta casi siempre (ver restaurantes.py). Los demás los agrega el lodge en Catálogo:
+    aquí no se inventan nombres de sitios que no se conocen.
+
+    Con marca, como las unidades de combustible: si alguien lo borra o lo renombra, el
+    siguiente arranque no lo vuelve a poner."""
+    if not {r[1] for r in conn.execute("PRAGMA table_info(cena_lugar)")}:
+        return 0
+    if _meta(conn, "cena_lugares_sembrados"):
+        return 0
+    n = conn.execute("INSERT OR IGNORE INTO cena_lugar (nombre) VALUES ('Bar el Bosque')").rowcount
+    _meta(conn, "cena_lugares_sembrados", "1")
+    conn.commit()
+    return n
 
 
 def _sembrar_unidades_de_combustible(conn):

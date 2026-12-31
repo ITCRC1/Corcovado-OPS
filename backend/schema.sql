@@ -601,7 +601,18 @@ CREATE TABLE IF NOT EXISTS amenidad_tarea (
     -- marca ese trabajo se perdía en silencio: la noche que recepción le había puesto a
     -- una cena privada volvía a quedar vacía. Con la marca, el importador la respeta.
     editado_a_mano INTEGER NOT NULL DEFAULT 0,
-    creado_en TEXT DEFAULT (datetime('now'))
+    creado_en TEXT DEFAULT (datetime('now')),
+    -- DÓNDE SE MONTA LA CENA PRIVADA (solo esa amenidad): uno de cena_lugar. Lo pidió el
+    -- lodge (2026-12-31): «se están habilitando varios lugares distintos para las cenas».
+    lugar TEXT
+);
+
+-- Los lugares donde se monta una cena privada. Se editan en Catálogo. Es una lista y no
+-- texto libre para que «Playa» y «playa » no salgan como dos lugares en la hoja del día.
+CREATE TABLE IF NOT EXISTS cena_lugar (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT NOT NULL UNIQUE,
+    activo INTEGER NOT NULL DEFAULT 1
 );
 
 -- Los departamentos de un requerimiento, con el estado de CADA UNO.

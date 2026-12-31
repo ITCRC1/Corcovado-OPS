@@ -1023,7 +1023,7 @@ def _datos_del_resumen(fecha):
     # aparecer en la hoja de cocina en cuanto Recepción quedara primera.
     SQL_RESTRICCIONES = f"""
         SELECT a.id AS _orden, r.conf_no, r.room_no, r.nombre_principal, a.amenidad,
-               a.detalle, a.tarea, a.estado, a.fecha, r.arr_date
+               a.detalle, a.tarea, a.estado, a.fecha, r.arr_date, a.lugar
         FROM amenidad_tarea a JOIN reserva r ON r.conf_no = a.conf_no
         WHERE (a.area_responsable = 'Cocina'
                OR EXISTS (SELECT 1 FROM amenidad_area x
@@ -8123,6 +8123,66 @@ async def cambiar_texto_amenidad(amenidad_id: int, payload: dict,
             "es_cena_privada": despues_privada, "aviso": aviso}
 
 
+@app.post("/api/amenidades/{amenidad_id}/lugar")
+def cambiar_lugar_cena(amenidad_id: int, payload: dict,
+                       user: dict = Depends(exige("amenidades", "restaurantes", escribir=True))):
+    """Dónde se monta una cena privada (owner, 2026-12-31). Uno del catálogo de lugares;
+    vacío lo quita. Ver restaurantes.poner_lugar_de_cena. Vale también el permiso de
+    Restaurantes: es donde se ve la cena esa noche."""
+    import restaurantes as _rest
+    conn = get_connection()
+    try:
+        lugar = _rest.poner_lugar_de_cena(conn, amenidad_id, payload.get("lugar"))
+    except _rest.LugarInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+    _publicar_en_segundo_plano()
+    return {"status": "ok", "lugar": lugar}
+
+
+@app.get("/api/catalogo/cena-lugares")
+def cena_lugares(user: dict = Depends(exige("catalogo", "amenidades", "restaurantes"))):
+    """Los lugares de cena privada. Lo piden el Catálogo (todos) y Amenidades (el
+    selector, que usa solo los activos)."""
+    import restaurantes as _rest
+    conn = get_connection()
+    try:
+        return _rest.lugares_de_cena(conn)
+    finally:
+        conn.close()
+
+
+def _cena_lugar_guardar(accion):
+    import restaurantes as _rest
+    conn = get_connection()
+    try:
+        return {"status": "ok", "id": accion(conn, _rest)}
+    except _rest.LugarInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/catalogo/cena-lugares")
+def cena_lugar_agregar(payload: dict, user: dict = Depends(exige("catalogo", escribir=True))):
+    return _cena_lugar_guardar(lambda conn, r: r.guardar_lugar_de_cena(conn, payload.get("nombre")))
+
+
+@app.post("/api/catalogo/cena-lugares/{lugar_id}/editar")
+def cena_lugar_editar(lugar_id: int, payload: dict,
+                      user: dict = Depends(exige("catalogo", escribir=True))):
+    return _cena_lugar_guardar(
+        lambda conn, r: r.guardar_lugar_de_cena(conn, payload.get("nombre"), lugar_id))
+
+
+@app.post("/api/catalogo/cena-lugares/{lugar_id}/estado")
+def cena_lugar_estado(lugar_id: int, payload: dict,
+                      user: dict = Depends(exige("catalogo", escribir=True))):
+    return _cena_lugar_guardar(
+        lambda conn, r: r.estado_lugar_de_cena(conn, lugar_id, bool(payload.get("activo"))))
+
+
 @app.delete("/api/amenidades/{amenidad_id}")
 def eliminar_amenidad(amenidad_id: int,
                       user: dict = Depends(exige("amenidades", "restaurantes",
@@ -8170,7 +8230,7 @@ def listar_amenidades(desde: str = None, hasta: str = None, estado: str = None,
     # lee la hoja de restaurantes para las cenas privadas. Viene aquí para que la pantalla
     # pueda mostrarlo y cambiarlo sin tener que ir a Restaurantes.
     query = f"""SELECT a.id, a.amenidad, a.tarea, a.area_responsable, a.estado, a.origen,
-                       a.detalle, a.fecha, a.editado_a_mano,
+                       a.detalle, a.fecha, a.editado_a_mano, a.lugar,
                        r.conf_no, r.room_no, r.nombre_principal, r.arr_date, r.dep_date
                 FROM amenidad_tarea a JOIN reserva r ON r.conf_no = a.conf_no"""
     # LA FECHA POR LA QUE SE FILTRA es la de la amenidad si la tiene, y la de llegada del

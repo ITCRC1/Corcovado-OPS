@@ -6631,6 +6631,14 @@ async function loadAmenidades(fecha, desdeNuevo, hastaNuevo, estadoNuevo) {
   // viendo ese aviso para siempre —hasta recargar la página entera— sin entender por qué.
   if (!_avisosEstado || !_avisosEstado.activo) await cargarEstadoAvisos();
   await cargarDepartamentos();
+  // Los lugares de cena privada, para el selector. Solo si hay alguna cena privada en
+  // la lista, y tolerando el fallo: sin la lista, la cena se ve igual con su lugar.
+  if (rows.some(a => a.es_cena_privada)) {
+    try {
+      const rl = await fetchAuth(`${API}/api/catalogo/cena-lugares`);
+      if (rl.ok) window._cenaLugares = await rl.json();
+    } catch (e) { /* se queda la lista anterior */ }
+  }
   const pend = rows.filter(a => a.estado === "PENDIENTE").length;
   const hechas = rows.filter(a => a.estado === "HECHA").length;
 
@@ -7066,17 +7074,50 @@ function panelAvisos() {
 //
 // Es el MISMO campo que lee la hoja de restaurantes: al ponerle la noche a una cena
 // privada aquí, aparece sola en el comedor de esa noche, fija en Bar el Bosque.
+// EL LUGAR DE LA CENA PRIVADA (owner, 2026-12-31: «se están habilitando varios lugares
+// distintos para las cenas»). Se elige de la lista de Catálogo → Lugares de cena privada.
+// Va debajo de la noche, solo en las cenas privadas: es lo que lee quien monta la mesa.
+function lugarCenaAmenidad(a) {
+  if (!a.es_cena_privada) return "";
+  const chico = "font-size:calc(var(--t-xs) * var(--escala));";
+  if (!puedeEscribir("amenidades")) {
+    return `<br><span style="${chico}">${a.lugar ? `📍 ${escaparHTML(a.lugar)}`
+      : `<span style="color:var(--muted);">sin lugar</span>`}</span>`;
+  }
+  const activos = (window._cenaLugares || []).filter(l => l.activo).map(l => l.nombre);
+  // El que ya tiene, aunque se haya apagado en el catálogo, sigue saliendo elegido.
+  const opciones = a.lugar && !activos.includes(a.lugar) ? [a.lugar, ...activos] : activos;
+  return `<br><label style="${chico}color:var(--muted);">Lugar
+    <select onchange="guardarLugarCena(${a.id}, this.value)" style="${chico}padding:2px 4px;max-width:150px;"
+      title="Dónde se monta la cena. Los lugares se agregan en Catálogo → Lugares de cena privada.">
+      <option value="">${a.lugar ? "— quitar —" : "— elegir —"}</option>
+      ${opciones.map(n => `<option value="${escaparAtributo(n)}" ${n === a.lugar ? "selected" : ""}>${escaparHTML(n)}</option>`).join("")}
+    </select></label>`;
+}
+
+async function guardarLugarCena(id, lugar) {
+  const res = await fetchAuth(`${API}/api/amenidades/${id}/lugar`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lugar }) });
+  if (!res.ok) {
+    avisar((await res.json().catch(() => ({}))).detail || "No se pudo guardar el lugar", true);
+    loadAmenidades();
+    return;
+  }
+  avisar(lugar ? `Cena privada en ${lugar}` : "Lugar quitado");
+  loadAmenidades();
+}
+
 function celdaFechaAmenidad(a) {
   if (!puedeEscribir("amenidades")) {
-    return a.fecha
+    return (a.fecha
       ? `<span style="font-size:calc(var(--t-sm) * var(--escala));">${a.fecha}</span>`
-      : `<span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);">sin día</span>`;
+      : `<span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);">sin día</span>`)
+      + lugarCenaAmenidad(a);
   }
   const aviso = a.es_cena_privada && !a.fecha
     ? `<br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);">sin noche no llega al comedor</span>`
-    : (a.es_cena_privada
-        ? `<br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">va a Bar el Bosque esa noche</span>`
-        : "");
+    : "";
   return `
     <input type="date" value="${a.fecha || ""}"
       min="${a.estadia_desde || ""}" max="${a.estadia_hasta || ""}"
@@ -7086,7 +7127,7 @@ function celdaFechaAmenidad(a) {
     ${a.fecha ? `<button class="btn" title="Quitar el día"
         onclick="guardarFechaAmenidad(${a.id}, '')"
         style="font-size:calc(var(--t-xs) * var(--escala));padding:1px 5px;margin-left:3px;">×</button>` : ""}
-    ${aviso}`;
+    ${aviso}${lugarCenaAmenidad(a)}`;
 }
 
 /* ---------- La descripción de la amenidad, editable ----------
@@ -7444,14 +7485,18 @@ async function loadRestaurantes(fecha) {
       <p style="font-weight:600;margin:10px 0 0;">Cenas privadas</p>
       ${(d.cenas_privadas_info || []).length ? `
         <p style="font-size:calc(var(--t-sm) * var(--escala));margin:8px 0 10px;">
-          ${d.cenas_privadas_info.length} para esta noche · van fijas en Bar el Bosque y
-          cuentan para sus ${c.cap_bosque} lugares.</p>
+          ${d.cenas_privadas_info.length} para esta noche · el servicio sale de Bar el Bosque y
+          cuenta para sus ${c.cap_bosque} lugares (salvo que se muevan a mano); la columna
+          <b>Lugar</b> dice dónde se monta la mesa.</p>
         <table>
-          <tr><th style="width:70px;">Hab.</th><th>Huésped</th><th style="width:60px;">Pax</th><th>Detalle</th></tr>
+          <tr><th style="width:70px;">Hab.</th><th>Huésped</th><th style="width:60px;">Pax</th><th>Lugar</th><th>Detalle</th></tr>
           ${d.cenas_privadas_info.map(p => `<tr>
             <td><strong>${escaparHTML(p.room_no || "")}</strong>${etiquetaGrupo(p.conf_no)}</td>
             <td>${escaparHTML(p.nombre_principal || "")}</td>
             <td>${p.pax != null ? p.pax : ""}</td>
+            <!-- DÓNDE SE MONTA (owner, 2026-12-31). Se elige en Amenidades. -->
+            <td>${p.lugar ? `<strong>📍 ${escaparHTML(p.lugar)}</strong>`
+              : `<span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);">sin lugar · se elige en Amenidades</span>`}</td>
             <td style="font-size:calc(var(--t-sm) * var(--escala));">${p.detalle
                 ? `<strong>${escaparHTML(p.detalle)}</strong>`
                 : `<span style="color:var(--muted);">sin detalle</span>`}
@@ -16264,7 +16309,7 @@ function vistaResumenDia(d, fecha, F) {
                suelto en una lista titulada «restricciones y alergias» se entiende como
                que el huésped NO puede tomarlo. Una alergia dice qué no servir; una
                inclusión, qué servir sin cobrar. No se pueden confundir. -->
-          <td><span class="badge ${x.amenidad === 'Bebidas incluidas' ? 'badge-ok' : 'badge-warn'}">${escaparHTML(x.amenidad || '')}</span></td>
+          <td><span class="badge ${x.amenidad === 'Bebidas incluidas' ? 'badge-ok' : 'badge-warn'}">${escaparHTML(x.amenidad || '')}</span>${x.lugar ? `<br><span style="font-size:calc(var(--t-xs) * var(--escala));">📍 ${escaparHTML(x.lugar)}</span>` : ''}</td>
           <td><strong>${escaparHTML(x.detalle || x.tarea || '')}</strong>${x.detalle ? `<br><span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${escaparHTML(x.tarea || '')}</span>` : ''}</td>
         </tr>`).join("")}
       </table>` : `<p class="empty">Ninguna entre los huéspedes que están y los que entran.</p>`}
@@ -17897,6 +17942,10 @@ async function loadCatalogoAdmin() {
          modificar algo». Lo usa la salida del Control de combustible. -->
     <div class="card" id="cat-comb"></div>
 
+    <!-- DÓNDE SE MONTA UNA CENA PRIVADA. Lo pidió el lodge (2026-12-31): «se están
+         habilitando varios lugares distintos para las cenas». Se elige en Amenidades. -->
+    <div class="card" id="cat-cena-lugar"></div>
+
     <div class="card">
       <div class="header"><p class="title">Catálogo — Tours</p><button class="btn btn-primary" onclick="mostrarFormTour()">+ Nuevo tour</button></div>
       <div id="form-tour"></div>
@@ -17968,6 +18017,58 @@ async function loadCatalogoAdmin() {
   `;
   cargarExtrasCatalogo();
   cargarCatalogoComb();
+  cargarCatalogoCenaLugares();
+}
+
+// ---------- Los lugares de cena privada ----------
+async function cargarCatalogoCenaLugares(editando = null) {
+  const caja = document.getElementById("cat-cena-lugar");
+  if (!caja) return;
+  let lista;
+  try {
+    const r = await fetchAuth(`${API}/api/catalogo/cena-lugares`);
+    if (!r.ok) throw new Error();
+    lista = await r.json();
+  } catch (e) { caja.style.display = "none"; return; }
+  const puede = puedeEscribir("catalogo");
+  const form = (l) => `<div class="detail-panel" style="margin:0 0 12px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+      <label class="cf-campo"><span>Nombre del lugar</span><input id="cl-nombre" value="${escaparAtributo(l ? l.nombre : "")}" style="min-width:240px;" placeholder="p. ej. Terraza del río"></label>
+      <button class="btn btn-primary" onclick="guardarCenaLugar(${l ? l.id : "null"})">${l ? "Guardar" : "Agregar"}</button>
+      <button class="btn" onclick="cargarCatalogoCenaLugares()">Cancelar</button></div>`;
+  caja.innerHTML = `
+    <div class="header"><p class="title">Catálogo — Lugares de cena privada</p>
+      ${puede ? `<button class="btn btn-primary" onclick="cargarCatalogoCenaLugares('nuevo')">+ Nuevo lugar</button>` : ""}</div>
+    <p class="subtitle" style="margin:0 0 10px;">
+      Dónde se puede montar una cena privada. Se elige en <b>Amenidades</b>, debajo de la noche de
+      cada cena, y sale en Restaurantes → Actividades especiales. No cambia de qué restaurante sale el
+      servicio. Renombrar arrastra las cenas que ya lo tenían; apagar lo saca de la lista sin
+      cambiárselo a las que ya lo tienen.</p>
+    ${editando === "nuevo" ? form(null) : ""}
+    <table>
+      <tr><th>Lugar</th><th>Estado</th><th></th></tr>
+      ${lista.map(l => editando === l.id ? `<tr><td colspan="3">${form(l)}</td></tr>` : `<tr>
+        <td><strong>${escaparHTML(l.nombre)}</strong></td>
+        <td>${insigniaEstado(l.activo)}</td>
+        <td>${puede ? `<button class="btn" onclick="cargarCatalogoCenaLugares(${l.id})">Editar</button>
+          <button class="btn" onclick="estadoCenaLugar(${l.id}, ${l.activo ? "false" : "true"})">${l.activo ? "Apagar" : "Encender"}</button>` : ""}</td></tr>`).join("")}
+    </table>
+    ${lista.length ? "" : `<p class="empty" style="padding:14px 0;">Todavía no hay lugares cargados.</p>`}`;
+}
+
+async function guardarCenaLugar(id) {
+  const nombre = document.getElementById("cl-nombre").value;
+  const r = await fetchAuth(`${API}/api/catalogo/cena-lugares${id ? `/${id}/editar` : ""}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nombre }) });
+  if (!r.ok) { avisar((await r.json().catch(() => ({}))).detail || "No se pudo guardar", true); return; }
+  avisar(id ? "Guardado" : "Lugar agregado");
+  cargarCatalogoCenaLugares();
+}
+
+async function estadoCenaLugar(id, activo) {
+  const r = await fetchAuth(`${API}/api/catalogo/cena-lugares/${id}/estado`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ activo }) });
+  if (!r.ok) { avisar("No se pudo cambiar", true); return; }
+  cargarCatalogoCenaLugares();
 }
 
 // ---------- El catálogo de combustible: plantas, vehículos y otros equipos ----------
