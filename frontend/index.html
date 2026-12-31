@@ -6730,7 +6730,7 @@ async function mostrarFormAmenidad() {
       <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);margin:0 0 10px;">Para alergias reportadas por teléfono, preferencias, cenas privadas o cualquier petición especial que no venga en el PDF.</p>
       <div class="filterbar" style="flex-wrap:wrap;">
         <input type="text" id="na-conf" placeholder="N° de reserva" style="width:140px;">
-        <select id="na-tipo" style="width:190px;">
+        <select id="na-tipo" style="width:190px;" onchange="mostrarLugarNuevaAmenidad()">
           <option>Restricción alimentaria / alergia</option>
           <option>Cena privada</option>
           <option>Preferencia del huésped</option>
@@ -6742,6 +6742,9 @@ async function mostrarFormAmenidad() {
         </select>
         <input type="text" id="na-detalle" placeholder="Detalle (ej: alérgico a mariscos)" style="width:260px;">
         <input type="date" id="na-fecha" title="Día en que hay que tenerla lista" style="width:150px;">
+        <!-- El lugar de la cena privada: sale solo cuando el tipo es «Cena privada». -->
+        <select id="na-lugar" style="width:200px;display:none;"
+          title="Dónde se monta la cena. Los lugares se agregan en Catálogo → Lugares de cena privada."></select>
       </div>
       <div style="margin-top:10px;">
         <p style="font-size:calc(var(--t-sm) * var(--escala));font-weight:600;margin:0 0 5px;">
@@ -6760,6 +6763,28 @@ async function mostrarFormAmenidad() {
         sola en la hoja de restaurantes.</p>
       <div id="na-error" style="color:var(--danger-text);font-size:calc(var(--t-sm) * var(--escala));margin-top:6px;"></div>
     </div>`;
+  // La lista de lugares se pide aquí también: si en la pantalla todavía no había
+  // ninguna cena privada, loadAmenidades no la trajo.
+  try {
+    const rl = await fetchAuth(`${API}/api/catalogo/cena-lugares`);
+    if (rl.ok) window._cenaLugares = await rl.json();
+  } catch (e) { /* se queda la lista anterior */ }
+  mostrarLugarNuevaAmenidad();
+}
+
+// Lo pidió el lodge (2026-12-31) al buscar el lugar en el formulario de agregar: la
+// cena privada se crea con su lugar, sin tener que buscarla después en la tabla.
+function mostrarLugarNuevaAmenidad() {
+  const sel = document.getElementById("na-lugar");
+  const tipo = document.getElementById("na-tipo");
+  if (!sel || !tipo) return;
+  const esCena = tipo.value === "Cena privada";
+  sel.style.display = esCena ? "" : "none";
+  if (!esCena) { sel.value = ""; return; }
+  const elegido = sel.value;
+  const activos = (window._cenaLugares || []).filter(l => l.activo).map(l => l.nombre);
+  sel.innerHTML = `<option value="">Lugar: — elegir después —</option>`
+    + activos.map(n => `<option value="${escaparAtributo(n)}" ${n === elegido ? "selected" : ""}>📍 ${escaparHTML(n)}</option>`).join("");
 }
 
 /* ---------- Los departamentos de un requerimiento ----------
@@ -6855,6 +6880,8 @@ async function crearAmenidad() {
   // su regla: día de llegada, o sin día si es cena privada.
   const fechaElegida = document.getElementById("na-fecha").value;
   if (fechaElegida) payload.fecha = fechaElegida;
+  const lugarSel = document.getElementById("na-lugar");
+  if (lugarSel && payload.amenidad === "Cena privada" && lugarSel.value) payload.lugar = lugarSel.value;
   const res = await fetchAuth(`${API}/api/amenidades`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
   });

@@ -7978,13 +7978,26 @@ async def crear_amenidad_manual(payload: dict,
             fecha, _ = _noches_de_estadia(r)
             fecha = fecha or None
 
+        # El lugar de la cena privada, si ya se sabe al crearla. Se revisa ANTES de
+        # guardar —con las mismas reglas que el selector de la fila— para no dejar una
+        # cena creada a medias cuando el lugar no sirve.
+        lugar = " ".join(str(payload.get("lugar") or "").split()) or None
+        if lugar:
+            if not _rest.es_cena_privada(amenidad, tarea):
+                raise HTTPException(status_code=400, detail="El lugar es de las cenas privadas.")
+            if lugar not in {x["nombre"] for x in _rest.lugares_de_cena(conn, solo_activos=True)}:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(f"«{lugar}» no está en el catálogo de lugares. Se agregan en "
+                            f"Catálogo → Lugares de cena privada."))
+
         areas = _areas_del_payload(payload) or ["Recepción"]
         area = areas[0]
         cur = conn.execute(
             """INSERT INTO amenidad_tarea (conf_no, amenidad, detalle, tarea,
-                                           area_responsable, origen, fecha)
-               VALUES (?,?,?,?,?,'MANUAL',?)""",
-            (payload["conf_no"], amenidad, payload.get("detalle"), tarea, area, fecha),
+                                           area_responsable, origen, fecha, lugar)
+               VALUES (?,?,?,?,?,'MANUAL',?,?)""",
+            (payload["conf_no"], amenidad, payload.get("detalle"), tarea, area, fecha, lugar),
         )
         _fijar_areas(conn, cur.lastrowid, areas)
         conn.commit()

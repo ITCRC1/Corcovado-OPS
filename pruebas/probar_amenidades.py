@@ -1198,6 +1198,31 @@ def la_cena_privada_lleva_su_lugar(c):
     except HTTPException as e:
         c.igual(e.status_code, 400, "el catalogo contesta 400 al repetido")
     c.igual(len(main.cena_lugares(user=nadie)), 2, "el catalogo devuelve los dos lugares")
+
+    # EL FORMULARIO DE AGREGAR: el lodge busco el lugar ahi primero, y tiene razon: una
+    # cena privada que se anota a mano ya se sabe donde va.
+    import asyncio
+    def crear(**extra):
+        return asyncio.run(main.crear_amenidad_manual(
+            dict({"conf_no": "690900", "areas": ["Cocina"]}, **extra), user=nadie))
+    def cuantas_manuales():
+        return conn.execute("SELECT COUNT(*) FROM amenidad_tarea WHERE conf_no = '690900' "
+                            "AND origen = 'MANUAL'").fetchone()[0]
+    crear(amenidad="Cena privada", tarea="Cena en el muelle", lugar=TERRAZA)
+    c.igual([x[0] for x in conn.execute("SELECT lugar FROM amenidad_tarea WHERE conf_no = '690900' "
+                                        "AND origen = 'MANUAL'")], [TERRAZA],
+            "la cena privada creada a mano nace con su lugar")
+    antes = cuantas_manuales()
+    for extra, que in ((dict(amenidad="Cena privada", lugar="Playa inventada"), "catálogo"),
+                       (dict(amenidad="Preferencia del huésped", lugar=TERRAZA), "cenas privadas")):
+        try:
+            crear(**extra)
+            c.cierto(False, f"no deberia crearse: {extra}")
+        except HTTPException as e:
+            c.cierto(e.status_code == 400 and que in e.detail, f"se rechaza con el motivo: {extra}")
+    c.igual(cuantas_manuales(), antes, "y lo rechazado no deja ninguna fila creada a medias")
+    crear(amenidad="Cena privada", tarea="Cena sin lugar todavia")
+    c.igual(cuantas_manuales(), antes + 1, "sin lugar se crea igual, para elegirlo despues")
     conn.close()
 
     # LA SIEMBRA ES UNA VEZ: borrar Bar el Bosque no lo hace volver en el siguiente arranque.
@@ -1247,6 +1272,14 @@ def la_cena_privada_lleva_su_lugar(c):
     c.cierto("<th>Lugar</th>" in h and "p.lugar" in h,
              "Restaurantes: la tabla de cenas privadas tiene la columna Lugar")
     c.cierto("x.lugar" in h, "la hoja de cocina muestra el lugar")
+    form = funcion("async function mostrarFormAmenidad")
+    c.cierto('id="na-lugar"' in form and "mostrarLugarNuevaAmenidad()" in form
+             and "/api/catalogo/cena-lugares" in form,
+             "el formulario de agregar tiene el lugar, con la lista pedida al abrirlo")
+    c.cierto('"Cena privada"' in funcion("function mostrarLugarNuevaAmenidad"),
+             "y el lugar sale solo cuando el tipo es Cena privada")
+    c.cierto("payload.lugar = " in funcion("async function crearAmenidad"),
+             "y se manda al guardar")
 
 
 PRUEBAS = [
