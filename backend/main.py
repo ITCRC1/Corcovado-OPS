@@ -2566,6 +2566,12 @@ def agenda(fecha: str = None, desde: str = None, hasta: str = None, user: dict =
     # diciendo que las mismas habitaciones van juntas y no van juntas. Lo pidió el lodge.
     import grupos as _grupos
     de_grupo = _grupos.resumen(conn, {r["conf_no"] for r in rows})
+    # La estadía ENTERA de cada reserva, para el selector de fecha de cada tour: si está
+    # partida en dos reservas, mover un tour a un día de la otra mitad es válido (ver
+    # _tramos_de_estadia). El mapa se calcula una vez para todas.
+    mapa_est = _est.mapa(conn)
+    estadia_de = {c: _estadia_de_tramos(_tramos_de_estadia(conn, c, mapa_est))
+                  for c in {r["conf_no"] for r in rows} if str(c) in mapa_est}
     conn.close()
 
     agrupado = {}
@@ -2574,7 +2580,7 @@ def agenda(fecha: str = None, desde: str = None, hasta: str = None, user: dict =
         # Se agrupa solo por reserva: los tours de un mismo huésped pueden estar en
         # fechas distintas, y cada uno lleva su propia fecha editable.
         key = r["conf_no"]
-        llegada, salida = _noches_de_estadia(r)
+        llegada, salida = estadia_de.get(r["conf_no"]) or _noches_de_estadia(r)
         entry = {"id": r["id"], "tour_codigo": r["tour_codigo"], "fecha": r["fecha"],
                  "guia_nombre": r["guia_nombre"], "bote_nombre": r["bote_nombre"],
                  # La tripulación se elige en Transporte; la agenda solo la enseña.
@@ -7730,6 +7736,45 @@ def _noches_de_estadia(reserva):
     return llegada, (salida or llegada)
 
 
+# LA ESTADÍA PARTIDA Y LOS TOURS. Opera manda a veces UNA estadía en DOS reservas: la
+# noche adicional pegada por delante del paquete, o un cambio de habitación. El
+# itinerario ya las junta (estadias.py), así que el huésped lee su estadía entera; pero
+# agregar o mover un tour miraba solo la reserva abierta, y recepción no podía ponerle un
+# tour el 1 de enero a quien tenía «30 al 31 de diciembre» en la primera mitad y «31 de
+# diciembre al 5 de enero» en la otra (owner, 2026-12-30, hab. 24). Se mira la estadía
+# entera, y el tour queda en la reserva en que el huésped está ESE día: así la Agenda le
+# pone la habitación correcta si hubo cambio de cuarto.
+
+def _tramos_de_estadia(conn, conf_no, mapa=None):
+    """[(conf_no, llegada, salida)] de la estadía entera, en orden y en ISO. Una sola
+    reserva si no está partida. `mapa` (estadias.mapa) evita recalcularlo en un bucle."""
+    ficha = (mapa if mapa is not None else _est.mapa(conn)).get(str(conf_no))
+    cadena = list(ficha["cadena"]) if ficha else [str(conf_no)]
+    marcas = ",".join("?" * len(cadena))
+    filas = {str(f["conf_no"]): f for f in conn.execute(
+        f"SELECT conf_no, arr_date, dep_date FROM reserva WHERE conf_no IN ({marcas})", cadena)}
+    return [(c, *_noches_de_estadia(filas[c])) for c in cadena if c in filas]
+
+
+def _estadia_de_tramos(tramos):
+    """(desde, hasta) de toda la estadía: la llegada de la primera, la salida de la última."""
+    llegadas = [a for _, a, _ in tramos if a]
+    salidas = [s for _, _, s in tramos if s]
+    return (min(llegadas) if llegadas else ""), (max(salidas) if salidas else "")
+
+
+def _reserva_del_dia(tramos, fecha):
+    """La reserva en que el huésped está ese día. El día del empalme es de la que
+    empieza: ese día ya duerme allí."""
+    for c, llegada, salida in tramos:
+        if llegada and salida and llegada <= fecha < salida:
+            return c
+    for c, llegada, salida in reversed(tramos):
+        if llegada and llegada <= fecha <= (salida or llegada):
+            return c
+    return None
+
+
 def _revisar_fecha_amenidad(conn, conf_no, fecha):
     """Devuelve (fecha_normalizada, error). Una fecha vacía es válida: significa
     'todavía no se sabe qué día', que es el estado normal de una cena privada recién
@@ -8348,8 +8393,10 @@ async def agregar_tour(payload: dict,
             raise HTTPException(status_code=400,
                                 detail=f"El tour {codigo} está desactivado en el catálogo.")
 
-        # Dentro de la estadía, igual que al mover uno existente.
-        llegada, salida = _noches_de_estadia(r)
+        # Dentro de la ESTADÍA ENTERA, igual que al mover uno existente: si está partida en
+        # dos reservas, cuenta toda (ver _tramos_de_estadia).
+        tramos = _tramos_de_estadia(conn, conf_no)
+        llegada, salida = _estadia_de_tramos(tramos)
         if llegada and fecha < llegada:
             raise HTTPException(
                 status_code=400,
@@ -8358,10 +8405,18 @@ async def agregar_tour(payload: dict,
             raise HTTPException(
                 status_code=400,
                 detail=f"El huésped se va el {salida}: no puede tener un tour después.")
+        # El tour va a la reserva en que el huésped está ese día.
+        del_dia = _reserva_del_dia(tramos, fecha) or conf_no
+        if del_dia != conf_no:
+            r = conn.execute(
+                "SELECT conf_no, room_no, adl, chl, arr_date, dep_date, res_status "
+                "FROM reserva WHERE conf_no = ?", (del_dia,)).fetchone()
+            conf_no = del_dia
 
+        cadena = [t[0] for t in tramos] or [conf_no]
         repetido = conn.execute(
-            "SELECT id FROM tour_asignado WHERE conf_no = ? AND tour_codigo = ? AND fecha = ?",
-            (conf_no, codigo, fecha)).fetchone()
+            f"SELECT id FROM tour_asignado WHERE conf_no IN ({','.join('?' * len(cadena))}) "
+            "AND tour_codigo = ? AND fecha = ?", (*cadena, codigo, fecha)).fetchone()
         if repetido:
             raise HTTPException(
                 status_code=409,
@@ -8570,10 +8625,13 @@ def cambiar_fecha_tour(tour_id: int, fecha: str, user: dict = Depends(exige("age
     #
     # Se permite MOVERLO SIEMPRE QUE ENTRE en la estadía, aunque hoy esté fuera: así uno
     # que quedó mal colocado se puede arreglar, que es justo para lo que hace falta esto.
-    est = conn.execute("SELECT arr_date, dep_date FROM reserva WHERE conf_no = ?",
-                       (ta["conf_no"],)).fetchone()
-    if est:
-        llegada, salida = _noches_de_estadia(est)
+    #
+    # LA ESTADÍA ENTERA si está partida en dos reservas (ver _tramos_de_estadia). El tour
+    # SE QUEDA EN SU RESERVA: uno que vino de Opera lo rehace la sincronización de esa
+    # reserva, y pasarlo a la otra lo duplicaría o lo perdería en la siguiente carga.
+    tramos = _tramos_de_estadia(conn, ta["conf_no"])
+    if tramos:
+        llegada, salida = _estadia_de_tramos(tramos)
         if llegada and fecha < llegada:
             conn.close()
             raise HTTPException(
@@ -8732,15 +8790,19 @@ def obtener_itinerario(conf_no: str, user: dict = Depends(exige("reservas"))):
     # La estadía y los tours que la reserva YA tiene. Van aquí para que el botón de
     # agregar un tour pueda acotar el selector de fecha y no ofrecer uno repetido, sin
     # que la pantalla tenga que pedir la reserva por separado.
-    r = conn.execute("SELECT arr_date, dep_date FROM reserva WHERE conf_no = ?",
-                     (conf_no,)).fetchone()
-    estadia_desde, estadia_hasta = _noches_de_estadia(r) if r else ("", "")
+    #
+    # DE LA ESTADÍA ENTERA, como el documento: si está partida en dos reservas, el
+    # selector tiene que ofrecer también los días de la segunda (ver _tramos_de_estadia).
+    tramos = _tramos_de_estadia(conn, conf_no)
+    estadia_desde, estadia_hasta = _estadia_de_tramos(tramos)
+    cadena = [t[0] for t in tramos] or [conf_no]
     ya_tiene = [dict(x) for x in conn.execute(
-        """SELECT ta.id, ta.tour_codigo, ta.fecha, ta.pax,
+        f"""SELECT ta.id, ta.tour_codigo, ta.fecha, ta.pax,
                   COALESCE(ta.es_privado, 0) es_privado, tc.nombre
            FROM tour_asignado ta
            LEFT JOIN tour_catalogo tc ON tc.codigo = ta.tour_codigo
-           WHERE ta.conf_no = ? ORDER BY ta.fecha, ta.tour_codigo""", (conf_no,))]
+           WHERE ta.conf_no IN ({','.join('?' * len(cadena))})
+           ORDER BY ta.fecha, ta.tour_codigo""", cadena)]
 
     conn.close()
     if aviso_cambios:

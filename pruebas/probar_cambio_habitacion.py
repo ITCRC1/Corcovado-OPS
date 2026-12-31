@@ -1782,6 +1782,112 @@ def el_boton_manual_elige_un_huesped_y_un_cuarto_libre(c):
              "elegir una ocupada no hace nada, ni aunque se llame la funcion a mano")
 
 
+def los_tours_se_agregan_en_toda_la_estadia_partida(c):
+    """LO REPORTO EL LODGE (2026-12-30, hab. 24): «trato de agregar un tour para el 1 de
+    enero de forma manual y no me lo permite». Dos reservas de Opera, la noche adicional
+    del 30 al 31 y el paquete del 31 al 5; el itinerario ya las juntaba, pero agregar un
+    tour miraba solo la reserva abierta y ofrecia del 30 al 31.
+
+    Hasta el efecto: el tour queda en la reserva en que el huesped esta ESE dia (la
+    Agenda le pone su cuarto), sale en el itinerario, y no se duplica desde la otra mitad.
+    Y la forma de esquivarlo: dos reservas SIN ligar no se tratan como una estadia."""
+    import asyncio
+    import main
+    import itinerario as itin
+    from fastapi import HTTPException
+    user = {"id": 1, "username": "recepcion", "rol": "admin", "permisos_json": "{}"}
+    empalme = HOY + datetime.timedelta(days=5)
+    iso = lambda d: d.isoformat()
+    llegada, salida = empalme - datetime.timedelta(days=1), empalme + datetime.timedelta(days=3)
+    dia_paquete = empalme + datetime.timedelta(days=1)
+
+    def agregar(conf, codigo, dia):
+        return asyncio.run(main.agregar_tour({"conf_no": conf, "tour_codigo": codigo, "fecha": iso(dia)},
+                                             user=user))
+
+    # SIN LIGAR, son dos huespedes: desde la primera no se agrega en la segunda.
+    with _base(_noche_adicional(dia_del_empalme=5)) as conn:
+        codigo = conn.execute("SELECT codigo FROM tour_catalogo WHERE activo = 1 "
+                              "AND IFNULL(requiere_entrada_sinac, 0) = 0 ORDER BY codigo LIMIT 1").fetchone()[0]
+        try:
+            agregar(A, codigo, dia_paquete)
+            c.cierto(False, "sin ligar, la primera reserva no deberia recibir un tour de la segunda")
+        except HTTPException as e:
+            c.igual(e.status_code, 400, "sin ligar, cada reserva tiene su estadia")
+
+    with _base(_noche_adicional(dia_del_empalme=5), confirmado=True) as conn:
+        # EL SELECTOR: la estadia entera, abriendo cualquiera de las dos.
+        for conf in (A, B):
+            it = main.obtener_itinerario(conf, user=user)
+            c.igual((it["estadia_desde"], it["estadia_hasta"]), (iso(llegada), iso(salida)),
+                    f"abriendo {conf}, el selector va de la llegada de la primera a la salida de la ultima")
+
+        # AGREGAR desde la primera un dia de la segunda: entra, y va a la reserva del dia.
+        r = agregar(A, codigo, dia_paquete)
+        c.igual(r["status"], "ok", "el tour del paquete se agrega desde la noche adicional")
+        fila = conn.execute("SELECT conf_no, origen FROM tour_asignado WHERE id = ?", (r["id"],)).fetchone()
+        c.igual((fila[0], fila[1]), (B, "MANUAL"), "y queda en la reserva en que el huesped esta ese dia")
+        it = main.obtener_itinerario(A, user=user)
+        c.cierto(any(t["id"] == r["id"] for t in it["tours_reserva"]),
+                 "la pantalla lo lista entre los tours de la estadia")
+        c.cierto(any((f.get("dia") or "").strip() == itin._fecha_larga(iso(dia_paquete)) for f in it["filas"]),
+                 "y sale en el itinerario del huesped")
+        # EL DIA DEL EMPALME es de la que empieza.
+        r2 = agregar(A, codigo, empalme)
+        c.igual(conn.execute("SELECT conf_no FROM tour_asignado WHERE id = ?", (r2["id"],)).fetchone()[0], B,
+                "el dia del empalme el tour va a la reserva que empieza")
+        # NO SE DUPLICA desde la otra mitad.
+        try:
+            agregar(B, codigo, dia_paquete)
+            c.cierto(False, "el mismo tour el mismo dia no deberia agregarse otra vez desde la otra mitad")
+        except HTTPException as e:
+            c.igual(e.status_code, 409, "el mismo tour el mismo dia se rechaza aunque se pida desde la otra mitad")
+        # Y AUNQUE EL QUE YA ESTA VIVA EN LA OTRA MITAD: Opera le puso a la noche adicional
+        # un tour el dia del empalme, que hoy iria a la segunda reserva.
+        otro = conn.execute("SELECT codigo FROM tour_catalogo WHERE activo = 1 AND codigo != ? "
+                            "AND IFNULL(requiere_entrada_sinac, 0) = 0 ORDER BY codigo LIMIT 1",
+                            (codigo,)).fetchone()[0]
+        conn.execute("INSERT INTO tour_asignado (conf_no, fecha, tour_codigo, pax, origen) "
+                     "VALUES (?, ?, ?, 2, 'PDF')", (A, iso(empalme), otro))
+        conn.commit()
+        try:
+            agregar(A, otro, empalme)
+            c.cierto(False, "un tour que ya esta en la otra mitad ese dia no deberia duplicarse")
+        except HTTPException as e:
+            c.igual(e.status_code, 409, "el que ya esta en la otra mitad ese dia tambien cuenta como repetido")
+        # FUERA DE LA ESTADIA ENTERA sigue sin entrar.
+        for dia, que in ((salida + datetime.timedelta(days=1), "despues de la salida"),
+                         (llegada - datetime.timedelta(days=1), "antes de la llegada")):
+            try:
+                agregar(A, codigo, dia)
+                c.cierto(False, f"un tour {que} no deberia entrar")
+            except HTTPException as e:
+                c.igual(e.status_code, 400, f"un tour {que} de la estadia entera se rechaza")
+
+        # MOVER un tour de la primera a un dia de la segunda: entra, y se queda en su reserva
+        # (uno que vino de Opera lo rehace la sincronizacion de SU reserva).
+        cur = conn.execute("INSERT INTO tour_asignado (conf_no, fecha, tour_codigo, pax, origen) "
+                           "VALUES (?, ?, ?, 2, 'PDF')", (A, iso(llegada), codigo))
+        conn.commit()
+        movido = main.cambiar_fecha_tour(cur.lastrowid, iso(salida - datetime.timedelta(days=1)), user=user)
+        c.igual(movido["status"], "ok", "un tour de la noche adicional se mueve a un dia del paquete")
+        c.igual(conn.execute("SELECT conf_no FROM tour_asignado WHERE id = ?", (cur.lastrowid,)).fetchone()[0], A,
+                "y se queda en su reserva")
+
+        # LA AGENDA ofrece en cada tour la estadia entera.
+        filas = main.agenda(desde=iso(llegada), hasta=iso(salida), user=user)
+        de_a = [f for f in filas if str(f.get("conf_no")) == A]
+        c.cierto(bool(de_a) and (de_a[0]["estadia_desde"], de_a[0]["estadia_hasta"]) == (iso(llegada), iso(salida)),
+                 "la Agenda deja mover el tour de la primera mitad a cualquier dia de la estadia")
+
+    # CON CAMBIO DE CUARTO, el tour del dia nuevo va a la reserva del cuarto nuevo.
+    with _base(_mudanza(dia_del_cambio=5), confirmado=True) as conn:
+        r = agregar(A, codigo, HOY + datetime.timedelta(days=6))
+        fila = conn.execute("SELECT ta.conf_no, r.room_no FROM tour_asignado ta JOIN reserva r "
+                            "ON r.conf_no = ta.conf_no WHERE ta.id = ?", (r["id"],)).fetchone()
+        c.igual((fila[0], fila[1]), (B, "08"), "despues de la mudanza, el tour sale con el cuarto nuevo")
+
+
 PRUEBAS = [
     # Que el sistema sospeche
     uno_sale_y_otro_entra_con_el_mismo_nombre,
@@ -1855,6 +1961,8 @@ PRUEBAS = [
     confirmar_rehace_los_itinerarios_de_verdad,
     la_pantalla_pregunta_y_deja_contestar,
     el_boton_manual_elige_un_huesped_y_un_cuarto_libre,
+    # Los tours de una estadia partida
+    los_tours_se_agregan_en_toda_la_estadia_partida,
 ]
 
 if __name__ == "__main__":
