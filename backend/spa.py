@@ -42,6 +42,42 @@ CONFIG_POR_DEFECTO = {
     "paso_minutos": 15,
 }
 
+# EL WELLNESS PROGRAM (2027-01-01). Lo pidió el lodge: un botón en el spa «que trabaje de
+# la misma forma que se agenda un tratamiento», con lugares y horas por definir, su enlace
+# para el huésped, y en «Nueva cita» poder escoger si es spa o wellness.
+#
+# Por eso vive en las MISMAS tablas, con una columna `programa`: el itinerario, la hoja
+# del día, el resumen, la cancelación cuando cae una reserva y el cambio de cuarto ya
+# saben tratar una cita, y una tabla aparte obligaba a enseñárselo a cada uno otra vez —
+# que es como en este sistema una regla queda arreglada en un sitio y rota en otro.
+#
+# Lo que SÍ es distinto es cómo se reparte la hora, y no se mezcla:
+#   · SPA: horario de apertura, terapeutas libres, espacio entre citas.
+#   · WELLNESS: HORAS FIJAS (las sesiones empiezan a horas establecidas), un CUPO por
+#     sesión (una clase de yoga admite a varios) y un LUGAR que no puede tener dos
+#     actividades distintas a la vez.
+PROGRAMAS = ("SPA", "WELLNESS")
+NOMBRE_PROGRAMA = {"SPA": "Spa", "WELLNESS": "Wellness Program"}
+
+CONFIG_WELLNESS_PATH = os.path.join(os.path.dirname(CONFIG_PATH), "config_wellness.json")
+
+# Sin horas: «por definir», dijo el lodge. Mientras esté vacía el huésped no puede pedir
+# por su enlace —no hay a qué hora ofrecerle nada— y recepción agenda a mano a la hora
+# que acuerde.
+CONFIG_WELLNESS_POR_DEFECTO = {"horas": []}
+MAXIMO_HORAS_WELLNESS = 24
+
+
+def programa_de(valor):
+    """'SPA' o 'WELLNESS'. Lo que no se reconoce es SPA, que es lo que era todo antes."""
+    p = str(valor or "").strip().upper()
+    return p if p in PROGRAMAS else "SPA"
+
+
+def es_wellness(cita_o_servicio):
+    return programa_de((cita_o_servicio or {}).get("programa")) == "WELLNESS"
+
+
 ESTADOS = ("SOLICITADA", "CONFIRMADA", "HECHA", "CANCELADA")
 # Las que ocupan a una terapeuta. Una cancelada no estorba, y una hecha ya pasó pero
 # sigue ocupando su hueco en el día que se está mirando.
@@ -81,6 +117,53 @@ def guardar_config(cfg):
         raise ValueError("La hora de cierre tiene que ser después de la de apertura.")
     os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(limpia, f, ensure_ascii=False, indent=2)
+    return limpia
+
+
+def _horas_limpias(horas):
+    """Las horas del programa: normalizadas, sin repetir y en orden.
+
+    «7:00», «07:00» y «07:00 » son la misma sesión. Sin normalizar, la misma hora
+    saldría dos veces en el enlace del huésped y cada mitad llenaría su propio cupo.
+    """
+    if isinstance(horas, str):
+        horas = horas.replace(";", ",").split(",")
+    vistas = set()
+    for h in horas or []:
+        m = _minutos(h)
+        if m is not None:
+            vistas.add(m)
+    return [_hhmm(m) for m in sorted(vistas)]
+
+
+def cargar_config_wellness():
+    cfg = {"horas": list(CONFIG_WELLNESS_POR_DEFECTO["horas"])}
+    if os.path.exists(CONFIG_WELLNESS_PATH):
+        try:
+            with open(CONFIG_WELLNESS_PATH, encoding="utf-8-sig") as f:
+                guardada = json.load(f)
+            if isinstance(guardada, dict):
+                cfg["horas"] = _horas_limpias(guardada.get("horas"))
+        except (OSError, ValueError):
+            pass      # un archivo torcido no puede tumbar la pantalla del spa
+    return cfg
+
+
+def guardar_config_wellness(cfg):
+    horas_pedidas = (cfg or {}).get("horas")
+    if isinstance(horas_pedidas, str):
+        horas_pedidas = horas_pedidas.replace(";", ",").split(",")
+    horas_pedidas = [h for h in (horas_pedidas or []) if str(h).strip()]
+    malas = [str(h).strip() for h in horas_pedidas if _minutos(h) is None]
+    if malas:
+        raise ValueError(f"Estas horas no tienen el formato hora:minutos: {', '.join(malas)}.")
+    horas = _horas_limpias(horas_pedidas)
+    if len(horas) > MAXIMO_HORAS_WELLNESS:
+        raise ValueError(f"Son demasiadas horas: el máximo es {MAXIMO_HORAS_WELLNESS}.")
+    limpia = {"horas": horas}
+    os.makedirs(os.path.dirname(CONFIG_WELLNESS_PATH), exist_ok=True)
+    with open(CONFIG_WELLNESS_PATH, "w", encoding="utf-8") as f:
         json.dump(limpia, f, ensure_ascii=False, indent=2)
     return limpia
 
@@ -250,7 +333,16 @@ def revisar_choque(citas_del_dia, hora, minutos, terapeutas, cfg, excluir_id=Non
                 break
     else:
         # Sin terapeuta elegida: se cuenta cuántas citas se solapan con esta.
-        solapan = sum(1 for c in activas if le_quita_el_hueco(c))
+        #
+        # LAS DEL WELLNESS PROGRAM NO OCUPAN CABINA. Una clase de yoga en el deck no le
+        # quita una terapeuta al spa... salvo que la dé una de ellas. Entonces cuenta UNA
+        # vez por terapeuta, no una por huésped: seis personas en la misma clase son una
+        # sola terapeuta ocupada, no seis.
+        solapan = sum(1 for c in activas if not es_wellness(c) and le_quita_el_hueco(c))
+        ocupadas_en_wellness = {c.get("terapeuta") for c in activas
+                                if es_wellness(c) and c.get("terapeuta") in terapeutas
+                                and le_quita_el_hueco(c)}
+        solapan += len(ocupadas_en_wellness)
         libres = max(len(terapeutas), 0) - solapan
         if libres <= 0:
             avisos.append(
@@ -299,6 +391,196 @@ def terapeuta_sugerida(citas_del_dia, hora, minutos, terapeutas, cfg, excluir_id
 
 
 # ---------------------------------------------------------------------------
+# Choques del Wellness Program
+# ---------------------------------------------------------------------------
+
+def _tramo(cita):
+    """(desde, hasta) en minutos, sin espacio entre citas. None si no tiene hora."""
+    inicio = _minutos(cita.get("hora"))
+    if inicio is None:
+        return None
+    return inicio, inicio + int(cita.get("minutos") or 60)
+
+
+def _se_cruzan(a, b):
+    return bool(a and b) and a[0] < b[1] and b[0] < a[1]
+
+
+def _misma_sesion(c, codigo, hora):
+    """¿Esa cita es de la MISMA sesión —misma actividad, misma hora—?
+
+    Es lo que distingue al wellness del spa: seis huéspedes en la clase de yoga de las
+    7:00 no chocan entre ellos, comparten sesión. Sin esto, la segunda persona que se
+    apunta vería «el deck ya está ocupado» — por su propia clase.
+    """
+    return (es_wellness(c) and (c.get("servicio_codigo") or "") == (codigo or "")
+            and normalizar_hora(c.get("hora")) == normalizar_hora(hora))
+
+
+def revisar_choque_wellness(citas_del_dia, servicio, hora, cfg_w, excluir_id=None,
+                            terapeuta=None, lugar=None):
+    """¿Cabe esta persona en esa sesión? Devuelve los avisos (vacío si cabe).
+
+    `servicio` es la actividad: {codigo, nombre, minutos, cupo}. Se miran cuatro cosas:
+
+      · LA HORA, contra las horas establecidas del programa. Si todavía no hay ninguna
+        definida no se avisa: recepción agenda a la hora que acuerde.
+      · EL CUPO de esa sesión. Con cupo 8, la novena no entra.
+      · EL LUGAR: dos actividades distintas no pueden estar en el deck a la vez.
+      · QUIEN LA DA: si ya tiene otra cosa a esa hora —otra clase, o un masaje del spa,
+        porque las terapeutas pueden dar las dos cosas—.
+
+    Igual que en el spa, en la pantalla esto AVISA y no bloquea; al huésped por su enlace
+    sí se le bloquea, porque se iría creyendo que tiene un lugar que no existe.
+    """
+    avisos = []
+    hora = normalizar_hora(hora)
+    if hora is None:
+        return ["La hora no tiene el formato hora:minutos."]
+    codigo = (servicio or {}).get("codigo") or ""
+    dura = int((servicio or {}).get("minutos") or 60)
+    mio = (_minutos(hora), _minutos(hora) + dura)
+
+    horas = (cfg_w or {}).get("horas") or []
+    if horas and hora not in horas:
+        avisos.append(f"Las {hora} no es una de las horas del programa "
+                      f"({', '.join(horas)}).")
+
+    activas = [c for c in citas_del_dia
+               if c.get("estado") in ESTADOS_QUE_OCUPAN and c.get("id") != excluir_id]
+
+    cupo = max(int((servicio or {}).get("cupo") or 1), 1)
+    ya = sum(1 for c in activas if _misma_sesion(c, codigo, hora))
+    if ya >= cupo:
+        avisos.append(f"La sesión de las {hora} ya está llena ({ya} de {cupo}).")
+
+    if lugar:
+        for c in activas:
+            if (es_wellness(c) and (c.get("lugar") or "") == lugar
+                    and not _misma_sesion(c, codigo, hora)
+                    and _se_cruzan(mio, _tramo(c))):
+                avisos.append(
+                    f"«{lugar}» ya está ocupado a las {c.get('hora')} con "
+                    f"{c.get('servicio_nombre') or c.get('servicio_codigo')}.")
+                break
+
+    if terapeuta:
+        for c in activas:
+            if ((c.get("terapeuta") or "") == terapeuta
+                    and not _misma_sesion(c, codigo, hora)
+                    and _se_cruzan(mio, _tramo(c))):
+                avisos.append(
+                    f"{terapeuta} ya tiene {c.get('servicio_nombre') or c.get('servicio_codigo')} "
+                    f"a las {c.get('hora')}.")
+                break
+    return avisos
+
+
+def horas_libres_wellness(citas_del_dia, servicio, cfg_w, excluir_id=None):
+    """Las horas establecidas en que esa actividad todavía tiene lugar.
+
+    SOLO las establecidas: al huésped no se le ofrece una sesión que el programa no da.
+    Sin horas definidas, la lista sale vacía y el enlace se lo dice.
+    """
+    lugar = (servicio or {}).get("lugar")
+    return [h for h in (cfg_w or {}).get("horas") or []
+            if not revisar_choque_wellness(citas_del_dia, servicio, h, cfg_w,
+                                           excluir_id=excluir_id, lugar=lugar)]
+
+
+def choques_de(cita, citas_del_dia, terapeutas, cfg, cfg_w):
+    """Los avisos de una cita ya guardada, con la regla de SU programa.
+
+    Un solo sitio que decide cuál aplica, para que la agenda, el alta y el cambio de hora
+    no puedan mirar una cita de yoga con la regla de las cabinas.
+    """
+    if not cita.get("hora") or cita.get("estado") == "CANCELADA":
+        return []
+    if es_wellness(cita):
+        servicio = {"codigo": cita.get("servicio_codigo"),
+                    "nombre": cita.get("servicio_nombre"),
+                    "minutos": cita.get("minutos"),
+                    "cupo": cita.get("servicio_cupo") or 1}
+        return revisar_choque_wellness(citas_del_dia, servicio, cita["hora"], cfg_w,
+                                       excluir_id=cita.get("id"),
+                                       terapeuta=cita.get("terapeuta"),
+                                       lugar=cita.get("lugar"))
+    return revisar_choque(citas_del_dia, cita["hora"], cita.get("minutos"), terapeutas,
+                          cfg, excluir_id=cita.get("id"), terapeuta=cita.get("terapeuta"),
+                          room_no=cita.get("room_no"))
+
+
+# ---------------------------------------------------------------------------
+# Los lugares del Wellness Program
+# ---------------------------------------------------------------------------
+
+class LugarInvalido(Exception):
+    """El lugar no se puede guardar o poner así."""
+
+
+LARGO_LUGAR = 60
+
+
+def lugares_wellness(conn, solo_activos=False):
+    sql = "SELECT id, nombre, activo FROM wellness_lugar"
+    if solo_activos:
+        sql += " WHERE activo = 1"
+    return [dict(r) for r in conn.execute(sql + " ORDER BY nombre COLLATE NOCASE")]
+
+
+def guardar_lugar_wellness(conn, nombre, lugar_id=None):
+    """Agrega un lugar o lo renombra. RENOMBRAR ARRASTRA las actividades y las citas que
+    ya lo tenían: sirve para corregir un nombre mal escrito sin dejar citas huérfanas."""
+    nombre = " ".join(str(nombre or "").split())
+    if not nombre:
+        raise LugarInvalido("Falta el nombre del lugar.")
+    if len(nombre) > LARGO_LUGAR:
+        raise LugarInvalido("El nombre es muy largo.")
+    # Se compara aquí y no con LOWER() de SQLite, que no baja las tildes.
+    for r in conn.execute("SELECT id, nombre FROM wellness_lugar"):
+        if r["nombre"].casefold() == nombre.casefold() and r["id"] != lugar_id:
+            raise LugarInvalido(f"Ya existe el lugar «{r['nombre']}».")
+    if lugar_id is None:
+        cur = conn.execute("INSERT INTO wellness_lugar (nombre) VALUES (?)", (nombre,))
+        conn.commit()
+        return cur.lastrowid
+    antes = conn.execute("SELECT nombre FROM wellness_lugar WHERE id = ?",
+                         (lugar_id,)).fetchone()
+    if not antes:
+        raise LugarInvalido("Ese lugar no existe.")
+    conn.execute("UPDATE wellness_lugar SET nombre = ? WHERE id = ?", (nombre, lugar_id))
+    conn.execute("UPDATE spa_servicio SET lugar = ? WHERE lugar = ?", (nombre, antes["nombre"]))
+    conn.execute("UPDATE spa_cita SET lugar = ? WHERE lugar = ?", (nombre, antes["nombre"]))
+    conn.commit()
+    return lugar_id
+
+
+def estado_lugar_wellness(conn, lugar_id, activo):
+    """Apagar lo saca de las listas; lo que ya lo tiene se queda como está."""
+    n = conn.execute("UPDATE wellness_lugar SET activo = ? WHERE id = ?",
+                     (1 if activo else 0, lugar_id)).rowcount
+    conn.commit()
+    if not n:
+        raise LugarInvalido("Ese lugar no existe.")
+
+
+def lugar_valido(conn, lugar):
+    """El nombre del lugar tal como está en el catálogo, None si viene vacío.
+
+    Tiene que existir: un lugar escrito a mano que no está en la lista es el «deck» y
+    «Deck » que la lista existe para evitar. Uno APAGADO sí vale, para no obligar a
+    cambiarle el lugar a una cita vieja al tocarle la hora.
+    """
+    lugar = " ".join(str(lugar or "").split())
+    if not lugar:
+        return None
+    for r in conn.execute("SELECT nombre FROM wellness_lugar"):
+        if r["nombre"].casefold() == lugar.casefold():
+            return r["nombre"]
+    raise LugarInvalido(f"«{lugar}» no está en la lista de lugares del Wellness Program.")
+
+
+# ---------------------------------------------------------------------------
 # Cambiar el tratamiento de una cita
 # ---------------------------------------------------------------------------
 
@@ -332,10 +614,15 @@ def cambiar_tratamiento(conn, cita_id, codigo):
         return actual["servicio_codigo"], actual["minutos"]
 
     fila = conn.execute(
-        "SELECT codigo, minutos FROM spa_servicio WHERE codigo = ? AND activo = 1",
+        "SELECT codigo, minutos, programa FROM spa_servicio WHERE codigo = ? AND activo = 1",
         (codigo,)).fetchone()
     if not fila:
         raise TratamientoInvalido("Ese tratamiento no está en el catálogo activo")
+    # Un masaje no se convierte en una clase de yoga cambiando el selector: son agendas
+    # distintas, con reglas distintas, y la cita quedaría contada en la que no es.
+    if programa_de(fila["programa"]) != programa_de(actual.get("programa")):
+        raise TratamientoInvalido(
+            "Esa actividad es de otro programa. Cancela esta cita y crea la nueva.")
 
     # Si el tratamiento nuevo no trae duración se conserva la que tenía. Dejarla en
     # blanco haría INVISIBLE el choque, que es peor que una duración aproximada.

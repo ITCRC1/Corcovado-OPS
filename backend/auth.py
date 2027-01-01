@@ -209,7 +209,9 @@ PANTALLAS = [
     # El spa va aquí, junto a las pantallas de operación del día. Es su propio permiso
     # porque quien atiende el spa no necesita ver el resto, y porque los avisos de citas
     # nuevas se mandan a quien tenga este permiso: recepción y spa.
-    ("spa", "Spa"),
+    # «Wellness y Spa» desde 2027-01-01: la pantalla lleva también el Wellness Program.
+    # La llave sigue siendo 'spa' para no tocar los permisos ya guardados.
+    ("spa", "Wellness y Spa"),
     ("analitica", "Analítica"),
     ("resumen", "Resumen de operación"),
     ("importar", "Importar PDF"),

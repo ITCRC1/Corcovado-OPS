@@ -142,6 +142,10 @@ ACTIVIDADES = {
     # huésped entienda de qué es la línea en su itinerario.
     "Spa Treatment": {"es": "Tratamiento de spa", "pt": "Tratamento de spa",
                       "fr": "Soin au spa", "ru": "Спа-процедура"},
+    # El Wellness Program: yoga, meditación... Igual que el spa, el nombre de la
+    # actividad no se traduce; el encabezado sí.
+    "Wellness Program": {"es": "Programa de bienestar", "pt": "Programa de bem-estar",
+                         "fr": "Programme bien-être", "ru": "Велнес-программа"},
     # El BT: el viaje de bote EXTRA de mitad de estadía. No es un tour —no lleva guía ni
     # entra a ningún parque— así que se llama por lo que es.
     "Boat Transfer": {"es": "Traslado en bote", "pt": "Traslado de barco",
@@ -222,6 +226,21 @@ FRASES = {
     "Confirmed with the spa": {
         "es": "Confirmado con el spa", "pt": "Confirmado com o spa",
         "fr": "Confirmé avec le spa", "ru": "Подтверждено спа-центром"},
+    # --- Wellness Program ---
+    # «Please arrive 10 minutes early» es el principio de la frase del spa; no estorba,
+    # porque se reemplaza de la más larga a la más corta y la del spa va primero.
+    "Please arrive 10 minutes early": {
+        "es": "Por favor llega 10 minutos antes",
+        "pt": "Por favor chegue 10 minutos antes",
+        "fr": "Merci d'arriver 10 minutes en avance",
+        "ru": "Пожалуйста, приходите на 10 минут раньше"},
+    "Confirmed with the wellness team": {
+        "es": "Confirmado con el equipo de bienestar",
+        "pt": "Confirmado com a equipe de bem-estar",
+        "fr": "Confirmé avec l'équipe bien-être",
+        "ru": "Подтверждено велнес-командой"},
+    # Con los dos puntos: «Location» suelto podría tocar lo que recepción escribe.
+    "Location:": {"es": "Lugar:", "pt": "Local:", "fr": "Lieu :", "ru": "Место:"},
     "(5 HOURS TOUR)": {"es": "(TOUR DE 5 HORAS)", "pt": "(TOUR DE 5 HORAS)",
                        "fr": "(EXCURSION DE 5 HEURES)", "ru": "(5 ЧАСОВ)"},
     "(4 HOURS TOUR)": {"es": "(TOUR DE 4 HORAS)", "pt": "(TOUR DE 4 HORAS)",

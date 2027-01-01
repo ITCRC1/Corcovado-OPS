@@ -171,6 +171,70 @@ TEXTOS = {
     },
 }
 
+TEXTOS["en"]["sin_servicios"] = "There are no treatments to book online right now. Reception will help you."
+TEXTOS["es"]["sin_servicios"] = "Ahora mismo no hay tratamientos para reservar en línea. En recepción te ayudamos."
+
+# EL WELLNESS PROGRAM usa esta MISMA página —lo pidió el lodge: «que trabaje de la misma
+# forma que se agenda un tratamiento de spa»—, con la ficha de salud igual (una clase de
+# yoga con una cirugía reciente importa tanto como un masaje). Cambian las palabras y
+# una cosa de fondo: las sesiones empiezan a HORAS ESTABLECIDAS, no cuando haya cabina,
+# así que la página dice cuáles son en vez del horario de apertura.
+#
+# Solo lo que cambia; lo demás se toma del spa.
+TEXTOS_WELLNESS = {
+    "en": {
+        "titulo": "Wellness Program",
+        "pide_t": "Book your session",
+        "pide_d": "Sessions start at {horas}.",
+        "pide_d_vacio": "Session times are still being set. Reception will help you book.",
+        "nombre_ayuda": "— who is taking part",
+        "tratamiento": "Activity",
+        "elige_antes": "Choose the activity and the day first.",
+        "sin_hueco": "There are no free sessions left for that activity that day.",
+        "es_solicitud": ("This is a <strong>request</strong>. The wellness team will confirm "
+                         "it; if that session is full, we will offer you another."),
+        "antes_t": "Before your session",
+        "antes_d": "For your health and safety. Only the wellness team sees this.",
+        "enviar": "Book the session",
+        "falta_nombre": "Write the name of the guest taking part.",
+        "falta_trat": "Choose the activity.",
+        "listo_d": ("The wellness team will confirm your session. You can book another "
+                    "one here if you wish."),
+        "sin_servicios": "There are no activities to book online yet. Reception will help you.",
+    },
+    "es": {
+        "titulo": "Wellness Program",
+        "pide_t": "Pide tu sesión",
+        "pide_d": "Las sesiones empiezan a las {horas}.",
+        "pide_d_vacio": ("Las horas de las sesiones todavía se están definiendo. En "
+                         "recepción te ayudamos a reservar."),
+        "nombre_ayuda": "— quién participa",
+        "tratamiento": "Actividad",
+        "elige_antes": "Elige primero la actividad y el día.",
+        "sin_hueco": "Ese día ya no quedan sesiones libres de esa actividad.",
+        "es_solicitud": ("Esto es una <strong>solicitud</strong>. El equipo de bienestar te "
+                         "la confirma; si esa sesión se llenara, te proponemos otra."),
+        "antes_t": "Antes de tu sesión",
+        "antes_d": "Por tu salud y seguridad. Solo lo ve el equipo de bienestar.",
+        "enviar": "Pedir la sesión",
+        "falta_nombre": "Escribe el nombre de quien participa.",
+        "falta_trat": "Elige la actividad.",
+        "listo_d": ("El equipo de bienestar te confirma la sesión. Puedes pedir otra aquí "
+                    "mismo si quieres."),
+        "sin_servicios": ("Todavía no hay actividades para reservar en línea. En recepción "
+                          "te ayudamos."),
+    },
+}
+
+
+def textos_de(programa):
+    """Los textos de la página para ese programa: los del spa, con lo del wellness encima."""
+    if str(programa or "").upper() != "WELLNESS":
+        return TEXTOS
+    return {idioma: {**base, **TEXTOS_WELLNESS.get(idioma, {})}
+            for idioma, base in TEXTOS.items()}
+
+
 IDIOMA_POR_DEFECTO = "en"
 
 
@@ -184,12 +248,17 @@ def idioma_valido(idioma):
     return corto if corto in TEXTOS else IDIOMA_POR_DEFECTO
 
 
-def html(conf_no, token, idioma=None):
+def html(conf_no, token, idioma=None, programa="SPA"):
+    programa = "WELLNESS" if str(programa or "").upper() == "WELLNESS" else "SPA"
+    textos = textos_de(programa)
+    titulo = textos[IDIOMA_POR_DEFECTO]["titulo"]
     return (_PLANTILLA
             .replace("{{CONF}}", conf_no)
             .replace("{{TOKEN}}", token)
+            .replace("{{PROGRAMA}}", programa)
+            .replace("{{TITULO}}", titulo)
             .replace("{{IDIOMA}}", idioma_valido(idioma))
-            .replace("{{TEXTOS}}", json.dumps(TEXTOS, ensure_ascii=False)))
+            .replace("{{TEXTOS}}", json.dumps(textos, ensure_ascii=False)))
 
 
 _PLANTILLA = r"""<!doctype html>
@@ -197,7 +266,7 @@ _PLANTILLA = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Spa · Corcovado Wilderness Lodge</title>
+<title>{{TITULO}} · Corcovado Wilderness Lodge</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Karla:wght@400;600&display=swap">
 <style>
   :root {
@@ -264,7 +333,7 @@ _PLANTILLA = r"""<!doctype html>
 <header>
   <div class="idiomas" id="idiomas"></div>
   <p class="lodge">Corcovado Wilderness Lodge</p>
-  <h1>Spa</h1>
+  <h1>{{TITULO}}</h1>
 </header>
 <div class="envoltorio">
   <div id="pantalla"><div class="tarjeta"><p class="sub">…</p></div></div>
@@ -272,8 +341,9 @@ _PLANTILLA = r"""<!doctype html>
 </div>
 
 <script>
-const CONF = "{{CONF}}", TOKEN = "{{TOKEN}}";
+const CONF = "{{CONF}}", TOKEN = "{{TOKEN}}", PROGRAMA = "{{PROGRAMA}}";
 const API = `/api/spa/publico/${CONF}/${TOKEN}`;
+const ES_WELLNESS = PROGRAMA === "WELLNESS";
 const TEXTOS = {{TEXTOS}};
 const NOMBRES_IDIOMA = { en: "EN", es: "ES" };
 
@@ -351,7 +421,7 @@ async function cargar() {
   document.getElementById("pantalla").innerHTML =
     `<div class="tarjeta"><p class="sub">${esc(T("cargando"))}</p></div>`;
   try {
-    const res = await fetch(API);
+    const res = await fetch(`${API}?programa=${PROGRAMA}`);
     if (!res.ok) throw new Error("enlace");
     D = await res.json();
   } catch (e) {
@@ -379,16 +449,28 @@ function dibujar(mensaje) {
       ${mias.length ? `<div class="mias">
         <p style="font-weight:600;">${esc(T("ya_pedido"))}</p>
         ${mias.map(c => `<p>${esc(c.fecha)}${c.hora ? " · " + esc(c.hora) : ""} ·
-          ${esc(c.servicio_nombre || "")}${c.nombre_huesped
+          ${esc(c.servicio_nombre || "")}${c.lugar ? ` <span class="ayuda">· ${esc(c.lugar)}</span>` : ""}${c.nombre_huesped
             ? ` <span class="ayuda">${esc(T("para"))} ${esc(c.nombre_huesped)}</span>` : ""}
           <span class="etiqueta ${c.estado === "CONFIRMADA" ? "ok" : ""}">${
             esc(c.estado === "CONFIRMADA" ? T("confirmada") : T("por_confirmar"))}</span></p>`).join("")}
       </div>` : ""}
     </div>
+    ${s.length ? formularioDePedido(s) : `<div class="tarjeta"><p class="sub" style="margin:0;">${esc(T("sin_servicios"))}</p></div>`}`;
+}
 
+// Lo que dice debajo del título: el horario del spa, o las horas establecidas del
+// Wellness Program, que son a las que empiezan las sesiones.
+function textoDelHorario() {
+  if (!ES_WELLNESS) return T("pide_d", { abre: D.config.abre, cierra: D.config.cierra });
+  const horas = (D.config.horas || []);
+  return horas.length ? T("pide_d", { horas: horas.join(" · ") }) : T("pide_d_vacio");
+}
+
+function formularioDePedido(s) {
+  return `
     <div class="tarjeta">
       <h2>${esc(T("pide_t"))}</h2>
-      <p class="sub">${esc(T("pide_d", { abre: D.config.abre, cierra: D.config.cierra }))}</p>
+      <p class="sub">${esc(textoDelHorario())}</p>
 
       <label>${esc(T("nombre_q"))} <span class="ayuda">${esc(T("nombre_ayuda"))}</span></label>
       <input type="text" id="nombre" maxlength="60" placeholder="${esc(T("nombre_ph"))}">
@@ -396,7 +478,7 @@ function dibujar(mensaje) {
       <label>${esc(T("tratamiento"))}</label>
       <select id="serv" onchange="verHoras()">
         <option value="">${esc(T("elige_uno"))}</option>
-        ${s.map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)} — ${x.minutos} ${esc(T("minutos"))}</option>`).join("")}
+        ${s.map(x => `<option value="${esc(x.codigo)}">${esc(x.nombre)} — ${x.minutos} ${esc(T("minutos"))}${x.lugar ? " · " + esc(x.lugar) : ""}</option>`).join("")}
       </select>
 
       <label>${esc(T("dia"))}</label>

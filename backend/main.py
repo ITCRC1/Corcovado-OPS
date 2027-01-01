@@ -450,7 +450,7 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
                   COALESCE(r.room_no, c.room_no) AS room_no,
                   c.room_no AS room_no_pedida,
                   c.nombre_huesped, c.embarazo, c.cirugia_reciente, c.buceo_24h,
-                  s.nombre AS servicio_nombre
+                  s.nombre AS servicio_nombre, c.programa, c.lugar
            FROM spa_cita c
            LEFT JOIN spa_servicio s ON s.codigo = c.servicio_codigo
            LEFT JOIN reserva r ON r.conf_no = c.conf_no
@@ -1081,7 +1081,7 @@ def _datos_del_resumen(fecha):
                   c.room_no AS room_no_pedida,
                   c.nombre_huesped, c.nota_operacion,
                   c.embarazo, c.cirugia_reciente, c.buceo_24h,
-                  s.nombre AS servicio_nombre
+                  s.nombre AS servicio_nombre, c.programa, c.lugar
            FROM spa_cita c
            LEFT JOIN spa_servicio s ON s.codigo = c.servicio_codigo
            LEFT JOIN reserva r ON r.conf_no = c.conf_no
@@ -2791,11 +2791,11 @@ def analitica(desde: str, hasta: str, user: dict = Depends(exige("analitica"))):
     # trabajo hecho ni comprometido, y meterla infla el número. Las canceladas quedan
     # fuera por lo mismo.
     spa_por_tratamiento = conn.execute(
-        """SELECT COALESCE(s.nombre, c.servicio_codigo) AS tratamiento,
+        """SELECT COALESCE(s.nombre, c.servicio_codigo) AS tratamiento, c.programa,
                   COUNT(*) AS citas, COALESCE(SUM(c.minutos), 0) AS minutos
            FROM spa_cita c LEFT JOIN spa_servicio s ON s.codigo = c.servicio_codigo
            WHERE c.fecha BETWEEN ? AND ? AND c.estado IN ('HECHA','CONFIRMADA')
-           GROUP BY tratamiento ORDER BY citas DESC, tratamiento""",
+           GROUP BY tratamiento, c.programa ORDER BY citas DESC, tratamiento""",
         (desde, hasta)).fetchall()
     spa_por_terapeuta = conn.execute(
         """SELECT c.terapeuta, COUNT(*) AS citas, COALESCE(SUM(c.minutos), 0) AS minutos
@@ -5351,10 +5351,17 @@ import spa as _spa
 from fastapi.responses import HTMLResponse
 
 
-def _servicios_spa(conn, todos=False):
-    cond = "" if todos else "WHERE activo = 1"
+def _servicios_spa(conn, todos=False, programa=None):
+    """Los tratamientos y las actividades. Con `programa`, solo los de ese programa."""
+    cond, params = [], []
+    if not todos:
+        cond.append("activo = 1")
+    if programa:
+        cond.append("programa = ?")
+        params.append(_spa.programa_de(programa))
+    donde = (" WHERE " + " AND ".join(cond)) if cond else ""
     return [dict(r) for r in conn.execute(
-        f"SELECT * FROM spa_servicio {cond} ORDER BY orden, nombre")]
+        f"SELECT * FROM spa_servicio{donde} ORDER BY orden, nombre", params)]
 
 
 def _terapeutas_spa(conn, todas=False):
@@ -5382,6 +5389,7 @@ def _citas_spa(conn, desde=None, hasta=None, conf_no=None, incluir_canceladas=Tr
     query = """SELECT c.*,
                       r.room_no AS room_no_reserva,
                       s.nombre AS servicio_nombre, s.tipo AS servicio_tipo,
+                      s.cupo AS servicio_cupo,
                       r.nombre_principal, r.arr_date, r.dep_date, r.res_status
                FROM spa_cita c
                LEFT JOIN spa_servicio s ON s.codigo = c.servicio_codigo
@@ -5442,12 +5450,16 @@ def _con_avisos(conn, citas):
 
 @app.get("/api/spa/catalogo")
 def spa_catalogo(todos: bool = False, user: dict = Depends(exige("spa", "catalogo"))):
-    """Los tratamientos, las terapeutas y el horario del spa."""
+    """Los tratamientos, las terapeutas y el horario del spa. Y lo del Wellness Program:
+    sus actividades van en `servicios` con programa 'WELLNESS', más sus lugares y sus
+    horas establecidas."""
     conn = get_connection()
     try:
         return {"servicios": _servicios_spa(conn, todos),
                 "terapeutas": _terapeutas_spa(conn, todos),
-                "config": _spa.cargar_config()}
+                "config": _spa.cargar_config(),
+                "wellness": _spa.cargar_config_wellness(),
+                "lugares": _spa.lugares_wellness(conn)}
     finally:
         conn.close()
 
@@ -5459,6 +5471,55 @@ async def spa_config(payload: dict, user: dict = Depends(exige("spa", escribir=T
         return {"status": "ok", "config": _spa.guardar_config(payload)}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/spa/wellness/config")
+async def wellness_config(payload: dict, user: dict = Depends(exige("spa", escribir=True))):
+    """Las horas establecidas del Wellness Program: a qué horas empiezan las sesiones."""
+    try:
+        return {"status": "ok", "config": _spa.guardar_config_wellness(payload)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/spa/lugares")
+def wellness_lugares(user: dict = Depends(exige("spa", "catalogo"))):
+    """Los lugares del Wellness Program, todos; la pantalla usa los activos al elegir."""
+    conn = get_connection()
+    try:
+        return _spa.lugares_wellness(conn)
+    finally:
+        conn.close()
+
+
+def _lugar_wellness(accion):
+    conn = get_connection()
+    try:
+        return {"status": "ok", "id": accion(conn)}
+    except _spa.LugarInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/spa/lugares")
+def wellness_lugar_agregar(payload: dict,
+                           user: dict = Depends(exige("spa", "catalogo", escribir=True))):
+    return _lugar_wellness(lambda conn: _spa.guardar_lugar_wellness(conn, payload.get("nombre")))
+
+
+@app.post("/api/spa/lugares/{lugar_id}/editar")
+def wellness_lugar_editar(lugar_id: int, payload: dict,
+                          user: dict = Depends(exige("spa", "catalogo", escribir=True))):
+    return _lugar_wellness(
+        lambda conn: _spa.guardar_lugar_wellness(conn, payload.get("nombre"), lugar_id))
+
+
+@app.post("/api/spa/lugares/{lugar_id}/estado")
+def wellness_lugar_estado(lugar_id: int, payload: dict,
+                          user: dict = Depends(exige("spa", "catalogo", escribir=True))):
+    return _lugar_wellness(
+        lambda conn: _spa.estado_lugar_wellness(conn, lugar_id, bool(payload.get("activo"))))
 
 
 @app.post("/api/spa/servicio")
@@ -5475,22 +5536,51 @@ async def crear_servicio_spa(payload: dict,
     if minutos < 5:
         raise HTTPException(status_code=400,
                             detail="La duración tiene que ser de al menos 5 minutos.")
+    # SPA o WELLNESS: se decide al crearla y no se cambia después, porque las citas que ya
+    # tiene quedarían contadas en la agenda que no es. Ver spa.cambiar_tratamiento.
+    programa = _spa.programa_de(payload.get("programa"))
+    cupo = _cupo_valido(payload.get("cupo"))
     conn = get_connection()
     try:
         if conn.execute("SELECT 1 FROM spa_servicio WHERE codigo = ? COLLATE NOCASE",
                         (codigo,)).fetchone():
             raise HTTPException(status_code=400, detail="Ya existe un tratamiento con ese código")
+        try:
+            lugar = _spa.lugar_valido(conn, payload.get("lugar")) if programa == "WELLNESS" else None
+        except _spa.LugarInvalido as e:
+            raise HTTPException(status_code=400, detail=str(e))
         orden = (conn.execute("SELECT COALESCE(MAX(orden), 0) o FROM spa_servicio")
                  .fetchone()["o"] or 0) + 1
+        tipo_por_defecto = "ACTIVIDAD" if programa == "WELLNESS" else "MASAJE"
         conn.execute(
-            """INSERT INTO spa_servicio (codigo, nombre, minutos, tipo, orden)
-               VALUES (?,?,?,?,?)""",
+            """INSERT INTO spa_servicio (codigo, nombre, minutos, tipo, orden,
+                                         programa, cupo, lugar)
+               VALUES (?,?,?,?,?,?,?,?)""",
             (codigo, nombre, minutos,
-             (payload.get("tipo") or "MASAJE").upper()[:10], orden))
+             (payload.get("tipo") or tipo_por_defecto).upper()[:10], orden,
+             programa, cupo if programa == "WELLNESS" else 1, lugar))
         conn.commit()
     finally:
         conn.close()
     return {"status": "ok"}
+
+
+def _cupo_valido(valor):
+    """Cuántos huéspedes caben en una sesión del Wellness Program: de 1 a 100.
+
+    Vacío es 1, una sesión privada — que es como funciona el spa y lo más prudente: un
+    cupo inventado de más deja entrar gente que no cabe; uno de menos se corrige con un
+    aviso que el equipo puede saltar.
+    """
+    if valor in (None, ""):
+        return 1
+    try:
+        cupo = int(valor)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="El cupo tiene que ser un número de personas.")
+    if not 1 <= cupo <= 100:
+        raise HTTPException(status_code=400, detail="El cupo va de 1 a 100 personas.")
+    return cupo
 
 
 @app.post("/api/spa/servicio/{codigo}/editar")
@@ -5504,9 +5594,23 @@ async def editar_servicio_spa(codigo: str, payload: dict,
     if "minutos" in payload and not _entero(payload["minutos"]):
         raise HTTPException(status_code=400,
                             detail="La duración tiene que ser un número de minutos.")
+    payload = dict(payload)
+    # El programa no se edita: ver crear_servicio_spa. Se descarta si viene.
+    payload.pop("programa", None)
+    if "cupo" in payload:
+        payload["cupo"] = _cupo_valido(payload["cupo"])
+    if "lugar" in payload:
+        conn = get_connection()
+        try:
+            payload["lugar"] = _spa.lugar_valido(conn, payload["lugar"])
+        except _spa.LugarInvalido as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        finally:
+            conn.close()
     return _editar_catalogo(
         "spa_servicio", "spa_servicio", "codigo", codigo.upper(), payload,
-        {"nombre": _texto, "minutos": _entero, "tipo": _texto, "orden": _entero})
+        {"nombre": _texto, "minutos": _entero, "tipo": _texto, "orden": _entero,
+         "cupo": _entero, "lugar": _texto})
 
 
 @app.post("/api/spa/servicio/{codigo}/estado")
@@ -5597,6 +5701,23 @@ def _crear_cita(conn, payload, origen, user_id=None):
         raise HTTPException(status_code=400,
                             detail=f"«{servicio['nombre']}» ya no se está ofreciendo.")
 
+    # EL PROGRAMA LO DICE LA ACTIVIDAD, no quien agenda. El formulario de «Nueva cita»
+    # manda el que se eligió en su selector, y si no coincide es que se eligió mal: mejor
+    # un error que un masaje contado en la agenda del yoga.
+    programa = _spa.programa_de(servicio["programa"])
+    if payload.get("programa") and _spa.programa_de(payload["programa"]) != programa:
+        raise HTTPException(
+            status_code=400,
+            detail=(f"«{servicio['nombre']}» es del {_spa.NOMBRE_PROGRAMA[programa]}, "
+                    f"no del {_spa.NOMBRE_PROGRAMA[_spa.programa_de(payload['programa'])]}."))
+    lugar = None
+    if programa == "WELLNESS":
+        # El lugar que se eligió, y si no, el de siempre de esa actividad.
+        try:
+            lugar = _spa.lugar_valido(conn, payload.get("lugar")) or servicio["lugar"]
+        except _spa.LugarInvalido as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     conf_no = (payload.get("conf_no") or "").strip() or None
     fecha, problema = _revisar_fecha_cita(conn, conf_no, payload.get("fecha"))
     if problema:
@@ -5637,8 +5758,9 @@ def _crear_cita(conn, payload, origen, user_id=None):
         """INSERT INTO spa_cita
              (conf_no, room_no, nombre_huesped, servicio_codigo, fecha, hora, minutos,
               terapeuta, estado, origen, condicion_medica, cirugia_reciente, alergias,
-              embarazo, buceo_24h, acepto_terminos, acepto_en, nota_operacion)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+              embarazo, buceo_24h, acepto_terminos, acepto_en, nota_operacion,
+              programa, lugar)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (conf_no, room_no, nombre, codigo, fecha, hora, servicio["minutos"],
          (payload.get("terapeuta") or "").strip() or None,
          payload.get("estado") if payload.get("estado") in _spa.ESTADOS else "SOLICITADA",
@@ -5650,15 +5772,22 @@ def _crear_cita(conn, payload, origen, user_id=None):
          si_no(payload.get("buceo_24h")),
          acepto,
          datetime.datetime.now().isoformat(timespec="seconds") if acepto else None,
-         (payload.get("nota_operacion") or "").strip() or None))
+         (payload.get("nota_operacion") or "").strip() or None,
+         programa, lugar))
     conn.commit()
     return cur.lastrowid
 
 
 @app.get("/api/spa/citas")
 def listar_citas_spa(fecha: str = None, desde: str = None, hasta: str = None,
-                     user: dict = Depends(exige("spa"))):
-    """La agenda del spa. Con 'fecha' es el día; con 'desde/hasta', el rango."""
+                     programa: str = None, user: dict = Depends(exige("spa"))):
+    """La agenda del spa. Con 'fecha' es el día; con 'desde/hasta', el rango.
+
+    Con `programa` (SPA o WELLNESS) devuelve solo las de ese programa. Los choques se
+    calculan igual con el día ENTERO, los dos programas juntos: una terapeuta que da la
+    clase de yoga de las 9 no puede estar a esa hora en una cabina, y mirando cada
+    agenda por separado eso no se vería en ninguna.
+    """
     if fecha:
         desde = hasta = fecha
     conn = get_connection()
@@ -5666,21 +5795,21 @@ def listar_citas_spa(fecha: str = None, desde: str = None, hasta: str = None,
         citas = _citas_spa(conn, desde, hasta)
         _con_avisos(conn, citas)
         cfg = _spa.cargar_config()
+        cfg_w = _spa.cargar_config_wellness()
         terapeutas = _terapeutas_spa(conn)
         # Se marca cada cita que choca, con la agenda del mismo día como referencia.
         por_dia = {}
         for c in citas:
             por_dia.setdefault(c["fecha"], []).append(c)
         for c in citas:
-            if c["estado"] in ("CANCELADA",) or not c.get("hora"):
-                c["choques"] = []
-                continue
-            c["choques"] = _spa.revisar_choque(
-                por_dia.get(c["fecha"], []), c["hora"], c.get("minutos"), terapeutas,
-                cfg, excluir_id=c["id"], terapeuta=c.get("terapeuta"),
-                room_no=c.get("room_no"))
+            c["choques"] = _spa.choques_de(c, por_dia.get(c["fecha"], []), terapeutas,
+                                          cfg, cfg_w)
+        if programa:
+            p = _spa.programa_de(programa)
+            citas = [c for c in citas if _spa.programa_de(c.get("programa")) == p]
         pendientes = [c for c in citas if c["estado"] == "SOLICITADA"]
         return {"citas": citas, "config": cfg, "terapeutas": terapeutas,
+                "wellness": cfg_w, "lugares": _spa.lugares_wellness(conn),
                 "solicitudes_pendientes": len(pendientes)}
     finally:
         conn.close()
@@ -5688,7 +5817,7 @@ def listar_citas_spa(fecha: str = None, desde: str = None, hasta: str = None,
 
 @app.get("/api/spa/disponibilidad")
 def disponibilidad_spa(fecha: str, servicio: str = None, minutos: int = None,
-                       excluir: int = None, room_no: str = None,
+                       excluir: int = None, room_no: str = None, lugar: str = None,
                        user: dict = Depends(exige("spa"))):
     """Las horas en que ese tratamiento cabe ese día.
 
@@ -5698,10 +5827,24 @@ def disponibilidad_spa(fecha: str, servicio: str = None, minutos: int = None,
     conn = get_connection()
     try:
         dura = minutos
-        if not dura and servicio:
-            s = conn.execute("SELECT minutos FROM spa_servicio WHERE codigo = ?",
+        s = None
+        if servicio:
+            s = conn.execute("SELECT * FROM spa_servicio WHERE codigo = ?",
                              (servicio.upper(),)).fetchone()
-            dura = s["minutos"] if s else None
+            if not dura:
+                dura = s["minutos"] if s else None
+        if s and _spa.es_wellness(dict(s)):
+            # Del Wellness Program: solo las horas establecidas en que la sesión tiene
+            # lugar. El lugar elegido manda sobre el de siempre de la actividad.
+            cfg_w = _spa.cargar_config_wellness()
+            actividad = dict(s)
+            if lugar:
+                actividad["lugar"] = lugar
+            citas = _citas_spa(conn, fecha, fecha, incluir_canceladas=False)
+            return {"fecha": fecha, "minutos": s["minutos"], "programa": "WELLNESS",
+                    "horas": _spa.horas_libres_wellness(citas, actividad, cfg_w,
+                                                        excluir_id=excluir),
+                    "horas_del_programa": cfg_w["horas"], "config": cfg_w}
         cfg = _spa.cargar_config()
         citas = _citas_spa(conn, fecha, fecha, incluir_canceladas=False)
         terapeutas = _terapeutas_spa(conn)
@@ -5731,11 +5874,10 @@ async def crear_cita_spa(payload: dict, user: dict = Depends(exige("spa", escrib
         terapeutas = _terapeutas_spa(conn)
         nueva = next((c for c in citas if c["id"] == cita_id), None)
         avisos = []
-        if nueva and nueva.get("hora"):
-            avisos = _spa.revisar_choque(citas, nueva["hora"], nueva.get("minutos"),
-                                         terapeutas, cfg, excluir_id=cita_id,
-                                         terapeuta=nueva.get("terapeuta"),
-                                         room_no=nueva.get("room_no"))
+        if nueva:
+            # Con la regla de SU programa: una clase de yoga no se mide por cabinas.
+            avisos = _spa.choques_de(nueva, citas, terapeutas, cfg,
+                                     _spa.cargar_config_wellness())
         salud = _spa.avisos_de_salud(nueva or {}, _buceo_de(conn, payload.get("conf_no")))
     finally:
         conn.close()
@@ -5836,11 +5978,19 @@ async def mover_cita_spa(cita_id: int, payload: dict,
                     "SELECT 1 FROM spa_terapeuta WHERE nombre = ?", (terapeuta,)).fetchone():
                 raise HTTPException(status_code=404, detail="Esa terapeuta no está en la lista")
 
+        # EL LUGAR, solo en las del Wellness Program. Vacío lo quita.
+        lugar = d.get("lugar")
+        if "lugar" in payload and _spa.es_wellness(d):
+            try:
+                lugar = _spa.lugar_valido(conn, payload.get("lugar"))
+            except _spa.LugarInvalido as e:
+                raise HTTPException(status_code=400, detail=str(e))
+
         conn.execute(
             """UPDATE spa_cita SET fecha = ?, hora = ?, terapeuta = ?,
-                                   servicio_codigo = ?, minutos = ?
+                                   servicio_codigo = ?, minutos = ?, lugar = ?
                WHERE id = ?""",
-            (fecha, hora, terapeuta, servicio, minutos, cita_id))
+            (fecha, hora, terapeuta, servicio, minutos, lugar, cita_id))
         conn.commit()
 
         cfg = _spa.cargar_config()
@@ -5849,16 +5999,15 @@ async def mover_cita_spa(cita_id: int, payload: dict,
         avisos = []
         # La habitación sale de la lista ya armada y no de la fila de la cita: ahí es la
         # de la RESERVA, que es la que vale si el huésped se cambió de cuarto.
-        hab = next((c.get("room_no") for c in citas if c["id"] == cita_id),
-                   d.get("room_no"))
+        actual = next((c for c in citas if c["id"] == cita_id), None)
+        hab = (actual or {}).get("room_no") or d.get("room_no")
         # Con los minutos NUEVOS: el choque hay que mirarlo con lo que va a durar la
-        # cita ahora, no con lo que duraba antes.
-        if hora:
-            avisos = _spa.revisar_choque(citas, hora, minutos, terapeutas, cfg,
-                                         excluir_id=cita_id, terapeuta=terapeuta,
-                                         room_no=hab)
+        # cita ahora, no con lo que duraba antes. Y con la regla de su programa.
+        if actual:
+            avisos = _spa.choques_de(actual, citas, terapeutas, cfg,
+                                     _spa.cargar_config_wellness())
         sugerida = None
-        if hora and not terapeuta:
+        if hora and not terapeuta and not _spa.es_wellness(d):
             sugerida = _spa.terapeuta_sugerida(citas, hora, minutos, terapeutas,
                                                cfg, excluir_id=cita_id, room_no=hab)
         # Si la cita ya estaba confirmada, su fila del itinerario tiene la hora vieja.
@@ -5869,7 +6018,7 @@ async def mover_cita_spa(cita_id: int, payload: dict,
     finally:
         conn.close()
     return {"status": "ok", "fecha": fecha, "hora": hora, "terapeuta": terapeuta,
-            "servicio": servicio, "minutos": minutos,
+            "servicio": servicio, "minutos": minutos, "lugar": lugar,
             "avisos": avisos, "terapeuta_sugerida": sugerida, "itinerario": itinerario}
 
 
@@ -5889,7 +6038,8 @@ async def nota_cita_spa(cita_id: int, payload: dict,
 
 
 @app.get("/api/spa/enlaces")
-def enlaces_spa(fecha: str = None, user: dict = Depends(exige("spa", escribir=True))):
+def enlaces_spa(fecha: str = None, programa: str = None,
+                user: dict = Depends(exige("spa", escribir=True))):
     """Los enlaces personales de los huéspedes que están en el lodge ESE DÍA.
 
     De aquí se copia el enlace y se le manda por WhatsApp, igual que hoy se manda el del
@@ -5913,6 +6063,11 @@ def enlaces_spa(fecha: str = None, user: dict = Depends(exige("spa", escribir=Tr
     """
     fecha = fecha or reloj.hoy().isoformat()
     yy = yymmdd(fecha)
+    # EL DEL WELLNESS PROGRAM es el mismo código de la reserva con otra dirección
+    # (/wellness/...). Un código por reserva alcanza: los dos enlaces son del mismo
+    # huésped, y dos códigos serían dos cosas más que se pueden perder.
+    programa = _spa.programa_de(programa)
+    prefijo = "/wellness" if programa == "WELLNESS" else "/spa"
     conn = get_connection()
     try:
         # Quien llega ese día y quien ya está en casa: a esos se les manda el enlace.
@@ -5933,19 +6088,21 @@ def enlaces_spa(fecha: str = None, user: dict = Depends(exige("spa", escribir=Tr
             # recepción copia sale ya en su idioma y nadie tiene que acordarse; el
             # huésped puede cambiarlo igual con el botón EN/ES de la página.
             d["idioma"] = _pag.idioma_valido(_idioma_del_itinerario(conn, d["conf_no"]))
-            d["ruta"] = f"/spa/{d['conf_no']}/{d['token']}"
+            d["ruta"] = f"{prefijo}/{d['conf_no']}/{d['token']}"
             if d["idioma"] != _pag.IDIOMA_POR_DEFECTO:
                 d["ruta"] += f"?idioma={d['idioma']}"
             d["citas"] = conn.execute(
-                "SELECT COUNT(*) n FROM spa_cita WHERE conf_no = ? AND estado != 'CANCELADA'",
-                (d["conf_no"],)).fetchone()["n"]
+                """SELECT COUNT(*) n FROM spa_cita
+                   WHERE conf_no = ? AND estado != 'CANCELADA' AND programa = ?""",
+                (d["conf_no"], programa)).fetchone()["n"]
             salida.append(d)
         # La dirección base es la misma que ya se configuró para los itinerarios QR: si
         # el hotel ya la puso ahí, esto funciona sin configurar nada más.
         base = (pub.cargar_config().get("base_url") or "").rstrip("/")
         # La fecha vuelve para que la pantalla pueda decir de qué día es la lista: una
         # lista de habitaciones sin fecha se lee como «todas».
-        return {"base_url": base, "fecha": fecha, "huespedes": salida}
+        return {"base_url": base, "fecha": fecha, "programa": programa,
+                "prefijo": prefijo, "huespedes": salida}
     finally:
         conn.close()
 
@@ -5957,19 +6114,22 @@ def enlaces_spa(fecha: str = None, user: dict = Depends(exige("spa", escribir=Tr
 # por WhatsApp y no tiene por qué exponer las alergias de la habitación 23—. El huésped
 # las contesta y el sistema cruza después contra lo que ya sabe.
 
-def _datos_publicos_spa(conn, reserva):
+def _datos_publicos_spa(conn, reserva, programa="SPA"):
+    """Lo que ve el huésped en su enlace. Con programa 'WELLNESS' es el del Wellness
+    Program: sus actividades, sus horas establecidas y solo sus citas de wellness."""
+    programa = _spa.programa_de(programa)
     llegada, salida = _noches_de_estadia(reserva)
     servicios = [{"codigo": s["codigo"], "nombre": s["nombre"], "minutos": s["minutos"],
-                  "tipo": s["tipo"]}
-                 for s in _servicios_spa(conn)]
+                  "tipo": s["tipo"], "lugar": s.get("lugar")}
+                 for s in _servicios_spa(conn, programa=programa)]
     mias = conn.execute(
         # El nombre va en la lista para que, en una habitación de dos, cada quien vea
         # cuál cita es suya. Sin él las dos se ven iguales y la segunda parece repetida.
-        """SELECT c.id, c.fecha, c.hora, c.estado, c.nombre_huesped,
+        """SELECT c.id, c.fecha, c.hora, c.estado, c.nombre_huesped, c.lugar,
                   s.nombre AS servicio_nombre
            FROM spa_cita c LEFT JOIN spa_servicio s ON s.codigo = c.servicio_codigo
-           WHERE c.conf_no = ? AND c.estado != 'CANCELADA'
-           ORDER BY c.fecha, c.hora""", (reserva["conf_no"],)).fetchall()
+           WHERE c.conf_no = ? AND c.estado != 'CANCELADA' AND c.programa = ?
+           ORDER BY c.fecha, c.hora""", (reserva["conf_no"], programa)).fetchall()
     # TODOS LOS QUE ESTÁN EN EL CUARTO, no solo el titular. Lo pidió el lodge: «que
     # aparezcan los 2 nombres o los que correspondan a las personas que están en la
     # habitación». En una doble, saludar solo al titular deja fuera al otro de un enlace
@@ -5992,20 +6152,22 @@ def _datos_publicos_spa(conn, reserva):
         "estadia_desde": llegada,
         "estadia_hasta": salida,
         "servicios": servicios,
-        "config": _spa.cargar_config(),
+        "programa": programa,
+        "config": (_spa.cargar_config_wellness() if programa == "WELLNESS"
+                   else _spa.cargar_config()),
         "mis_citas": [dict(m) for m in mias],
     }
 
 
 @app.get("/api/spa/publico/{conf_no}/{token}")
-def spa_publico_datos(conf_no: str, token: str):
+def spa_publico_datos(conf_no: str, token: str, programa: str = None):
     """Lo que la página del huésped necesita para armarse. Sin datos de nadie más."""
     conn = get_connection()
     try:
         reserva = _spa.reserva_de_token(conn, conf_no, token)
         if not reserva:
             raise HTTPException(status_code=404, detail="Enlace no válido")
-        return _datos_publicos_spa(conn, reserva)
+        return _datos_publicos_spa(conn, reserva, programa)
     finally:
         conn.close()
 
@@ -6018,10 +6180,17 @@ def spa_publico_horas(conf_no: str, token: str, fecha: str, servicio: str):
         reserva = _spa.reserva_de_token(conn, conf_no, token)
         if not reserva:
             raise HTTPException(status_code=404, detail="Enlace no válido")
-        s = conn.execute("SELECT minutos FROM spa_servicio WHERE codigo = ? AND activo = 1",
+        s = conn.execute("SELECT * FROM spa_servicio WHERE codigo = ? AND activo = 1",
                          (servicio.upper(),)).fetchone()
         if not s:
             raise HTTPException(status_code=404, detail="Ese tratamiento no está disponible")
+        if _spa.es_wellness(dict(s)):
+            # Solo las horas establecidas con lugar en la sesión: lo que el huésped
+            # puede pedir tiene que ser lo mismo que después se le acepta.
+            citas = _citas_spa(conn, fecha, fecha, incluir_canceladas=False)
+            return {"fecha": fecha, "minutos": s["minutos"],
+                    "horas": _spa.horas_libres_wellness(citas, dict(s),
+                                                        _spa.cargar_config_wellness())}
         cfg = _spa.cargar_config()
         citas = _citas_spa(conn, fecha, fecha, incluir_canceladas=False)
         # Con SU habitación: quien ya tiene una cita puede encadenar la siguiente justo
@@ -6046,12 +6215,19 @@ async def spa_publico_pedir(conf_no: str, token: str, payload: dict):
             raise HTTPException(
                 status_code=400,
                 detail="Hay que aceptar los términos para reservar el tratamiento.")
-        # Un tope por reserva: sin él, este enlace es público y una sola persona podría
-        # dejar la agenda del spa llena de solicitudes.
+        # El programa lo dice la actividad que eligió, no la página desde la que pide.
+        elegida = conn.execute(
+            "SELECT programa FROM spa_servicio WHERE codigo = ?",
+            ((payload.get("servicio_codigo") or "").strip().upper(),)).fetchone()
+        programa = _spa.programa_de(elegida["programa"] if elegida else None)
+        # Un tope por reserva Y PROGRAMA: sin él, este enlace es público y una sola
+        # persona podría dejar la agenda llena de solicitudes. Por programa, para que
+        # tres masajes no le cierren al huésped la clase de yoga.
         ya = conn.execute(
             """SELECT COUNT(*) n FROM spa_cita
-               WHERE conf_no = ? AND estado IN ('SOLICITADA','CONFIRMADA')""",
-            (conf_no,)).fetchone()["n"]
+               WHERE conf_no = ? AND estado IN ('SOLICITADA','CONFIRMADA')
+                 AND programa = ?""",
+            (conf_no, programa)).fetchone()["n"]
         if ya >= 12:
             raise HTTPException(
                 status_code=429,
@@ -6090,9 +6266,28 @@ async def spa_publico_pedir(conf_no: str, token: str, payload: dict):
         try:
             hora = _spa.normalizar_hora(datos.get("hora"))
             servicio = conn.execute(
-                "SELECT minutos, nombre FROM spa_servicio WHERE codigo = ?",
+                "SELECT * FROM spa_servicio WHERE codigo = ?",
                 ((datos.get("servicio_codigo") or "").strip().upper(),)).fetchone()
-            if hora and servicio:
+            if servicio and _spa.es_wellness(dict(servicio)):
+                # DEL WELLNESS PROGRAM: el huésped solo puede pedir una hora establecida
+                # y con lugar en la sesión — ni una hora inventada ni una clase llena. El
+                # lugar no lo elige él: es el de siempre de la actividad.
+                datos.pop("lugar", None)
+                cfg_w = _spa.cargar_config_wellness()
+                choques = ([] if hora and hora in cfg_w["horas"]
+                           else ["fuera de las horas del programa"])
+                if not choques:
+                    choques = _spa.revisar_choque_wellness(
+                        _citas_spa(conn, datos.get("fecha"), datos.get("fecha"),
+                                   incluir_canceladas=False),
+                        dict(servicio), hora, cfg_w, lugar=servicio["lugar"])
+                if choques:
+                    conn.rollback()
+                    raise HTTPException(
+                        status_code=409,
+                        detail=("Esa sesión ya no tiene lugar a esa hora. Elige otra de "
+                                "las que aparecen y volvemos a intentarlo."))
+            elif hora and servicio:
                 cfg = _spa.cargar_config()
                 choques = _spa.revisar_choque(
                     _citas_spa(conn, datos.get("fecha"), datos.get("fecha"),
@@ -6111,7 +6306,7 @@ async def spa_publico_pedir(conf_no: str, token: str, payload: dict):
         except Exception:
             conn.rollback()
             raise
-        respuesta = _datos_publicos_spa(conn, reserva)
+        respuesta = _datos_publicos_spa(conn, reserva, programa)
     finally:
         conn.close()
 
@@ -6124,7 +6319,7 @@ async def spa_publico_pedir(conf_no: str, token: str, payload: dict):
             # de la reserva: el aviso sirve para saber a quién se espera en la camilla.
             {"room_no": reserva["room_no"], "nombre": datos["nombre_huesped"],
              "fecha": datos.get("fecha"), "hora": datos.get("hora"),
-             "servicio": datos.get("servicio_codigo")})
+             "servicio": datos.get("servicio_codigo"), "programa": programa})
     except Exception as e:
         print(f"[avisos] no se pudo avisar de la cita de spa: {type(e).__name__}: {e}")
 
@@ -6150,6 +6345,23 @@ def pagina_spa_huesped(conf_no: str, token: str, idioma: str = None):
         conn.close()
     import spa_pagina
     return HTMLResponse(spa_pagina.html(conf_no, token, idioma))
+
+
+@app.get("/wellness/{conf_no}/{token}", response_class=HTMLResponse)
+def pagina_wellness_huesped(conf_no: str, token: str, idioma: str = None):
+    """La página del Wellness Program. El mismo código de la reserva que el del spa —es
+    el mismo huésped— y la misma página, con sus actividades y sus horas establecidas."""
+    conn = get_connection()
+    try:
+        reserva = _spa.reserva_de_token(conn, conf_no, token)
+        if not reserva:
+            raise HTTPException(status_code=404, detail="Enlace no válido")
+        if not idioma:
+            idioma = _idioma_del_itinerario(conn, conf_no)
+    finally:
+        conn.close()
+    import spa_pagina
+    return HTMLResponse(spa_pagina.html(conf_no, token, idioma, programa="WELLNESS"))
 
 
 def _idioma_del_itinerario(conn, conf_no):

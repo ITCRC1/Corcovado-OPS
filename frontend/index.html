@@ -770,7 +770,9 @@
       <button data-icono="🎫" onclick="irAPantalla(4)"><span class="largo">Entradas SINAC</span><span class="corto">SINAC</span></button>
       <button data-icono="🎁" onclick="irAPantalla(5)"><span class="largo">Amenidades</span><span class="corto">Amenidades</span></button>
       <button data-icono="🍽️" onclick="irAPantalla(6)"><span class="largo">Restaurantes</span><span class="corto">Comidas</span></button>
-      <button data-icono="💆" onclick="irAPantalla(7)"><span class="largo">Spa</span><span class="corto">Spa</span></button>
+      <!-- «Wellness y Spa» desde 2027-01-01: la pantalla lleva también el Wellness
+           Program (yoga, meditación...). Lo pidió el lodge. -->
+      <button data-icono="💆" onclick="irAPantalla(7)"><span class="largo">Wellness y Spa</span><span class="corto">Wellness</span></button>
       <button data-icono="📊" onclick="irAPantalla(8)"><span class="largo">Analítica</span><span class="corto">Analítica</span></button>
       <button data-icono="📋" onclick="irAPantalla(9)"><span class="largo">Resumen operación</span><span class="corto">Resumen</span></button>
       <!-- Bandeja de entrada y no una hoja suelta: lo que se hace aquí es METER el
@@ -871,7 +873,10 @@ const DEFECTOS_FILTRO = {
   restaurantes:() => ({ fecha: hoyISO() }),
   // El spa se abre en HOY como las demás, pero su rango por defecto llega a una semana:
   // las citas se piden con días de anticipación y lo útil es ver lo que viene.
-  spa:         () => ({ fecha: hoyISO(), desde: hoyISO(), hasta: masDiasISO(7), modo: "dia" }),
+  // `programa`: la pantalla de Wellness y Spa muestra una agenda u otra —SPA o
+  // WELLNESS— con el mismo manejo de fechas.
+  spa:         () => ({ fecha: hoyISO(), desde: hoyISO(), hasta: masDiasISO(7), modo: "dia",
+                        programa: "SPA" }),
   // La lavandería se trabaja por día —la ropa de hoy se recoge hoy— pero el rango por
   // defecto llega a tres días: lo que ya está pedido para mañana también hay que verlo
   // para saber con qué carga se llega.
@@ -2052,9 +2057,9 @@ async function loadDashboard(fecha) {
       </table>` : `<p class="empty">No hay tours para esta fecha.<small>Se cargan al importar el PDF de reservas.</small></p>`}
 
       ${(d.spa || []).length ? `
-        <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:20px 0 2px;">Spa de hoy
+        <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:20px 0 2px;">Wellness y Spa de hoy
           ${d.spa_por_confirmar ? `<span class="badge badge-warn">${d.spa_por_confirmar} por confirmar</span>` : ""}</p>
-        <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 6px;">Toca una cita para ir al Spa</p>
+        <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 6px;">Toca una cita para ir a Wellness y Spa</p>
         <table>
           <tr><th style="width:70px;">Hora</th><th style="width:60px;">Hab.</th><th>Huésped</th>
               <th>Tratamiento</th><th style="width:130px;">Terapeuta</th><th style="width:96px;">Estado</th></tr>
@@ -2063,7 +2068,7 @@ async function loadDashboard(fecha) {
             <td>${c.hora || '<span style="color:var(--warn-text);">sin hora</span>'}</td>
             <td><strong>${escaparHTML(c.room_no || "—")}</strong></td>
             <td>${escaparHTML(c.nombre_huesped || "")}</td>
-            <td>${escaparHTML(c.servicio_nombre || "")}
+            <td>${servicioDeCitaHTML(c)}
               <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${c.minutos || "?"}′</span>
               ${c.revisar ? ' <span class="badge badge-warn">⚕ revisar</span>' : ""}</td>
             <td>${escaparHTML(c.terapeuta || '<span style="color:var(--warn-text);">sin asignar</span>')}</td>
@@ -8717,6 +8722,33 @@ const ESTADO_SPA = {
   CANCELADA: ["badge-warn", "cancelada"],
 };
 
+// Las palabras que cambian entre las dos agendas de la pantalla. Una sola tabla para que
+// «Tratamiento» no se quede escrito en la del yoga porque alguien se olvidó de un sitio.
+const PALABRAS_PROGRAMA = {
+  SPA: { titulo: "Spa", icono: "💆", servicio: "Tratamiento", persona: "Terapeuta",
+         cita: "cita", horario: "Horario del spa" },
+  WELLNESS: { titulo: "Wellness Program", icono: "🧘", servicio: "Actividad",
+              persona: "Instructor(a)", cita: "sesión", horario: "Horas y lugares" },
+};
+
+// El nombre de lo que se hace en una cita, para las listas de otras pantallas (Dashboard,
+// Resumen): las del Wellness Program dicen que lo son y dónde, porque «Sunrise Flow» solo
+// no le dice a nadie que no es un masaje ni adónde hay que ir.
+function servicioDeCitaHTML(c) {
+  const nombre = escaparHTML(c.servicio_nombre || c.tratamiento || "");
+  if (c.programa !== "WELLNESS") return nombre;
+  return `🧘 ${nombre}${c.lugar ? ` <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">· ${escaparHTML(c.lugar)}</span>` : ""}`;
+}
+
+function programaSpa() {
+  return FILTROS.spa.programa === "WELLNESS" ? "WELLNESS" : "SPA";
+}
+
+function cambiarProgramaSpa(programa) {
+  FILTROS.spa.programa = programa;
+  loadSpa();
+}
+
 async function loadSpa(fecha, desdeNuevo, hastaNuevo) {
   setActive(7);
   const F = FILTROS.spa;
@@ -8726,13 +8758,19 @@ async function loadSpa(fecha, desdeNuevo, hastaNuevo) {
   if (fecha === null) F.modo = "rango";
   if (fecha === undefined) fecha = F.modo === "dia" ? F.fecha : null;
   const desde = fecha || F.desde, hasta = fecha || F.hasta;
+  const programa = programaSpa();
+  const W = programa === "WELLNESS";
+  const P = PALABRAS_PROGRAMA[programa];
 
   const cat = await cargarCatalogoSpa();
   const d = await (await fetchAuth(
-    `${API}/api/spa/citas?${new URLSearchParams({ desde, hasta })}`)).json();
+    `${API}/api/spa/citas?${new URLSearchParams({ desde, hasta, programa })}`)).json();
   window._spaData = d;
   const citas = d.citas || [];
   const cfg = d.config || {};
+  const horasW = (d.wellness || {}).horas || [];
+  const lugaresActivos = (d.lugares || []).filter(l => l.activo);
+  const actividades = (cat.servicios || []).filter(s => s.programa === "WELLNESS");
 
   const porConfirmar = citas.filter(c => c.estado === "SOLICITADA");
   const confirmadas = citas.filter(c => c.estado === "CONFIRMADA");
@@ -8741,10 +8779,16 @@ async function loadSpa(fecha, desdeNuevo, hastaNuevo) {
   const conSalud = citas.filter(c => (c.avisos_salud || []).length
                                   && c.estado !== "CANCELADA");
 
+  // El botón que pidió el lodge: «Wellness Program», al lado del Spa, para pasar de una
+  // agenda a la otra sin salir de la pantalla.
+  const pestana = (p) => `<button class="btn ${programa === p ? "btn-primary" : ""}"
+      onclick="cambiarProgramaSpa('${p}')">${PALABRAS_PROGRAMA[p].icono} ${PALABRAS_PROGRAMA[p].titulo}</button>`;
+
   document.getElementById("app").innerHTML = `
     <div class="card">
+      <div class="filterbar" style="margin-bottom:10px;">${pestana("SPA")}${pestana("WELLNESS")}</div>
       <div class="header">
-        <p class="title">Spa ${fecha ? etiquetaFecha(fecha) : ""}</p>
+        <p class="title">${P.titulo} ${fecha ? etiquetaFecha(fecha) : ""}</p>
         <div class="filterbar">
           <button class="btn" onclick="loadSpa(shiftDate('${fecha || F.fecha}',-1))">‹ Día ant.</button>
           <input type="date" value="${fecha || ""}" onchange="loadSpa(this.value)">
@@ -8758,7 +8802,7 @@ async function loadSpa(fecha, desdeNuevo, hastaNuevo) {
           ${puedeEscribir("spa") ? `
             <button class="btn btn-primary" onclick="mostrarFormCita()">+ Nueva cita</button>
             <button class="btn" onclick="mostrarEnlacesSpa()">🔗 Enlace para el huésped</button>
-            <button class="btn" onclick="mostrarHorarioSpa()">Horario del spa</button>` : ""}
+            <button class="btn" onclick="${W ? "mostrarHorarioWellness()" : "mostrarHorarioSpa()"}">${P.horario}</button>` : ""}
         </div>
       </div>
       <div id="form-cita"></div>
@@ -8769,13 +8813,23 @@ async function loadSpa(fecha, desdeNuevo, hastaNuevo) {
           <p class="stat-value" style="color:var(--ok-text);">${confirmadas.length}</p></div>
         <div class="stat" style="cursor:default;"><p class="stat-label">Atendidas</p>
           <p class="stat-value">${atendidas.length}</p></div>
-        <div class="stat" style="cursor:default;"><p class="stat-label">Terapeutas</p>
-          <p class="stat-value">${(d.terapeutas || []).length}</p></div>
+        ${W ? `<div class="stat" style="cursor:default;"><p class="stat-label">Lugares</p>
+          <p class="stat-value">${lugaresActivos.length}</p></div>`
+          : `<div class="stat" style="cursor:default;"><p class="stat-label">Terapeutas</p>
+          <p class="stat-value">${(d.terapeutas || []).length}</p></div>`}
       </div>
-      <p class="subtitle" style="margin-bottom:12px;">
+      ${W ? `<p class="subtitle" style="margin-bottom:12px;">
+        ${horasW.length ? `Sesiones a las ${horasW.join(" · ")}` : "<strong>Sin horas establecidas todavía</strong>: mientras no las haya, el huésped no puede pedir por su enlace y la hora se escribe a mano"}
+        · ${lugaresActivos.length ? `Lugares: ${lugaresActivos.map(l => escaparHTML(l.nombre)).join(", ")}` : "sin lugares definidos"}
+        ${puedeEscribir("spa") ? ` · <a href="#" onclick="mostrarHorarioWellness();return false;">definir horas y lugares</a>` : ""}
+      </p>
+      ${actividades.length ? "" : `<div style="background:var(--warn-bg);color:var(--warn-text);border-radius:var(--r-sm);padding:11px 13px;margin-bottom:12px;font-size:calc(var(--t-sm) * var(--escala));">
+        Todavía no hay actividades del Wellness Program. Se crean en <strong>Catálogo → Actividades del Wellness Program</strong>
+        (nombre, duración, cupo por sesión y lugar de siempre).</div>`}`
+      : `<p class="subtitle" style="margin-bottom:12px;">
         El spa abre de ${cfg.abre || "?"} a ${cfg.cierra || "?"} · ${cfg.minutos_entre ?? "?"} minutos
         entre citas · ${(d.terapeutas || []).join(" y ") || "sin terapeutas configuradas"}
-      </p>
+      </p>`}
 
       ${conChoque.length ? `
         <div style="background:var(--warn-bg);color:var(--warn-text);border-radius:var(--r-sm);padding:11px 13px;margin-bottom:12px;font-size:calc(var(--t-sm) * var(--escala));">
@@ -8800,12 +8854,13 @@ async function loadSpa(fecha, desdeNuevo, hastaNuevo) {
       ${citas.length ? `
         <table style="font-size:calc(var(--t-sm) * var(--escala));">
           <tr><th style="width:88px;">Fecha</th><th style="width:66px;">Hora</th>
-              <th style="width:62px;">Hab.</th><th>Huésped</th><th>Tratamiento</th>
-              <th style="width:130px;">Terapeuta</th><th style="width:104px;">Estado</th>
+              <th style="width:62px;">Hab.</th><th>Huésped</th><th>${P.servicio}</th>
+              ${W ? '<th style="width:130px;">Lugar</th>' : ""}
+              <th style="width:130px;">${P.persona}</th><th style="width:104px;">Estado</th>
               ${puedeEscribir("spa") ? "<th></th>" : ""}</tr>
-          ${citas.map(c => filaCitaSpa(c, d.terapeutas || [])).join("")}
+          ${citas.map(c => filaCitaSpa(c, d.terapeutas || [], W ? (d.lugares || []) : null)).join("")}
         </table>`
-        : `<p class="empty">No hay citas en estas fechas.<small>El huésped pide la suya por el enlace, y el spa también puede crearla aquí con «+ Nueva cita».</small></p>`}
+        : `<p class="empty">No hay ${W ? "sesiones del Wellness Program" : "citas"} en estas fechas.<small>El huésped pide la suya por el enlace, y también se puede crear aquí con «+ Nueva cita».</small></p>`}
     </div>`;
 }
 
@@ -15531,7 +15586,11 @@ function cambioDeCuarto(c) {
 // una cita con un tratamiento retirado mostraría otro distinto al abrir la lista, y
 // bastaría con tocar cualquier cosa para cambiárselo sin querer.
 function opcionesServicio(c) {
-  const lista = ((_spaCat && _spaCat.servicios) || []).filter(s => s.activo !== 0);
+  // Solo los de SU programa: un masaje no se convierte en clase de yoga desde el
+  // selector (el servidor tampoco lo deja; ver spa.cambiar_tratamiento).
+  const programa = c.programa === "WELLNESS" ? "WELLNESS" : "SPA";
+  const lista = ((_spaCat && _spaCat.servicios) || [])
+    .filter(s => s.activo !== 0 && (s.programa || "SPA") === programa);
   const actual = c.servicio_codigo || "";
   const hay = lista.some(s => s.codigo === actual);
   const todas = hay || !actual
@@ -15544,13 +15603,29 @@ function opcionesServicio(c) {
   ).join("");
 }
 
-function filaCitaSpa(c, terapeutas) {
+// El selector de lugar del Wellness Program: los activos, más el que tenga puesto aunque
+// ya esté apagado — por lo mismo que el tratamiento: abrir la lista no puede cambiárselo.
+function opcionesLugarWellness(lugares, actual) {
+  const activos = (lugares || []).filter(l => l.activo).map(l => l.nombre);
+  if (actual && !activos.includes(actual)) activos.unshift(actual);
+  return ['<option value="">sin lugar</option>']
+    .concat(activos.map(n =>
+      `<option value="${escaparAtributo(n)}" ${n === actual ? "selected" : ""}>${escaparHTML(n)}</option>`))
+    .join("");
+}
+
+function filaCitaSpa(c, terapeutas, lugares) {
   const [clase, texto] = ESTADO_SPA[c.estado] || ["badge-tour", c.estado];
   const apagada = c.estado === "CANCELADA" || c.estado === "HECHA";
   const opciones = ['<option value="">sin asignar</option>']
     .concat(terapeutas.map(t =>
       `<option value="${escaparHTML(t)}" ${c.terapeuta === t ? "selected" : ""}>${escaparHTML(t)}</option>`))
     .join("");
+  // Con `lugares` es una fila del Wellness Program: lleva la columna del lugar.
+  const celdaLugar = !lugares ? "" : `<td>${puedeEscribir("spa") && !apagada
+      ? `<select onchange="moverCita(${c.id}, {lugar: this.value})"
+           style="font-size:calc(var(--t-xs) * var(--escala));width:118px;">${opcionesLugarWellness(lugares, c.lugar)}</select>`
+      : escaparHTML(c.lugar || "—")}</td>`;
   return `
     <tr class="${apagada ? "fila-salio" : ""}" ${(c.choques || []).length ? 'style="background:var(--warn-bg);"' : ""}>
       <td>${c.fecha}</td>
@@ -15569,6 +15644,7 @@ function filaCitaSpa(c, terapeutas) {
              style="font-size:calc(var(--t-xs) * var(--escala));width:160px;">${opcionesServicio(c)}</select>`
         : `<span class="badge badge-tour">${escaparHTML(c.servicio_nombre || c.servicio_codigo || "")}</span>`}
         <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${c.minutos || "?"}′</span></td>
+      ${celdaLugar}
       <td>${puedeEscribir("spa") && !apagada
         ? `<select onchange="moverCita(${c.id}, {terapeuta: this.value})"
              style="font-size:calc(var(--t-xs) * var(--escala));width:118px;">${opciones}</select>`
@@ -15590,30 +15666,38 @@ function filaCitaSpa(c, terapeutas) {
 // Es el ÚNICO sitio donde se crean a mano, como se pidió: las que llegan por teléfono o
 // en el mostrador. Las del huésped entran por su enlace y caen aquí como solicitudes.
 async function mostrarFormCita(confNo) {
-  const cat = await cargarCatalogoSpa();
+  const cat = await cargarCatalogoSpa(true);
   const F = FILTROS.spa;
+  const etiqueta = (t, id) => `<label ${id ? `id="${id}"` : ""} style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${t}</label>`;
   document.getElementById("form-cita").innerHTML = `
     <div style="background:var(--warn-bg);border-radius:8px;padding:14px;margin-bottom:16px;">
       <p style="font-weight:600;font-size:calc(var(--t-sm) * var(--escala));margin:0 0 4px;">Nueva cita</p>
       <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);margin:0 0 10px;">
         Para las que llegan por teléfono o en el mostrador. Entra ya confirmada: la está
-        tomando el spa, no es una solicitud que alguien tenga que revisar.</p>
+        tomando el equipo, no es una solicitud que alguien tenga que revisar.</p>
       <div class="filterbar" style="flex-wrap:wrap;align-items:flex-end;">
-        <div><label style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">N° de reserva</label>
+        <!-- LO PIDIÓ EL LODGE: en el mismo botón de crear citas, escoger si es para el spa
+             o para el Wellness Program. Cambiarlo cambia la lista, el lugar y las horas. -->
+        <div>${etiqueta("Para")}
+          <select id="nc-programa" onchange="cambiarProgramaNuevaCita()" style="width:170px;">
+            <option value="SPA" ${programaSpa() === "SPA" ? "selected" : ""}>💆 Spa</option>
+            <option value="WELLNESS" ${programaSpa() === "WELLNESS" ? "selected" : ""}>🧘 Wellness Program</option>
+          </select></div>
+        <div>${etiqueta("N° de reserva")}
           <input type="text" id="nc-conf" value="${escaparHTML(confNo || "")}" placeholder="ej. 600012147"
             onchange="datosDeReservaSpa()" style="width:140px;"></div>
-        <div><label style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">Habitación</label>
+        <div>${etiqueta("Habitación")}
           <input type="text" id="nc-hab" placeholder="si no hay reserva" style="width:110px;"
             onchange="horasLibresSpa()"></div>
-        <div><label style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">Tratamiento</label>
-          <select id="nc-serv" onchange="horasLibresSpa()" style="width:220px;">
-            ${cat.servicios.map(s => `<option value="${s.codigo}">${escaparHTML(s.nombre)} · ${s.minutos}′</option>`).join("")}
-          </select></div>
-        <div><label style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">Día</label>
+        <div>${etiqueta("Tratamiento", "nc-serv-etiqueta")}
+          <select id="nc-serv" onchange="elegirServicioNuevaCita()" style="width:220px;"></select></div>
+        <div id="nc-lugar-caja" style="display:none;">${etiqueta("Lugar")}
+          <select id="nc-lugar" onchange="horasLibresSpa()" style="width:160px;"></select></div>
+        <div>${etiqueta("Día")}
           <input type="date" id="nc-fecha" value="${F.fecha}" onchange="horasLibresSpa()" style="width:150px;"></div>
-        <div><label style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">Hora</label>
+        <div>${etiqueta("Hora")}
           <input type="time" id="nc-hora" style="width:110px;"></div>
-        <div><label style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">Terapeuta</label>
+        <div>${etiqueta("Terapeuta", "nc-tera-etiqueta")}
           <select id="nc-tera" style="width:140px;">
             <option value="">sin asignar</option>
             ${cat.terapeutas.map(t => `<option value="${escaparHTML(t)}">${escaparHTML(t)}</option>`).join("")}
@@ -15624,6 +15708,38 @@ async function mostrarFormCita(confNo) {
       <div id="nc-libres" style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin-top:8px;"></div>
       <div id="nc-error" style="color:var(--danger-text);font-size:calc(var(--t-sm) * var(--escala));margin-top:6px;"></div>
     </div>`;
+  cambiarProgramaNuevaCita();
+}
+
+function programaNuevaCita() {
+  const el = document.getElementById("nc-programa");
+  return el && el.value === "WELLNESS" ? "WELLNESS" : "SPA";
+}
+
+// Rehace lo que depende del programa: la lista (tratamientos o actividades), si se pide
+// lugar, y cómo se llama quien la da.
+function cambiarProgramaNuevaCita() {
+  const programa = programaNuevaCita();
+  const P = PALABRAS_PROGRAMA[programa];
+  const lista = ((_spaCat && _spaCat.servicios) || [])
+    .filter(s => s.activo !== 0 && (s.programa || "SPA") === programa);
+  document.getElementById("nc-serv").innerHTML = lista.length
+    ? lista.map(s => `<option value="${escaparAtributo(s.codigo)}">${escaparHTML(s.nombre)} · ${s.minutos}′${programa === "WELLNESS" && s.cupo > 1 ? ` · cupo ${s.cupo}` : ""}</option>`).join("")
+    : `<option value="">${programa === "WELLNESS" ? "— no hay actividades: créalas en Catálogo —" : "— no hay tratamientos —"}</option>`;
+  document.getElementById("nc-serv-etiqueta").textContent = P.servicio;
+  document.getElementById("nc-tera-etiqueta").textContent = P.persona;
+  document.getElementById("nc-lugar-caja").style.display = programa === "WELLNESS" ? "" : "none";
+  elegirServicioNuevaCita();
+}
+
+// Al elegir la actividad se pone su lugar de siempre, que es el que se usa casi siempre.
+function elegirServicioNuevaCita() {
+  if (programaNuevaCita() === "WELLNESS") {
+    const codigo = document.getElementById("nc-serv").value;
+    const s = ((_spaCat && _spaCat.servicios) || []).find(x => x.codigo === codigo);
+    document.getElementById("nc-lugar").innerHTML =
+      opcionesLugarWellness((_spaCat && _spaCat.lugares) || [], (s && s.lugar) || "");
+  }
   horasLibresSpa();
 }
 
@@ -15656,11 +15772,26 @@ async function horasLibresSpa() {
   const hab = (document.getElementById("nc-hab")?.value || "").trim();
   const q = { fecha, servicio: serv };
   if (hab) q.room_no = hab;
+  const lugar = programaNuevaCita() === "WELLNESS"
+    ? (document.getElementById("nc-lugar")?.value || "") : "";
+  if (lugar) q.lugar = lugar;
   try {
     const res = await fetchAuth(
       `${API}/api/spa/disponibilidad?${new URLSearchParams(q)}`);
     if (!res.ok) { caja.textContent = ""; return; }
     const d = await res.json();
+    if (d.programa === "WELLNESS") {
+      // Las horas del Wellness Program son las ESTABLECIDAS: se ofrecen las que todavía
+      // tienen lugar. Sin horas definidas, se escribe la que se acordó.
+      caja.innerHTML = !(d.horas_del_programa || []).length
+        ? `<span style="color:var(--warn-text);">El programa todavía no tiene horas establecidas: escribe la hora acordada.</span>`
+        : d.horas.length
+          ? `Sesiones con lugar: ` + d.horas.map(h =>
+              `<button class="btn" onclick="document.getElementById('nc-hora').value='${h}'"
+                 style="font-size:calc(var(--t-xs) * var(--escala));padding:1px 5px;margin:1px;">${h}</button>`).join("")
+          : `<span style="color:var(--warn-text);">Ese día las sesiones de esta actividad ya están llenas.</span>`;
+      return;
+    }
     caja.innerHTML = d.horas.length
       ? `Horas libres para ${d.minutos}′: ` + d.horas.map(h =>
           `<button class="btn" onclick="document.getElementById('nc-hora').value='${h}'"
@@ -15671,7 +15802,9 @@ async function horasLibresSpa() {
 
 async function crearCitaSpa() {
   const error = document.getElementById("nc-error");
+  const programa = programaNuevaCita();
   const payload = {
+    programa,
     conf_no: document.getElementById("nc-conf").value.trim(),
     room_no: document.getElementById("nc-hab").value.trim(),
     servicio_codigo: document.getElementById("nc-serv").value,
@@ -15679,6 +15812,13 @@ async function crearCitaSpa() {
     hora: document.getElementById("nc-hora").value,
     terapeuta: document.getElementById("nc-tera").value,
   };
+  if (programa === "WELLNESS") payload.lugar = document.getElementById("nc-lugar").value;
+  if (!payload.servicio_codigo) {
+    error.textContent = programa === "WELLNESS"
+      ? "No hay actividades del Wellness Program: créalas primero en Catálogo."
+      : "Elige el tratamiento.";
+    return;
+  }
   if (!payload.fecha) { error.textContent = "Indica el día."; return; }
   if (!payload.conf_no && !payload.room_no) {
     error.textContent = "Indica la reserva o al menos la habitación.";
@@ -15691,11 +15831,14 @@ async function crearCitaSpa() {
   if (!res.ok) { error.textContent = (await res.json()).detail || "No se pudo guardar"; return; }
   const d = await res.json();
   document.getElementById("form-cita").innerHTML = "";
-  avisar("Cita creada");
+  avisar(programa === "WELLNESS" ? "Sesión agendada" : "Cita creada");
   // Los avisos se muestran DESPUÉS de guardar y no bloquean: el spa sabe si puede
   // absorber algo que el sistema ve apretado.
   const todos = (d.avisos || []).concat(d.avisos_salud || []);
   if (todos.length) alert("La cita quedó guardada. Revisa esto:\n\n· " + todos.join("\n· "));
+  // Se muestra la agenda donde quedó: si se agendó un yoga desde la del spa, se pasa a
+  // la del Wellness Program para que se vea la cita recién creada.
+  FILTROS.spa.programa = programa;
   loadSpa();
 }
 
@@ -15760,10 +15903,11 @@ function verFichaCita(id) {
   modal.innerHTML = `
     <div class="modal-caja" style="max-width:600px;">
       <button class="modal-cerrar" onclick="this.closest('.modal-fondo').remove()">×</button>
-      <p style="font-weight:600;font-size:calc(var(--t-lg) * var(--escala));margin:0;color:var(--forest-dark);">Ficha del spa</p>
+      <p style="font-weight:600;font-size:calc(var(--t-lg) * var(--escala));margin:0;color:var(--forest-dark);">${c.programa === "WELLNESS" ? "Ficha del Wellness Program" : "Ficha del spa"}</p>
       <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);margin:2px 0 14px;">
         Hab. ${escaparHTML(c.room_no || "?")} · ${escaparHTML(c.nombre_huesped || "")}<br>
         <strong>${escaparHTML(c.servicio_nombre || "")}</strong> · ${c.fecha}${c.hora ? ` a las ${c.hora}` : ""}
+        ${c.lugar ? ` · ${escaparHTML(c.lugar)}` : ""}
         ${c.terapeuta ? ` · ${escaparHTML(c.terapeuta)}` : ""}
       </p>
 
@@ -15828,7 +15972,11 @@ async function mostrarEnlacesSpa() {
   // sin forma de saber cuál es la del huésped que está en el cuarto ahora.
   const F = FILTROS.spa;
   const dia = F.modo === "dia" ? F.fecha : F.desde;
-  const res = await fetchAuth(`${API}/api/spa/enlaces?fecha=${encodeURIComponent(dia)}`);
+  // El del programa que se está mirando: desde la agenda del Wellness Program se copia
+  // el enlace del Wellness Program (/wellness/...), que ofrece sus actividades.
+  const programa = programaSpa();
+  const W = programa === "WELLNESS";
+  const res = await fetchAuth(`${API}/api/spa/enlaces?${new URLSearchParams({ fecha: dia, programa })}`);
   if (!res.ok) { avisar("No se pudieron cargar los enlaces", true); return; }
   const d = await res.json();
   const base = d.base_url || location.origin;
@@ -15838,12 +15986,13 @@ async function mostrarEnlacesSpa() {
   modal.innerHTML = `
     <div class="modal-caja" style="max-width:720px;">
       <button class="modal-cerrar" onclick="this.closest('.modal-fondo').remove()">×</button>
-      <p style="font-weight:600;font-size:calc(var(--t-lg) * var(--escala));margin:0;color:var(--forest-dark);">Enlace para el huésped</p>
+      <p style="font-weight:600;font-size:calc(var(--t-lg) * var(--escala));margin:0;color:var(--forest-dark);">Enlace para el huésped — ${W ? "🧘 Wellness Program" : "💆 Spa"}</p>
       <p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--muted);margin:2px 0 14px;">
         Los que están en el lodge el <strong>${escaparHTML(d.fecha || dia)}</strong>:
         quien llega ese día y quien ya está en casa. Se copia y se le manda por WhatsApp.
-        Al abrirlo pide su tratamiento y contesta la ficha médica; la cita entra aquí como
-        «por confirmar». Para los de otro día, cambiá la fecha de la pantalla.</p>
+        Al abrirlo pide su ${W ? "sesión" : "tratamiento"} y contesta la ficha médica; la cita entra aquí como
+        «por confirmar». Para los de otro día, cambiá la fecha de la pantalla.
+        ${W ? "<br>El huésped solo puede pedir a las <strong>horas establecidas</strong> del programa y mientras la sesión tenga cupo." : ""}</p>
       ${!d.base_url ? `<div style="background:var(--warn-bg);color:var(--warn-text);border-radius:8px;padding:11px 13px;margin-bottom:12px;font-size:calc(var(--t-sm) * var(--escala));">
         Todavía no hay una dirección de internet configurada, así que el enlace se armó con
         <code>${escaparHTML(location.origin)}</code>. Si el huésped lo va a abrir desde fuera del
@@ -15877,6 +16026,7 @@ async function mostrarEnlacesSpa() {
   // el idioma, sin volver a pedirle nada al servidor.
   window._spaEnlaces = (d.huespedes || []).map(h => ({
     base: base, conf_no: h.conf_no, token: h.token, idioma: h.idioma,
+    prefijo: d.prefijo || "/spa",
   }));
 }
 
@@ -15884,7 +16034,7 @@ function urlEnlaceSpa(e) {
   // El inglés es el idioma por omisión de la página, así que no hace falta ponerlo en
   // la dirección: un enlace más corto es un enlace que no se rompe al pegarlo.
   const sufijo = e.idioma && e.idioma !== "en" ? `?idioma=${e.idioma}` : "";
-  return `${e.base}/spa/${e.conf_no}/${e.token}${sufijo}`;
+  return `${e.base}${e.prefijo || "/spa"}/${e.conf_no}/${e.token}${sufijo}`;
 }
 
 function cambiarIdiomaEnlace(i, idioma) {
@@ -15957,6 +16107,145 @@ async function guardarHorarioSpa() {
   _spaCat = null;
   avisar("Horario guardado");
   loadSpa();
+}
+
+// ---------- Las horas y los lugares del Wellness Program ----------
+//
+// «Lugares de la actividad por definir, horas establecidas por definir», dijo el lodge:
+// por eso se definen aquí, en la misma pantalla, y no en el código. Las HORAS son a las
+// que empiezan las sesiones —las únicas que el huésped puede pedir por su enlace—; los
+// LUGARES son la lista de la que se elige dónde se hace cada una.
+let _horasWellness = [];
+
+async function mostrarHorarioWellness() {
+  const cat = await cargarCatalogoSpa(true);
+  _horasWellness = [...((cat.wellness || {}).horas || [])];
+  document.querySelectorAll(".modal-fondo").forEach(m => m.remove());
+  const modal = document.createElement("div");
+  modal.className = "modal-fondo";
+  modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+  modal.innerHTML = `
+    <div class="modal-caja" style="max-width:620px;">
+      <button class="modal-cerrar" onclick="this.closest('.modal-fondo').remove()">×</button>
+      <p style="font-weight:600;font-size:calc(var(--t-lg) * var(--escala));margin:0 0 4px;color:var(--forest-dark);">🧘 Wellness Program — horas y lugares</p>
+
+      <div class="modal-seccion">
+        <h4>Horas establecidas</h4>
+        <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 8px;">
+          A qué horas empiezan las sesiones. Son las únicas que el huésped puede pedir por su
+          enlace; desde aquí se puede agendar a otra hora, y el sistema solo lo avisa.</p>
+        <div id="hw-lista" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;"></div>
+        <div class="filterbar">
+          <input type="time" id="hw-nueva" style="width:120px;">
+          <button class="btn" onclick="agregarHoraWellness()">Agregar hora</button>
+          <button class="btn btn-primary" onclick="guardarHorasWellness()">Guardar horas</button>
+        </div>
+        <div id="hw-error" style="color:var(--danger-text);font-size:calc(var(--t-sm) * var(--escala));margin-top:6px;"></div>
+      </div>
+
+      <div class="modal-seccion">
+        <h4>Lugares</h4>
+        <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 8px;">
+          Dónde se hacen las actividades. Dos actividades distintas no pueden estar en el
+          mismo lugar a la misma hora: el sistema lo avisa. Renombrar arrastra las citas que
+          ya lo tenían; apagar lo saca de la lista sin quitárselo a las que ya lo tienen.</p>
+        <div id="hw-lugares"></div>
+      </div>
+
+      <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:12px 0 0;">
+        Las <strong>actividades</strong> —nombre, duración, cupo por sesión y lugar de siempre—
+        se crean en <strong>Catálogo → Actividades del Wellness Program</strong>.</p>
+    </div>`;
+  document.body.appendChild(modal);
+  pintarHorasWellness();
+  pintarLugaresWellness(cat.lugares || []);
+}
+
+function pintarHorasWellness() {
+  const caja = document.getElementById("hw-lista");
+  if (!caja) return;
+  caja.innerHTML = _horasWellness.length
+    ? _horasWellness.map((h, i) => `<span class="badge badge-ok" style="font-size:calc(var(--t-sm) * var(--escala));">
+        ${h} <a href="#" onclick="quitarHoraWellness(${i});return false;" title="Quitar" style="margin-left:4px;">×</a></span>`).join("")
+    : `<span style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);">Todavía no hay horas.</span>`;
+}
+
+function agregarHoraWellness() {
+  const v = document.getElementById("hw-nueva").value;
+  if (!v) return;
+  if (!_horasWellness.includes(v)) _horasWellness.push(v);
+  _horasWellness.sort();
+  document.getElementById("hw-nueva").value = "";
+  pintarHorasWellness();
+}
+
+function quitarHoraWellness(i) {
+  _horasWellness.splice(i, 1);
+  pintarHorasWellness();
+}
+
+async function guardarHorasWellness() {
+  const res = await fetchAuth(`${API}/api/spa/wellness/config`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ horas: _horasWellness }),
+  });
+  if (!res.ok) {
+    document.getElementById("hw-error").textContent =
+      (await res.json().catch(() => ({}))).detail || "No se pudo guardar";
+    return;
+  }
+  _spaCat = null;
+  avisar("Horas guardadas");
+  document.querySelector(".modal-fondo")?.remove();
+  loadSpa();
+}
+
+function pintarLugaresWellness(lugares, editando = null) {
+  const caja = document.getElementById("hw-lugares");
+  if (!caja) return;
+  window._lugaresWellness = lugares;
+  const form = (l) => `<div class="filterbar" style="margin:6px 0;">
+      <input id="hw-lugar-nombre" value="${escaparAtributo(l ? l.nombre : "")}" placeholder="p. ej. Deck del río" style="min-width:220px;">
+      <button class="btn btn-primary" onclick="guardarLugarWellness(${l ? l.id : "null"})">${l ? "Guardar" : "Agregar"}</button>
+      ${l ? `<button class="btn" onclick="pintarLugaresWellness(window._lugaresWellness)">Cancelar</button>` : ""}</div>`;
+  caja.innerHTML = `
+    ${lugares.length ? `<table style="font-size:calc(var(--t-sm) * var(--escala));">
+      ${lugares.map(l => editando === l.id ? `<tr><td colspan="3">${form(l)}</td></tr>` : `<tr>
+        <td><strong>${escaparHTML(l.nombre)}</strong></td>
+        <td style="width:90px;">${insigniaEstado(l.activo)}</td>
+        <td style="width:170px;"><button class="btn" onclick="pintarLugaresWellness(window._lugaresWellness, ${l.id})">Editar</button>
+          <button class="btn" onclick="estadoLugarWellness(${l.id}, ${l.activo ? "false" : "true"})">${l.activo ? "Apagar" : "Encender"}</button></td></tr>`).join("")}
+    </table>` : `<p style="font-size:calc(var(--t-sm) * var(--escala));color:var(--warn-text);margin:0 0 6px;">Todavía no hay lugares.</p>`}
+    ${editando === null ? form(null) : ""}
+    <div id="hw-lugar-error" style="color:var(--danger-text);font-size:calc(var(--t-sm) * var(--escala));"></div>`;
+}
+
+async function recargarLugaresWellness() {
+  const r = await fetchAuth(`${API}/api/spa/lugares`);
+  if (r.ok) pintarLugaresWellness(await r.json());
+  _spaCat = null;
+  // La agenda de detrás también: su columna de lugares y la cuenta de arriba.
+  if (FILTROS.spa.programa === "WELLNESS") loadSpa();
+}
+
+async function guardarLugarWellness(id) {
+  const nombre = document.getElementById("hw-lugar-nombre").value;
+  const r = await fetchAuth(`${API}/api/spa/lugares${id ? `/${id}/editar` : ""}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nombre }) });
+  if (!r.ok) {
+    document.getElementById("hw-lugar-error").textContent =
+      (await r.json().catch(() => ({}))).detail || "No se pudo guardar";
+    return;
+  }
+  avisar(id ? "Lugar guardado" : "Lugar agregado");
+  recargarLugaresWellness();
+}
+
+async function estadoLugarWellness(id, activo) {
+  const r = await fetchAuth(`${API}/api/spa/lugares/${id}/estado`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ activo }) });
+  if (!r.ok) { avisar("No se pudo cambiar", true); return; }
+  recargarLugaresWellness();
 }
 
 // Mismo manejo de fechas que Agenda y Transporte: abre en el día de hoy y desde ahí
@@ -16044,8 +16333,8 @@ async function loadAnalitica(fecha, desdeNuevo, hastaNuevo) {
     <div class="card">
       <div class="header">
         <div>
-          <p class="title">Spa</p>
-          <p class="subtitle">${desde} a ${hasta} · se cuentan las atendidas y las confirmadas: una solicitud sin confirmar no es trabajo comprometido</p>
+          <p class="title">Wellness y Spa</p>
+          <p class="subtitle">${desde} a ${hasta} · se cuentan las atendidas y las confirmadas: una solicitud sin confirmar no es trabajo comprometido · 🧘 = Wellness Program</p>
         </div>
       </div>
       <div class="stats" style="grid-template-columns:repeat(5,1fr);">
@@ -16066,7 +16355,7 @@ async function loadAnalitica(fecha, desdeNuevo, hastaNuevo) {
           ${(d.spa_por_tratamiento || []).length ? `<table>
             <tr><th>Tratamiento</th><th style="text-align:right;width:70px;">Citas</th><th style="text-align:right;width:80px;">Horas</th></tr>
             ${d.spa_por_tratamiento.map(s => `<tr>
-              <td>${escaparHTML(s.tratamiento || "")}</td>
+              <td>${s.programa === "WELLNESS" ? "🧘 " : ""}${escaparHTML(s.tratamiento || "")}</td>
               <td style="text-align:right;">${s.citas}</td>
               <td style="text-align:right;">${(s.minutos / 60).toFixed(1)}</td>
             </tr>`).join("")}
@@ -16355,16 +16644,16 @@ function vistaResumenDia(d, fecha, F) {
 
     ${(d.spa || []).length ? `
     <div class="card">
-      <p class="title">Spa — citas de hoy</p>
+      <p class="title">Wellness y Spa — citas de hoy</p>
       <p class="subtitle" style="margin-bottom:12px;">En orden de hora · «revisar» significa que la ficha médica tiene algo que ver antes de empezar</p>
       <table>
         <tr><th style="width:70px;">Hora</th><th style="width:60px;">Hab.</th><th>Huésped</th>
-            <th>Tratamiento</th><th style="width:130px;">Terapeuta</th><th>Nota</th></tr>
+            <th>Tratamiento / actividad</th><th style="width:130px;">Terapeuta</th><th>Nota</th></tr>
         ${d.spa.map(c => `<tr ${c.revisar ? 'style="background:var(--warn-bg);"' : ""}>
           <td><strong>${c.hora || "—"}</strong></td>
           <td><strong>${escaparHTML(c.room_no || "—")}</strong></td>
           <td>${escaparHTML(c.nombre_huesped || "")}</td>
-          <td>${escaparHTML(c.servicio_nombre || "")}
+          <td>${servicioDeCitaHTML(c)}
             <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${c.minutos || "?"}′</span>
             ${c.estado === "SOLICITADA" ? ' <span class="badge badge-warn">por confirmar</span>' : ""}
             ${c.revisar ? ' <span class="badge badge-warn">⚕ revisar</span>' : ""}</td>
@@ -16564,15 +16853,15 @@ function vistaResumenPeriodo(d, F) {
 
     ${(d.spa || []).length ? `
     <div class="card">
-      <p class="title">Spa — citas del periodo</p>
+      <p class="title">Wellness y Spa — citas del periodo</p>
       <table>
-        <tr><th>Fecha</th><th>Hora</th><th>Hab.</th><th>Huésped</th><th>Tratamiento</th><th>Terapeuta</th></tr>
+        <tr><th>Fecha</th><th>Hora</th><th>Hab.</th><th>Huésped</th><th>Tratamiento / actividad</th><th>Terapeuta</th></tr>
         ${d.spa.map(c => `<tr ${c.revisar ? 'style="background:var(--warn-bg);"' : ""}>
           <td>${escaparHTML(c.fecha || "")}</td>
           <td><strong>${escaparHTML(c.hora || "—")}</strong></td>
           <td><strong>${escaparHTML(c.room_no || "—")}</strong></td>
           <td>${escaparHTML(c.nombre_huesped || "")}</td>
-          <td>${escaparHTML(c.servicio_nombre || "")}${c.revisar ? ' <span class="badge badge-warn">⚕ revisar</span>' : ""}</td>
+          <td>${servicioDeCitaHTML(c)}${c.revisar ? ' <span class="badge badge-warn">⚕ revisar</span>' : ""}</td>
           <td>${escaparHTML(c.terapeuta || "—")}</td>
         </tr>`).join("")}
       </table>
@@ -17926,6 +18215,8 @@ async function loadCatalogoAdmin() {
     const spa = await (await fetchAuth(`${API}/api/spa/catalogo?todos=true`)).json();
     cat.spa_servicios = spa.servicios || [];
     cat.spa_terapeutas = spa.terapeutas || [];
+    // Para el selector de «lugar de siempre» de las actividades del Wellness Program.
+    cat.wellness_lugares = spa.lugares || [];
   } catch (e) {}
   // Se guarda para poder abrir el editor de una fila con sus valores actuales. Se busca
   // por posición y no por nombre: el nombre puede llevar comillas o acentos, y meterlo
@@ -18016,11 +18307,34 @@ async function loadCatalogoAdmin() {
         la duración dejando el mismo código, y las citas viejas siguen entendiéndose.</p>
       <table>
         <tr><th>Código</th><th>Nombre</th><th>Duración</th><th>Tipo</th><th>Estado</th><th></th></tr>
-        ${(cat.spa_servicios || []).map((s, i) =>
-          `<tr id="cat-spa_servicio-${i}">${filaSpaServicioHTML(s, i)}</tr>`).join("")}
+        ${(cat.spa_servicios || []).map((s, i) => (s.programa || "SPA") === "SPA"
+          ? `<tr id="cat-spa_servicio-${i}">${filaSpaServicioHTML(s, i)}</tr>` : "").join("")}
       </table>
-      ${(cat.spa_servicios || []).length ? "" :
+      ${(cat.spa_servicios || []).some(s => (s.programa || "SPA") === "SPA") ? "" :
         `<p class="empty" style="padding:14px 0;">No hay tratamientos.</p>`}
+    </div>
+
+    <!-- EL WELLNESS PROGRAM (2027-01-01). Sus actividades viven en la misma tabla que los
+         tratamientos —se agendan igual— y aquí se listan aparte. Las filas usan el índice
+         de la lista COMPLETA, que es con el que el editor las encuentra. -->
+    <div class="card">
+      <div class="header"><p class="title">Catálogo — Actividades del Wellness Program</p>
+        ${puedeEscribir("catalogo") ? `<button class="btn btn-primary"
+          onclick="mostrarFormSpaServicio('WELLNESS')">+ Nueva actividad</button>` : ""}</div>
+      <div id="form-wellness-servicio"></div>
+      <p class="subtitle" style="margin:0 0 10px;">
+        Yoga, meditación y lo que el programa ofrezca. El <strong>cupo</strong> es cuántos
+        huéspedes caben en una misma sesión (1 = sesión privada). El <strong>lugar</strong>
+        es el de siempre: se pone solo al agendarla y se puede cambiar en cada cita.
+        Las horas y los lugares se definen en <strong>Wellness y Spa → Wellness Program →
+        Horas y lugares</strong>.</p>
+      <table>
+        <tr><th>Código</th><th>Nombre</th><th>Duración</th><th>Cupo</th><th>Lugar</th><th>Estado</th><th></th></tr>
+        ${(cat.spa_servicios || []).map((s, i) => s.programa === "WELLNESS"
+          ? `<tr id="cat-spa_servicio-${i}">${filaSpaServicioHTML(s, i)}</tr>` : "").join("")}
+      </table>
+      ${(cat.spa_servicios || []).some(s => s.programa === "WELLNESS") ? "" :
+        `<p class="empty" style="padding:14px 0;">Todavía no hay actividades.</p>`}
     </div>
 
     <div class="card">
@@ -18167,10 +18481,15 @@ async function estadoUnidadComb(id, activo) {
 // ---------- El catálogo del spa ----------
 
 function filaSpaServicioHTML(s, i) {
+  // Las del Wellness Program llevan cupo y lugar en vez del tipo.
+  const medio = s.programa === "WELLNESS"
+    ? `<td>${s.cupo > 1 ? `${s.cupo} personas` : "privada"}</td>
+       <td>${escaparHTML(s.lugar || "—")}</td>`
+    : `<td style="font-size:calc(var(--t-xs) * var(--escala));">${escaparHTML(s.tipo || "—")}</td>`;
   return `<td><strong>${escaparHTML(s.codigo)}</strong></td>
     <td>${escaparHTML(s.nombre)}</td>
     <td>${s.minutos ? `${s.minutos} min` : "—"}</td>
-    <td style="font-size:calc(var(--t-xs) * var(--escala));">${escaparHTML(s.tipo || "—")}</td>
+    ${medio}
     <td>${insigniaEstado(s.activo)}</td>
     <td>${botonesFila("spa_servicio", i, s.activo)}</td>`;
 }
@@ -18181,33 +18500,51 @@ function filaSpaTerapeutaHTML(t, i) {
     <td>${botonesFila("spa_terapeuta", i, t.activo)}</td>`;
 }
 
-function mostrarFormSpaServicio() {
-  const caja = document.getElementById("form-spa-servicio");
+function mostrarFormSpaServicio(programa) {
+  // El mismo formulario para un tratamiento del spa y una actividad del Wellness Program:
+  // la actividad pide además el cupo y el lugar de siempre.
+  const W = programa === "WELLNESS";
+  const caja = document.getElementById(W ? "form-wellness-servicio" : "form-spa-servicio");
   if (!caja) return;
   if (caja.innerHTML) { caja.innerHTML = ""; return; }
+  // Los ids llevan el programa para que abrir los dos formularios a la vez no los mezcle.
+  const p = W ? "nws" : "nss";
+  const lugares = ((window._catalogo || {}).wellness_lugares || []).filter(l => l.activo);
   caja.innerHTML = `
     <div style="background:var(--warn-bg);border-radius:8px;padding:12px;margin-bottom:14px;">
       <div class="filterbar" style="flex-wrap:wrap;">
-        <input type="text" id="nss-codigo" placeholder="Código (ej. MASAJE60)" style="width:180px;">
-        <input type="text" id="nss-nombre" placeholder="Nombre del tratamiento" style="width:240px;">
-        <input type="number" id="nss-minutos" placeholder="Minutos" min="5" step="5" style="width:110px;">
-        <input type="text" id="nss-tipo" placeholder="Tipo (MASAJE)" style="width:140px;">
-        <button class="btn btn-primary" onclick="crearSpaServicio()">Crear</button>
+        <input type="text" id="${p}-codigo" placeholder="Código (ej. ${W ? "YOGA60" : "MASAJE60"})" style="width:180px;">
+        <input type="text" id="${p}-nombre" placeholder="Nombre ${W ? "de la actividad" : "del tratamiento"}" style="width:240px;">
+        <input type="number" id="${p}-minutos" placeholder="Minutos" min="5" step="5" style="width:110px;">
+        ${W ? `<input type="number" id="${p}-cupo" placeholder="Cupo (personas)" min="1" max="100" style="width:140px;">
+               <select id="${p}-lugar" style="width:170px;">
+                 <option value="">lugar de siempre…</option>
+                 ${lugares.map(l => `<option value="${escaparAtributo(l.nombre)}">${escaparHTML(l.nombre)}</option>`).join("")}
+               </select>`
+            : `<input type="text" id="${p}-tipo" placeholder="Tipo (MASAJE)" style="width:140px;">`}
+        <button class="btn btn-primary" onclick="crearSpaServicio('${W ? "WELLNESS" : "SPA"}')">Crear</button>
       </div>
-      <div id="nss-error" style="color:var(--danger-text);font-size:calc(var(--t-sm) * var(--escala));margin-top:6px;"></div>
+      ${W && !lugares.length ? `<p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:6px 0 0;">
+        Todavía no hay lugares: se definen en Wellness y Spa → Wellness Program → Horas y lugares.</p>` : ""}
+      <div id="${p}-error" style="color:var(--danger-text);font-size:calc(var(--t-sm) * var(--escala));margin-top:6px;"></div>
     </div>`;
 }
 
-async function crearSpaServicio() {
-  const codigo = document.getElementById("nss-codigo").value.trim().toUpperCase();
-  const nombre = document.getElementById("nss-nombre").value.trim();
-  const minutos = document.getElementById("nss-minutos").value;
-  const tipo = document.getElementById("nss-tipo").value.trim().toUpperCase() || "MASAJE";
-  const error = document.getElementById("nss-error");
+async function crearSpaServicio(programa) {
+  const W = programa === "WELLNESS";
+  const p = W ? "nws" : "nss";
+  const v = (id) => (document.getElementById(`${p}-${id}`)?.value || "").trim();
+  const codigo = v("codigo").toUpperCase();
+  const nombre = v("nombre");
+  const minutos = v("minutos");
+  const error = document.getElementById(`${p}-error`);
   if (!codigo || !nombre) { error.textContent = "Hacen falta el código y el nombre."; return; }
+  const cuerpo = W
+    ? { codigo, nombre, minutos, programa: "WELLNESS", cupo: v("cupo"), lugar: v("lugar") }
+    : { codigo, nombre, minutos, tipo: v("tipo").toUpperCase() || "MASAJE" };
   const res = await fetchAuth(`${API}/api/spa/servicio`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ codigo, nombre, minutos, tipo }),
+    body: JSON.stringify(cuerpo),
   });
   if (!res.ok) {
     error.textContent = (await res.json().catch(() => ({}))).detail || "No se pudo crear";
@@ -18215,7 +18552,7 @@ async function crearSpaServicio() {
   }
   CATALOGO = null;
   _spaCat = null;
-  avisar("Tratamiento creado");
+  avisar(W ? "Actividad creada" : "Tratamiento creado");
   loadCatalogoAdmin();
 }
 
@@ -18541,7 +18878,18 @@ const EDITOR_CATALOGO = {
   spa_servicio: {
     base: `${API}/api/spa/servicio`,
     lista: "spa_servicios", llave: "codigo", volver: filaSpaServicioHTML,
-    campos: (s) => [
+    // Las actividades del Wellness Program editan el cupo y el lugar de siempre en vez
+    // del tipo. El programa no se edita: ver main.crear_servicio_spa.
+    campos: (s) => s.programa === "WELLNESS" ? [
+      { id: "nombre", etiqueta: "Nombre", tipo: "texto", valor: s.nombre, ancho: 220 },
+      { id: "minutos", etiqueta: "Minutos", tipo: "numero", valor: s.minutos, ancho: 80 },
+      { id: "cupo", etiqueta: "Cupo (personas)", tipo: "numero", valor: s.cupo, ancho: 90 },
+      { id: "lugar", etiqueta: "Lugar de siempre", tipo: "opciones", valor: s.lugar || "",
+        opciones: [["", "sin lugar"]].concat(
+          ((window._catalogo || {}).wellness_lugares || [])
+            .filter(l => l.activo || l.nombre === s.lugar)
+            .map(l => [l.nombre, l.nombre])) },
+    ] : [
       { id: "nombre", etiqueta: "Nombre", tipo: "texto", valor: s.nombre, ancho: 220 },
       { id: "minutos", etiqueta: "Minutos", tipo: "numero", valor: s.minutos, ancho: 80 },
       { id: "tipo", etiqueta: "Tipo", tipo: "texto", valor: s.tipo, ancho: 110 },
@@ -18566,6 +18914,15 @@ function editarFilaCatalogo(tipo, i) {
     if (c.tipo === "si_no") {
       return `<label style="font-size:calc(var(--t-xs) * var(--escala));white-space:nowrap;">
         <input type="checkbox" id="${id}" ${c.valor ? "checked" : ""}> ${c.etiqueta}</label>`;
+    }
+    // «opciones» es una lista cerrada —el lugar de una actividad, por ejemplo—: escrito a
+    // mano, «Deck» y «deck » serían dos lugares.
+    if (c.tipo === "opciones") {
+      return `<label style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);display:block;">${c.etiqueta}
+        <select id="${id}" style="display:block;font-size:calc(var(--t-xs) * var(--escala));padding:2px 4px;">
+          ${(c.opciones || []).map(([v, t]) =>
+            `<option value="${escaparAtributo(v)}" ${v === c.valor ? "selected" : ""}>${escaparHTML(t)}</option>`).join("")}
+        </select></label>`;
     }
     // «bloque» es texto de VARIAS LÍNEAS, y hace falta que lo sea: el nombre de la
     // actividad se imprime en dos renglones y las recomendaciones en varios. En un campo

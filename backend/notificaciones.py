@@ -335,8 +335,13 @@ def aviso_cita_spa(cita):
         partes.append(f"el {cita['fecha']}")
     if cita.get("hora"):
         partes.append(f"a las {cita['hora']}")
-    enviar(destinos, "Cita de spa por confirmar", " · ".join(partes),
-           etiqueta="spa-cita", pantalla=7)
+    # El Wellness Program avisa a las mismas personas —quien tenga la pantalla de Wellness
+    # y Spa—, pero tiene que decir qué es: «cita de spa» sobre una clase de yoga manda a
+    # la terapeuta a preparar una cabina que nadie va a usar.
+    titulo = ("Sesión de wellness por confirmar"
+              if str(cita.get("programa") or "").upper() == "WELLNESS"
+              else "Cita de spa por confirmar")
+    enviar(destinos, titulo, " · ".join(partes), etiqueta="spa-cita", pantalla=7)
 
 
 def destinatarios_housekeeping(conn):

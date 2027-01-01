@@ -381,6 +381,14 @@ COLUMNAS_NUEVAS = [
     ("comb_mov", "area", "TEXT"),
     # Dónde se monta la cena privada (uno de cena_lugar). Lo pidió el lodge (2026-12-31).
     ("amenidad_tarea", "lugar", "TEXT"),
+    # El Wellness Program (2027-01-01): las actividades y sus citas viven en las tablas
+    # del spa, marcadas con su programa. Lo viejo queda como SPA por el DEFAULT, que es
+    # lo que era. Ver spa.revisar_choque_wellness.
+    ("spa_servicio", "programa", "TEXT NOT NULL DEFAULT 'SPA'"),
+    ("spa_servicio", "cupo", "INTEGER NOT NULL DEFAULT 1"),
+    ("spa_servicio", "lugar", "TEXT"),
+    ("spa_cita", "programa", "TEXT NOT NULL DEFAULT 'SPA'"),
+    ("spa_cita", "lugar", "TEXT"),
 ]
 
 

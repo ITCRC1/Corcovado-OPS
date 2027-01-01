@@ -655,6 +655,23 @@ CREATE TABLE IF NOT EXISTS spa_servicio (
     minutos INTEGER NOT NULL,
     tipo TEXT NOT NULL DEFAULT 'MASAJE',   -- MASAJE | FACIAL | OTRO
     orden INTEGER NOT NULL DEFAULT 0,      -- para que la lista salga como en el formulario
+    activo INTEGER NOT NULL DEFAULT 1,
+    -- WELLNESS PROGRAM (2027-01-01): yoga, meditación y demás actividades se agendan
+    -- igual que un tratamiento, así que viven en esta misma tabla con programa
+    -- 'WELLNESS'. Lo que cambia es cómo se reparte la hora: el spa mira terapeutas
+    -- libres; una actividad mira su CUPO (cuántos huéspedes caben en la sesión) y su
+    -- LUGAR. Ver spa.revisar_choque_wellness.
+    programa TEXT NOT NULL DEFAULT 'SPA',  -- SPA | WELLNESS
+    cupo INTEGER NOT NULL DEFAULT 1,       -- huéspedes por sesión; solo lo usa WELLNESS
+    lugar TEXT                             -- el lugar de siempre (uno de wellness_lugar)
+);
+
+-- Dónde se hacen las actividades del Wellness Program. Se definen desde la pantalla, no
+-- en el código: el lodge todavía los está habilitando. Lista y no texto libre por lo
+-- mismo que los lugares de cena: «Deck» y «deck » no pueden salir como dos lugares.
+CREATE TABLE IF NOT EXISTS wellness_lugar (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT NOT NULL UNIQUE,
     activo INTEGER NOT NULL DEFAULT 1
 );
 
@@ -696,7 +713,10 @@ CREATE TABLE IF NOT EXISTS spa_cita (
 
     nota_operacion TEXT,                   -- lo que anota el spa o recepción
     cancelada_motivo TEXT,
-    creada_en TEXT DEFAULT (datetime('now'))
+    creada_en TEXT DEFAULT (datetime('now')),
+    -- SPA | WELLNESS. Lo decide la actividad, no quien la agenda: ver main._crear_cita.
+    programa TEXT NOT NULL DEFAULT 'SPA',
+    lugar TEXT                             -- dónde; solo las del Wellness Program
 );
 
 -- El enlace personal que se le manda al huésped para que pida su cita.

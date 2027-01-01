@@ -216,8 +216,24 @@ def texto_cita_spa(cita):
     carta del spa y en la factura, y traducirlo haría que el huésped pidiera una cosa y
     leyera otra.
     """
-    nombre = (cita.get("tratamiento") or "Spa").strip()
     minutos = cita.get("minutos")
+    if str(cita.get("programa") or "").upper() == "WELLNESS":
+        # EL WELLNESS PROGRAM, con su propio encabezado y DÓNDE: una clase de yoga no es
+        # en el spa, y «Please arrive at the spa» mandaría al huésped al sitio que no es.
+        # Como el tratamiento, el nombre de la actividad y el del lugar no se traducen.
+        actividad = (cita.get("tratamiento") or "").strip()
+        detalles = [actividad + "."] if actividad else []
+        if cita.get("lugar"):
+            detalles.append(f"Location: {cita['lugar']}.")
+        detalles.append("Please arrive 10 minutes early.")
+        detalles.append("Confirmed with the wellness team.")
+        return {
+            "nombre": "Wellness Program",
+            "duracion": f"{minutos} minutes" if minutos else "",
+            "horario": cita.get("hora") or "",
+            "detalles": " ".join(detalles),
+        }
+    nombre = (cita.get("tratamiento") or "Spa").strip()
     # La ACTIVIDAD va sola: 'traducir_actividad' busca la cadena COMPLETA en el catálogo,
     # así que pegarle el nombre del tratamiento haría que no coincidiera con nada y el
     # encabezado se quedara en inglés aunque el itinerario esté en español. El nombre del
@@ -736,7 +752,8 @@ def datos_de_reserva(conn, conf_no):
     # documento. Ver traducir_actividad y traducir_texto en traducciones.py.
     try:
         spa = [dict(s) for s in conn.execute(
-            """SELECT c.fecha, c.hora, c.minutos, s.nombre AS tratamiento
+            """SELECT c.fecha, c.hora, c.minutos, s.nombre AS tratamiento,
+                      c.programa, c.lugar
                FROM spa_cita c LEFT JOIN spa_servicio s ON s.codigo = c.servicio_codigo
                WHERE c.conf_no IN (""" + marcas + """) AND c.estado IN ('CONFIRMADA','HECHA')
                  AND c.hora IS NOT NULL
