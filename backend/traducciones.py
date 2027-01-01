@@ -234,6 +234,12 @@ FRASES = {
         "pt": "Por favor chegue 10 minutos antes",
         "fr": "Merci d'arriver 10 minutes en avance",
         "ru": "Пожалуйста, приходите на 10 минут раньше"},
+    # El masaje en la habitación (2027-01-01): no se le dice que vaya al spa.
+    "The therapist will come to your room": {
+        "es": "La terapeuta irá a tu habitación",
+        "pt": "A terapeuta irá ao seu quarto",
+        "fr": "La thérapeute viendra dans votre chambre",
+        "ru": "Терапевт придёт к вам в номер"},
     "Confirmed with the wellness team": {
         "es": "Confirmado con el equipo de bienestar",
         "pt": "Confirmado com a equipe de bem-estar",

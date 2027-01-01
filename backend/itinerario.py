@@ -239,7 +239,12 @@ def texto_cita_spa(cita):
     # encabezado se quedara en inglés aunque el itinerario esté en español. El nombre del
     # tratamiento va en los detalles, donde no se traduce —y así debe ser.
     detalles = [nombre + "."] if nombre else []
-    detalles.append("Please arrive 10 minutes early at the spa.")
+    # EN LA HABITACIÓN (2027-01-01): decirle «llega al spa» lo mandaría a esperar a una
+    # terapeuta que va camino de su cuarto.
+    if (cita.get("lugar") or "").strip() == "Habitación":
+        detalles.append("The therapist will come to your room.")
+    else:
+        detalles.append("Please arrive 10 minutes early at the spa.")
     detalles.append("Confirmed with the spa.")
     return {
         "nombre": "Spa Treatment",

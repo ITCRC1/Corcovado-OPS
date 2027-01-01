@@ -5710,12 +5710,19 @@ def _crear_cita(conn, payload, origen, user_id=None):
             status_code=400,
             detail=(f"«{servicio['nombre']}» es del {_spa.NOMBRE_PROGRAMA[programa]}, "
                     f"no del {_spa.NOMBRE_PROGRAMA[_spa.programa_de(payload['programa'])]}."))
+    import lugar_compartido as _lc
     lugar = None
     if programa == "WELLNESS":
         # El lugar que se eligió, y si no, el de siempre de esa actividad.
         try:
             lugar = _spa.lugar_valido(conn, payload.get("lugar")) or servicio["lugar"]
         except _spa.LugarInvalido as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        # Un masaje se da en el spa (Casa Shebo) o en la habitación (2027-01-01).
+        try:
+            lugar = _lc.lugar_de_cita_spa(payload.get("lugar"))
+        except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
     conf_no = (payload.get("conf_no") or "").strip() or None
@@ -5745,6 +5752,13 @@ def _crear_cita(conn, payload, origen, user_id=None):
         raise HTTPException(
             status_code=400,
             detail="Hace falta la reserva o al menos el número de habitación.")
+
+    # EL LUGAR COMPARTIDO BLOQUEA, a todos (lo decidió el lodge, 2027-01-01): un masaje
+    # o una sesión no entra en Casa Shebo cerca de una cena privada ni del otro programa.
+    # Al huésped no se le dice con qué choca: es la cena de otro huésped.
+    _bloqueo_de_cita(conn, {"programa": programa, "hora": hora,
+                            "minutos": servicio["minutos"], "lugar": lugar},
+                     fecha, huesped=(origen == "HUESPED"))
 
     def si_no(v):
         if v in (None, ""):
@@ -5778,6 +5792,26 @@ def _crear_cita(conn, payload, origen, user_id=None):
     return cur.lastrowid
 
 
+def _bloqueo_de_cita(conn, cita, fecha, excluir_id=None, huesped=False):
+    """409 si la cita cae encima de una cena privada o del otro programa en Casa Shebo
+    (o el sitio compartido que sea). Ver lugar_compartido.py.
+
+    Al HUÉSPED no se le dice con qué choca —es la cena de otro huésped, con su cuarto—:
+    solo que esa hora ya no está, igual que cuando se llena."""
+    import lugar_compartido as _lc
+    if not cita.get("hora") or not fecha:
+        return
+    mensajes = _lc.revisar_cita(conn, cita, fecha, excluir_id=excluir_id,
+                                con_habitacion=not huesped)
+    if not mensajes:
+        return
+    if huesped:
+        raise HTTPException(status_code=409,
+                            detail=("Esa hora ya no está disponible. Elige otra de las "
+                                    "que aparecen y volvemos a intentarlo."))
+    raise HTTPException(status_code=409, detail=" ".join(mensajes))
+
+
 @app.get("/api/spa/citas")
 def listar_citas_spa(fecha: str = None, desde: str = None, hasta: str = None,
                      programa: str = None, user: dict = Depends(exige("spa"))):
@@ -5801,9 +5835,20 @@ def listar_citas_spa(fecha: str = None, desde: str = None, hasta: str = None,
         por_dia = {}
         for c in citas:
             por_dia.setdefault(c["fecha"], []).append(c)
+        import lugar_compartido as _lc
+        ocupado = {}
         for c in citas:
             c["choques"] = _spa.choques_de(c, por_dia.get(c["fecha"], []), terapeutas,
                                           cfg, cfg_w)
+            # Lo que ya quedó montado encima de otra cosa en Casa Shebo (una cena a la que
+            # después se le puso hora, por ejemplo) se marca también aquí.
+            if c.get("estado") in _spa.ESTADOS_QUE_OCUPAN:
+                if c["fecha"] not in ocupado:
+                    ocupado[c["fecha"]] = _lc.ocupaciones_del_dia(conn, c["fecha"], cfg)
+                c["choques"] += _lc.conflictos(_lc.ocupacion_de_cita(c, cfg),
+                                               ocupado[c["fecha"]],
+                                               excluir=("CITA", c["id"]))
+            c["lugar_efectivo"] = _lc.lugar_efectivo(c, cfg)
         if programa:
             p = _spa.programa_de(programa)
             citas = [c for c in citas if _spa.programa_de(c.get("programa")) == p]
@@ -5824,6 +5869,7 @@ def disponibilidad_spa(fecha: str, servicio: str = None, minutos: int = None,
     Se usa para SUGERIR. El huésped pide y el spa confirma, así que esto no reserva
     nada — pero evita que pida una hora que no existe, que es la mitad del problema.
     """
+    import lugar_compartido as _lc
     conn = get_connection()
     try:
         dura = minutos
@@ -5841,9 +5887,11 @@ def disponibilidad_spa(fecha: str, servicio: str = None, minutos: int = None,
             if lugar:
                 actividad["lugar"] = lugar
             citas = _citas_spa(conn, fecha, fecha, incluir_canceladas=False)
+            horas = _spa.horas_libres_wellness(citas, actividad, cfg_w, excluir_id=excluir)
+            # Sin las que Casa Shebo tiene bloqueadas (ver lugar_compartido.py).
+            horas = _lc.filtrar_horas(conn, fecha, horas, actividad, excluir_id=excluir)
             return {"fecha": fecha, "minutos": s["minutos"], "programa": "WELLNESS",
-                    "horas": _spa.horas_libres_wellness(citas, actividad, cfg_w,
-                                                        excluir_id=excluir),
+                    "horas": horas,
                     "horas_del_programa": cfg_w["horas"], "config": cfg_w}
         cfg = _spa.cargar_config()
         citas = _citas_spa(conn, fecha, fecha, incluir_canceladas=False)
@@ -5852,8 +5900,17 @@ def disponibilidad_spa(fecha: str, servicio: str = None, minutos: int = None,
         # espacio de limpieza, y esas horas tienen que aparecer en la lista.
         libres = _spa.horas_libres(citas, dura or 60, terapeutas, cfg,
                                    excluir_id=excluir, room_no=room_no)
+        # En el spa (no en la habitación), sin las horas que Casa Shebo tiene bloqueadas.
+        try:
+            donde = _lc.lugar_de_cita_spa(lugar)
+        except ValueError:
+            donde = None
+        libres = _lc.filtrar_horas(conn, fecha, libres,
+                                   {"programa": "SPA", "minutos": dura or 60,
+                                    "lugar": donde}, excluir_id=excluir, cfg=cfg)
         return {"fecha": fecha, "minutos": dura or 60, "horas": libres,
-                "terapeutas": len(terapeutas), "config": cfg}
+                "terapeutas": len(terapeutas), "config": cfg,
+                "lugar_del_spa": _lc.lugar_del_spa(cfg)}
     finally:
         conn.close()
 
@@ -5900,6 +5957,10 @@ def estado_cita_spa(cita_id: int, estado: str, motivo: str = None,
                 status_code=400,
                 detail=("Ponle hora antes de confirmarla: una cita confirmada sin hora "
                         "no le sirve a nadie."))
+        # Reactivar una cancelada vuelve a ocupar su lugar: en el tiempo que estuvo
+        # cancelada pudo entrar una cena en Casa Shebo a esa hora.
+        if cita["estado"] == "CANCELADA" and estado in _spa.ESTADOS_QUE_OCUPAN:
+            _bloqueo_de_cita(conn, dict(cita), cita["fecha"], excluir_id=cita_id)
         conn.execute(
             "UPDATE spa_cita SET estado = ?, cancelada_motivo = ? WHERE id = ?",
             (estado, (motivo or "").strip() or None if estado == "CANCELADA" else None,
@@ -5978,13 +6039,28 @@ async def mover_cita_spa(cita_id: int, payload: dict,
                     "SELECT 1 FROM spa_terapeuta WHERE nombre = ?", (terapeuta,)).fetchone():
                 raise HTTPException(status_code=404, detail="Esa terapeuta no está en la lista")
 
-        # EL LUGAR, solo en las del Wellness Program. Vacío lo quita.
+        # EL LUGAR. En el Wellness Program, uno de su lista (vacío lo quita); en el spa,
+        # el spa o la habitación.
+        import lugar_compartido as _lc
         lugar = d.get("lugar")
         if "lugar" in payload and _spa.es_wellness(d):
             try:
                 lugar = _spa.lugar_valido(conn, payload.get("lugar"))
             except _spa.LugarInvalido as e:
                 raise HTTPException(status_code=400, detail=str(e))
+        elif "lugar" in payload:
+            try:
+                lugar = _lc.lugar_de_cita_spa(payload.get("lugar"))
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+
+        # EL LUGAR COMPARTIDO, solo si cambió algo que lo toca: cambiarle la terapeuta a
+        # una cita vieja no puede quedar trabado por un choque que no causa ese cambio.
+        if d["estado"] in _spa.ESTADOS_QUE_OCUPAN and (
+                fecha, hora, lugar, minutos) != (d["fecha"], d["hora"], d.get("lugar"),
+                                                 d["minutos"]):
+            _bloqueo_de_cita(conn, dict(d, hora=hora, lugar=lugar, minutos=minutos),
+                             fecha, excluir_id=cita_id)
 
         conn.execute(
             """UPDATE spa_cita SET fecha = ?, hora = ?, terapeuta = ?,
@@ -6184,13 +6260,14 @@ def spa_publico_horas(conf_no: str, token: str, fecha: str, servicio: str):
                          (servicio.upper(),)).fetchone()
         if not s:
             raise HTTPException(status_code=404, detail="Ese tratamiento no está disponible")
+        import lugar_compartido as _lc
         if _spa.es_wellness(dict(s)):
             # Solo las horas establecidas con lugar en la sesión: lo que el huésped
             # puede pedir tiene que ser lo mismo que después se le acepta.
             citas = _citas_spa(conn, fecha, fecha, incluir_canceladas=False)
+            horas = _spa.horas_libres_wellness(citas, dict(s), _spa.cargar_config_wellness())
             return {"fecha": fecha, "minutos": s["minutos"],
-                    "horas": _spa.horas_libres_wellness(citas, dict(s),
-                                                        _spa.cargar_config_wellness())}
+                    "horas": _lc.filtrar_horas(conn, fecha, horas, dict(s))}
         cfg = _spa.cargar_config()
         citas = _citas_spa(conn, fecha, fecha, incluir_canceladas=False)
         # Con SU habitación: quien ya tiene una cita puede encadenar la siguiente justo
@@ -6198,6 +6275,11 @@ def spa_publico_horas(conf_no: str, token: str, fecha: str, servicio: str):
         # lista aunque al pedirla entrara — y la lista es todo lo que el huésped ve.
         libres = _spa.horas_libres(citas, s["minutos"], _terapeutas_spa(conn), cfg,
                                    room_no=reserva["room_no"])
+        # El huésped pide en el spa, nunca en la habitación: sin las horas que Casa Shebo
+        # tiene bloqueadas por una cena o una sesión de wellness.
+        libres = _lc.filtrar_horas(conn, fecha, libres,
+                                   {"programa": "SPA", "minutos": s["minutos"], "lugar": None},
+                                   cfg=cfg)
         return {"fecha": fecha, "minutos": s["minutos"], "horas": libres}
     finally:
         conn.close()
@@ -6250,6 +6332,10 @@ async def spa_publico_pedir(conf_no: str, token: str, payload: dict):
         datos["nombre_huesped"] = _spa.nombre_de_la_cita(
             payload.get("nombre_huesped"), reserva["nombre_principal"])
         datos.pop("terapeuta", None)      # la asigna el spa al confirmar
+        # EL LUGAR TAMPOCO. Un masaje pedido por el enlace es en el spa, y una sesión en el
+        # lugar de su actividad. Si el huésped pudiera mandar «Habitación» se saltaría el
+        # bloqueo de Casa Shebo con solo escribirlo.
+        datos.pop("lugar", None)
 
         # LA HORA TOMADA SE BLOQUEA, aquí sí. En la pantalla del spa los choques solo se
         # avisan —quien atiende sabe si puede absorber algo apretado— pero al huésped no
@@ -8203,13 +8289,27 @@ async def crear_amenidad_manual(payload: dict,
                     detail=(f"«{lugar}» no está en el catálogo de lugares. Se agregan en "
                             f"Catálogo → Lugares de cena privada."))
 
+        # La hora de la cena privada (2027-01-01), y con día, lugar y hora ya sabidos,
+        # el lugar compartido: no se crea una cena encima de un masaje en Casa Shebo.
+        hora = None
+        if (payload.get("hora") or "").strip():
+            if not _rest.es_cena_privada(amenidad, tarea):
+                raise HTTPException(status_code=400, detail="La hora es de las cenas privadas.")
+            hora = _spa.normalizar_hora(payload.get("hora"))
+            if not hora:
+                raise HTTPException(status_code=400,
+                                    detail="La hora no tiene el formato hora:minutos.")
+        if _rest.es_cena_privada(amenidad, tarea):
+            _bloqueo_de_cena(conn, fecha, lugar, hora)
+
         areas = _areas_del_payload(payload) or ["Recepción"]
         area = areas[0]
         cur = conn.execute(
             """INSERT INTO amenidad_tarea (conf_no, amenidad, detalle, tarea,
-                                           area_responsable, origen, fecha, lugar)
-               VALUES (?,?,?,?,?,'MANUAL',?,?)""",
-            (payload["conf_no"], amenidad, payload.get("detalle"), tarea, area, fecha, lugar),
+                                           area_responsable, origen, fecha, lugar, hora)
+               VALUES (?,?,?,?,?,'MANUAL',?,?,?)""",
+            (payload["conf_no"], amenidad, payload.get("detalle"), tarea, area, fecha, lugar,
+             hora),
         )
         _fijar_areas(conn, cur.lastrowid, areas)
         conn.commit()
@@ -8253,7 +8353,8 @@ async def cambiar_fecha_amenidad(amenidad_id: int, payload: dict,
     conn = get_connection()
     try:
         fila = conn.execute(
-            """SELECT a.id, a.conf_no, a.amenidad, a.tarea, r.arr_date, r.dep_date
+            """SELECT a.id, a.conf_no, a.amenidad, a.tarea, a.lugar, a.hora,
+                      r.arr_date, r.dep_date
                FROM amenidad_tarea a JOIN reserva r ON r.conf_no = a.conf_no
                WHERE a.id = ?""", (amenidad_id,)).fetchone()
         if not fila:
@@ -8263,6 +8364,12 @@ async def cambiar_fecha_amenidad(amenidad_id: int, payload: dict,
                                                   payload.get("fecha"))
         if problema:
             raise HTTPException(status_code=400, detail=problema)
+
+        # Mover una cena privada con lugar a otro día puede ponerla encima de un masaje
+        # en Casa Shebo. Ver lugar_compartido.py.
+        import restaurantes as _rest_f
+        if _rest_f.es_cena_privada(fila["amenidad"], fila["tarea"]):
+            _bloqueo_de_cena(conn, fecha, fila["lugar"], fila["hora"], amenidad_id)
 
         # 'editado_a_mano' marca que este día lo puso una persona y no el reporte. Lo
         # usa el importador para no pisarlo en la siguiente carga del PDF: sin la marca,
@@ -8348,6 +8455,16 @@ async def cambiar_texto_amenidad(amenidad_id: int, payload: dict,
             "es_cena_privada": despues_privada, "aviso": aviso}
 
 
+def _bloqueo_de_cena(conn, fecha, lugar, hora, amenidad_id=None):
+    """409 si la cena privada cae encima de un masaje o una sesión de wellness en su
+    lugar. El mensaje dice con qué choca y a qué hora sí se puede. Ver
+    lugar_compartido.py."""
+    import lugar_compartido as _lc
+    mensajes = _lc.revisar_cena(conn, fecha, lugar, hora, amenidad_id)
+    if mensajes:
+        raise HTTPException(status_code=409, detail=" ".join(mensajes))
+
+
 @app.post("/api/amenidades/{amenidad_id}/lugar")
 def cambiar_lugar_cena(amenidad_id: int, payload: dict,
                        user: dict = Depends(exige("amenidades", "restaurantes", escribir=True))):
@@ -8355,15 +8472,39 @@ def cambiar_lugar_cena(amenidad_id: int, payload: dict,
     vacío lo quita. Ver restaurantes.poner_lugar_de_cena. Vale también el permiso de
     Restaurantes: es donde se ve la cena esa noche."""
     import restaurantes as _rest
+    import lugar_compartido as _lc
     conn = get_connection()
     try:
         lugar = _rest.poner_lugar_de_cena(conn, amenidad_id, payload.get("lugar"))
     except _rest.LugarInvalido as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except _lc.Bloqueo as e:
+        raise HTTPException(status_code=409, detail=str(e))
     finally:
         conn.close()
     _publicar_en_segundo_plano()
     return {"status": "ok", "lugar": lugar}
+
+
+@app.post("/api/amenidades/{amenidad_id}/hora")
+def cambiar_hora_cena(amenidad_id: int, payload: dict,
+                      user: dict = Depends(exige("amenidades", "restaurantes", escribir=True))):
+    """A qué hora es una cena privada (2027-01-01). Vacía la quita: para el lugar
+    compartido se toma entonces a las 19:00. Se BLOQUEA si en su lugar hay un masaje o
+    una sesión de wellness demasiado cerca. Ver lugar_compartido.py."""
+    import restaurantes as _rest
+    import lugar_compartido as _lc
+    conn = get_connection()
+    try:
+        hora = _rest.poner_hora_de_cena(conn, amenidad_id, payload.get("hora"))
+    except _rest.LugarInvalido as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except _lc.Bloqueo as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    finally:
+        conn.close()
+    _publicar_en_segundo_plano()
+    return {"status": "ok", "hora": hora}
 
 
 @app.get("/api/catalogo/cena-lugares")
@@ -8455,7 +8596,7 @@ def listar_amenidades(desde: str = None, hasta: str = None, estado: str = None,
     # lee la hoja de restaurantes para las cenas privadas. Viene aquí para que la pantalla
     # pueda mostrarlo y cambiarlo sin tener que ir a Restaurantes.
     query = f"""SELECT a.id, a.amenidad, a.tarea, a.area_responsable, a.estado, a.origen,
-                       a.detalle, a.fecha, a.editado_a_mano, a.lugar,
+                       a.detalle, a.fecha, a.editado_a_mano, a.lugar, a.hora,
                        r.conf_no, r.room_no, r.nombre_principal, r.arr_date, r.dep_date
                 FROM amenidad_tarea a JOIN reserva r ON r.conf_no = a.conf_no"""
     # LA FECHA POR LA QUE SE FILTRA es la de la amenidad si la tiene, y la de llegada del
@@ -10183,10 +10324,15 @@ def restaurantes_cena_privada(payload: dict, user: dict = Depends(current_user))
             "AND (amenidad LIKE '%privada%' OR tarea LIKE '%privada%')", (conf_no, fecha))
     else:
         fila = conn.execute(
-            "SELECT id FROM amenidad_tarea WHERE conf_no = ? "
+            "SELECT id, lugar, hora FROM amenidad_tarea WHERE conf_no = ? "
             "AND (amenidad LIKE '%privada%' OR tarea LIKE '%privada%') LIMIT 1",
             (conf_no,)).fetchone()
         if fila:
+            try:
+                _bloqueo_de_cena(conn, fecha, fila["lugar"], fila["hora"], fila["id"])
+            except HTTPException:
+                conn.close()
+                raise
             conn.execute("UPDATE amenidad_tarea SET fecha = ? WHERE id = ?",
                          (fecha, dict(fila)["id"]))
         else:

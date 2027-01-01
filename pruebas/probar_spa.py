@@ -468,7 +468,10 @@ def la_pantalla_deja_cambiar_el_tratamiento(c):
         html = f.read()
     i = html.find("function filaCitaSpa(")
     c.cierto(i > 0, "existe la fila de la cita")
-    bloque = html[i:i + 2600]
+    # La función entera, hasta la siguiente: con un largo fijo, cada columna nueva de la
+    # fila (el lugar, 2027-01-01) empujaba el selector fuera del tramo que se miraba.
+    fin = html.find("\nfunction ", i + 1)
+    bloque = html[i:fin if fin > 0 else len(html)]
     c.cierto("moverCita(${c.id}, {servicio: this.value})" in bloque,
              "la fila deja cambiar el tratamiento")
     c.cierto("opcionesServicio(c)" in bloque, "con la lista del catalogo")

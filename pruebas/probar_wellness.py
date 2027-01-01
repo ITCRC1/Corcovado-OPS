@@ -376,7 +376,8 @@ def la_agenda_muestra_cada_programa_por_separado(c):
     c.igual([x["servicio_codigo"] for x in s["citas"]], ["JUNGLE"], "la del spa, sola")
     c.igual(len(todo["citas"]), 2, "sin programa, las dos (lo que ya leia esto no cambia)")
     c.igual(w["wellness"]["horas"], ["07:00", "16:00"], "con las horas del programa")
-    c.igual([l["nombre"] for l in w["lugares"]], ["Deck del río", "Playa"], "y sus lugares")
+    c.igual([l["nombre"] for l in w["lugares"]], ["Casa Shebo", "Deck del río", "Playa"],
+            "y sus lugares (Casa Shebo viene sembrado)")
 
     # LA AGENDA MIDE CADA CITA CON LA REGLA DE SU PROGRAMA. El yoga de las 7 no es «antes
     # de que abra el spa»: con la regla de las cabinas, toda la agenda del wellness

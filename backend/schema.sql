@@ -604,7 +604,11 @@ CREATE TABLE IF NOT EXISTS amenidad_tarea (
     creado_en TEXT DEFAULT (datetime('now')),
     -- DÓNDE SE MONTA LA CENA PRIVADA (solo esa amenidad): uno de cena_lugar. Lo pidió el
     -- lodge (2026-12-31): «se están habilitando varios lugares distintos para las cenas».
-    lugar TEXT
+    lugar TEXT,
+    -- A QUÉ HORA ES LA CENA PRIVADA (2027-01-01). Hace falta para el lugar compartido:
+    -- una cena en Casa Shebo bloquea el spa y el wellness ahí desde 2 horas antes. Sin
+    -- hora se toma a las 19:00. Ver lugar_compartido.py.
+    hora TEXT
 );
 
 -- Los lugares donde se monta una cena privada. Se editan en Catálogo. Es una lista y no

@@ -40,6 +40,10 @@ CONFIG_POR_DEFECTO = {
     "minutos_entre": 30,
     # Cada cuántos minutos se ofrecen horas de inicio. 15 da opciones sin marear.
     "paso_minutos": 15,
+    # DÓNDE ESTÁ EL SPA (2027-01-01). Un masaje se da aquí o en la habitación del huésped,
+    # y este sitio puede ser el mismo de una cena privada o de una clase del Wellness
+    # Program: entonces se bloquean entre ellos. Ver lugar_compartido.py.
+    "lugar": "Casa Shebo",
 }
 
 # EL WELLNESS PROGRAM (2027-01-01). Lo pidió el lodge: un botón en el spa «que trabaje de
@@ -113,6 +117,16 @@ def guardar_config(cfg):
             limpia[clave] = max(minimo, min(int(cfg[clave]), maximo))
         except (TypeError, ValueError, KeyError):
             pass
+    if "lugar" in cfg:
+        lugar = " ".join(str(cfg.get("lugar") or "").split())
+        if not lugar:
+            raise ValueError("Falta el nombre del lugar del spa.")
+        if len(lugar) > 60:
+            raise ValueError("El nombre del lugar del spa es muy largo.")
+        limpia["lugar"] = lugar
+    else:
+        # Guardar el horario no puede borrar el lugar que ya estaba puesto.
+        limpia["lugar"] = cargar_config()["lugar"]
     if _minutos(limpia["cierra"]) <= _minutos(limpia["abre"]):
         raise ValueError("La hora de cierre tiene que ser después de la de apertura.")
     os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)

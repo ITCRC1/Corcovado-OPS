@@ -389,6 +389,9 @@ COLUMNAS_NUEVAS = [
     ("spa_servicio", "lugar", "TEXT"),
     ("spa_cita", "programa", "TEXT NOT NULL DEFAULT 'SPA'"),
     ("spa_cita", "lugar", "TEXT"),
+    # La hora de la cena privada (2027-01-01), para el lugar compartido: una cena en
+    # Casa Shebo bloquea ahí el spa y el wellness. Ver lugar_compartido.py.
+    ("amenidad_tarea", "hora", "TEXT"),
 ]
 
 
@@ -601,6 +604,7 @@ def _migrar(conn):
     _sin_tumbar_el_arranque(conn, _combustible_por_area)
     _sin_tumbar_el_arranque(conn, _sembrar_unidades_de_combustible)
     _sin_tumbar_el_arranque(conn, _sembrar_lugares_de_cena)
+    _sin_tumbar_el_arranque(conn, _sembrar_casa_shebo)
     _renombrar_restaurante(conn, "Vitrales", "Bar el Bosque")
     _corregir_tours_por_tierra(conn)
     _corregir_tours_en_bote(conn)
@@ -1438,6 +1442,29 @@ def _sembrar_lugares_de_cena(conn):
         return 0
     n = conn.execute("INSERT OR IGNORE INTO cena_lugar (nombre) VALUES ('Bar el Bosque')").rowcount
     _meta(conn, "cena_lugares_sembrados", "1")
+    conn.commit()
+    return n
+
+
+def _sembrar_casa_shebo(conn):
+    """Pone UNA VEZ «Casa Shebo» en los lugares de cena privada y en los del Wellness
+    Program. Lo nombró el lodge (2027-01-01) como el sitio que comparten el spa, el
+    wellness y algunas cenas: el bloqueo entre ellos compara los lugares por nombre (ver
+    lugar_compartido.py), así que el nombre tiene que estar escrito igual en las dos
+    listas y en el del spa.
+
+    Se compara sin mayúsculas: si alguien ya lo había escrito como «casa shebo», no se
+    agrega otro. Con marca, para no volver a ponerlo si el lodge lo borra."""
+    tablas = [t for t in ("cena_lugar", "wellness_lugar")
+              if {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
+    if not tablas or _meta(conn, "casa_shebo_sembrada"):
+        return 0
+    n = 0
+    for t in tablas:
+        ya = {" ".join(r[0].split()).casefold() for r in conn.execute(f"SELECT nombre FROM {t}")}
+        if "casa shebo" not in ya:
+            n += conn.execute(f"INSERT INTO {t} (nombre) VALUES ('Casa Shebo')").rowcount
+    _meta(conn, "casa_shebo_sembrada", "1")
     conn.commit()
     return n
 

@@ -1037,9 +1037,11 @@ def la_cena_privada_lleva_su_lugar(c):
     def ddmmyy(d):
         return f"{d.day:02d}-{d.month:02d}-{str(d.year)[2:]}"
 
-    # LA SIEMBRA: solo Bar el Bosque. No se inventan nombres de sitios.
+    # LA SIEMBRA: Bar el Bosque y Casa Shebo, los dos que nombró el lodge (Casa Shebo,
+    # 2027-01-01, como el sitio que comparten spa, wellness y cenas). No se inventan más.
     c.igual([(l["nombre"], l["activo"]) for l in rest.lugares_de_cena(conn)],
-            [("Bar el Bosque", 1)], "la base nace con un solo lugar: Bar el Bosque")
+            [("Bar el Bosque", 1), ("Casa Shebo", 1)],
+            "la base nace con los dos lugares que nombró el lodge")
     bosque = rest.lugares_de_cena(conn)[0]["id"]
 
     r = dict(comun.reserva(690900, "12", ddmmyy(hoy - datetime.timedelta(days=1)),
@@ -1121,7 +1123,7 @@ def la_cena_privada_lleva_su_lugar(c):
     # APAGAR LO SACA DEL SELECTOR SIN CAMBIARSELO A LA CENA QUE YA LO TIENE.
     rest.estado_lugar_de_cena(conn, terraza, False)
     c.igual([l["nombre"] for l in rest.lugares_de_cena(conn, solo_activos=True)],
-            ["Bar el Bosque"], "apagado, ya no sale en la lista para elegir")
+            ["Bar el Bosque", "Casa Shebo"], "apagado, ya no sale en la lista para elegir")
     c.igual(fila("LIKE '%rivad%'")["lugar"], TERRAZA, "pero la cena que lo tenia lo conserva")
     c.igual(rest.poner_lugar_de_cena(conn, cena["id"], TERRAZA), TERRAZA,
             "y guardar la cena con el lugar que ya tenia no falla")
@@ -1197,7 +1199,7 @@ def la_cena_privada_lleva_su_lugar(c):
         c.cierto(False, "un repetido no deberia entrar por la ruta del catalogo")
     except HTTPException as e:
         c.igual(e.status_code, 400, "el catalogo contesta 400 al repetido")
-    c.igual(len(main.cena_lugares(user=nadie)), 2, "el catalogo devuelve los dos lugares")
+    c.igual(len(main.cena_lugares(user=nadie)), 3, "el catalogo devuelve los tres lugares")
 
     # EL FORMULARIO DE AGREGAR: el lodge busco el lugar ahi primero, y tiene razon: una
     # cena privada que se anota a mano ya se sabe donde va.

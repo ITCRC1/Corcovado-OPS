@@ -6750,6 +6750,8 @@ async function mostrarFormAmenidad() {
         <!-- El lugar de la cena privada: sale solo cuando el tipo es «Cena privada». -->
         <select id="na-lugar" style="width:200px;display:none;"
           title="Dónde se monta la cena. Los lugares se agregan en Catálogo → Lugares de cena privada."></select>
+        <input type="time" id="na-hora" style="width:120px;display:none;"
+          title="A qué hora es la cena. Vacía se toma a las 19:00 para el lugar compartido.">
       </div>
       <div style="margin-top:10px;">
         <p style="font-size:calc(var(--t-sm) * var(--escala));font-weight:600;margin:0 0 5px;">
@@ -6785,6 +6787,8 @@ function mostrarLugarNuevaAmenidad() {
   if (!sel || !tipo) return;
   const esCena = tipo.value === "Cena privada";
   sel.style.display = esCena ? "" : "none";
+  const hora = document.getElementById("na-hora");
+  if (hora) { hora.style.display = esCena ? "" : "none"; if (!esCena) hora.value = ""; }
   if (!esCena) { sel.value = ""; return; }
   const elegido = sel.value;
   const activos = (window._cenaLugares || []).filter(l => l.activo).map(l => l.nombre);
@@ -6887,6 +6891,8 @@ async function crearAmenidad() {
   if (fechaElegida) payload.fecha = fechaElegida;
   const lugarSel = document.getElementById("na-lugar");
   if (lugarSel && payload.amenidad === "Cena privada" && lugarSel.value) payload.lugar = lugarSel.value;
+  const horaCena = document.getElementById("na-hora");
+  if (horaCena && payload.amenidad === "Cena privada" && horaCena.value) payload.hora = horaCena.value;
   const res = await fetchAuth(`${API}/api/amenidades`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
   });
@@ -7114,7 +7120,7 @@ function lugarCenaAmenidad(a) {
   const chico = "font-size:calc(var(--t-xs) * var(--escala));";
   if (!puedeEscribir("amenidades")) {
     return `<br><span style="${chico}">${a.lugar ? `📍 ${escaparHTML(a.lugar)}`
-      : `<span style="color:var(--muted);">sin lugar</span>`}</span>`;
+      : `<span style="color:var(--muted);">sin lugar</span>`}${a.hora ? ` · 🕖 ${escaparHTML(a.hora)}` : ""}</span>`;
   }
   const activos = (window._cenaLugares || []).filter(l => l.activo).map(l => l.nombre);
   // El que ya tiene, aunque se haya apagado en el catálogo, sigue saliendo elegido.
@@ -7124,7 +7130,27 @@ function lugarCenaAmenidad(a) {
       title="Dónde se monta la cena. Los lugares se agregan en Catálogo → Lugares de cena privada.">
       <option value="">${a.lugar ? "— quitar —" : "— elegir —"}</option>
       ${opciones.map(n => `<option value="${escaparAtributo(n)}" ${n === a.lugar ? "selected" : ""}>${escaparHTML(n)}</option>`).join("")}
-    </select></label>`;
+    </select></label>
+    <!-- LA HORA DE LA CENA (2027-01-01). Con ella, una cena en Casa Shebo bloquea ahí el
+         spa y el wellness desde 2 horas antes. Vacía, se toma a las 19:00. -->
+    <br><label style="${chico}color:var(--muted);">Hora
+    <input type="time" value="${a.hora || ""}" onchange="guardarHoraCena(${a.id}, this.value)"
+      title="A qué hora es la cena. Vacía se toma a las 19:00 para no agendar spa ni wellness encima en el mismo lugar."
+      style="${chico}padding:2px 4px;width:96px;"></label>`;
+}
+
+async function guardarHoraCena(id, hora) {
+  const res = await fetchAuth(`${API}/api/amenidades/${id}/hora`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hora }) });
+  if (!res.ok) {
+    const detalle = (await res.json().catch(() => ({}))).detail || "No se pudo guardar la hora";
+    if (res.status === 409) alert("No se puede:\n\n" + detalle); else avisar(detalle, true);
+    loadAmenidades();
+    return;
+  }
+  avisar(hora ? `Cena a las ${hora}` : "Hora quitada (se toma a las 19:00)");
+  loadAmenidades();
 }
 
 async function guardarLugarCena(id, lugar) {
@@ -7132,7 +7158,8 @@ async function guardarLugarCena(id, lugar) {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ lugar }) });
   if (!res.ok) {
-    avisar((await res.json().catch(() => ({}))).detail || "No se pudo guardar el lugar", true);
+    const detalle = (await res.json().catch(() => ({}))).detail || "No se pudo guardar el lugar";
+    if (res.status === 409) alert("No se puede:\n\n" + detalle); else avisar(detalle, true);
     loadAmenidades();
     return;
   }
@@ -7233,8 +7260,10 @@ async function guardarFechaAmenidad(id, fecha) {
   });
   if (!res.ok) {
     // El servidor explica qué pasó ("esa fecha es después de que el huésped se vaya"),
-    // así que se muestra tal cual en vez de un "error" que no ayuda.
-    avisar((await res.json()).detail, true);
+    // así que se muestra tal cual en vez de un "error" que no ayuda. El bloqueo del
+    // lugar compartido (409) es largo: va en una ventana para que se alcance a leer.
+    const detalle = (await res.json().catch(() => ({}))).detail || "No se pudo guardar el día";
+    if (res.status === 409) alert("No se puede:\n\n" + detalle); else avisar(detalle, true);
     loadAmenidades();
     return;
   }
@@ -7528,7 +7557,8 @@ async function loadRestaurantes(fecha) {
             <td>${p.pax != null ? p.pax : ""}</td>
             <!-- DÓNDE SE MONTA (owner, 2026-12-31). Se elige en Amenidades. -->
             <td>${p.lugar ? `<strong>📍 ${escaparHTML(p.lugar)}</strong>`
-              : `<span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);">sin lugar · se elige en Amenidades</span>`}</td>
+              : `<span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--warn-text);">sin lugar · se elige en Amenidades</span>`}
+              ${p.hora ? `<br><span style="font-size:calc(var(--t-xs) * var(--escala));">🕖 ${escaparHTML(p.hora)}</span>` : ""}</td>
             <td style="font-size:calc(var(--t-sm) * var(--escala));">${p.detalle
                 ? `<strong>${escaparHTML(p.detalle)}</strong>`
                 : `<span style="color:var(--muted);">sin detalle</span>`}
@@ -8829,6 +8859,7 @@ async function loadSpa(fecha, desdeNuevo, hastaNuevo) {
       : `<p class="subtitle" style="margin-bottom:12px;">
         El spa abre de ${cfg.abre || "?"} a ${cfg.cierra || "?"} · ${cfg.minutos_entre ?? "?"} minutos
         entre citas · ${(d.terapeutas || []).join(" y ") || "sin terapeutas configuradas"}
+        · en ${escaparHTML(cfg.lugar || "el spa")} o en la habitación
       </p>`}
 
       ${conChoque.length ? `
@@ -8855,7 +8886,7 @@ async function loadSpa(fecha, desdeNuevo, hastaNuevo) {
         <table style="font-size:calc(var(--t-sm) * var(--escala));">
           <tr><th style="width:88px;">Fecha</th><th style="width:66px;">Hora</th>
               <th style="width:62px;">Hab.</th><th>Huésped</th><th>${P.servicio}</th>
-              ${W ? '<th style="width:130px;">Lugar</th>' : ""}
+              <th style="width:130px;">Lugar</th>
               <th style="width:130px;">${P.persona}</th><th style="width:104px;">Estado</th>
               ${puedeEscribir("spa") ? "<th></th>" : ""}</tr>
           ${citas.map(c => filaCitaSpa(c, d.terapeutas || [], W ? (d.lugares || []) : null)).join("")}
@@ -15614,6 +15645,19 @@ function opcionesLugarWellness(lugares, actual) {
     .join("");
 }
 
+// Dónde está el spa (Horario del spa). Un masaje se da ahí o en la habitación.
+function lugarDelSpa() {
+  return (_spaCat && _spaCat.config && _spaCat.config.lugar) || "Casa Shebo";
+}
+
+// El valor vacío es «en el spa»: así lo guarda el servidor, y si el spa cambia de
+// nombre, las citas viejas lo siguen.
+function opcionesLugarSpa(actual) {
+  const enCuarto = actual === "Habitación";
+  return `<option value="" ${enCuarto ? "" : "selected"}>${escaparHTML(lugarDelSpa())}</option>
+    <option value="Habitación" ${enCuarto ? "selected" : ""}>Habitación</option>`;
+}
+
 function filaCitaSpa(c, terapeutas, lugares) {
   const [clase, texto] = ESTADO_SPA[c.estado] || ["badge-tour", c.estado];
   const apagada = c.estado === "CANCELADA" || c.estado === "HECHA";
@@ -15621,11 +15665,19 @@ function filaCitaSpa(c, terapeutas, lugares) {
     .concat(terapeutas.map(t =>
       `<option value="${escaparHTML(t)}" ${c.terapeuta === t ? "selected" : ""}>${escaparHTML(t)}</option>`))
     .join("");
-  // Con `lugares` es una fila del Wellness Program: lleva la columna del lugar.
-  const celdaLugar = !lugares ? "" : `<td>${puedeEscribir("spa") && !apagada
-      ? `<select onchange="moverCita(${c.id}, {lugar: this.value})"
-           style="font-size:calc(var(--t-xs) * var(--escala));width:118px;">${opcionesLugarWellness(lugares, c.lugar)}</select>`
-      : escaparHTML(c.lugar || "—")}</td>`;
+  // Con `lugares` es una fila del Wellness Program: su lugar sale de la lista del
+  // programa. Sin ellos es un masaje: en el spa (Casa Shebo) o en la habitación
+  // (2027-01-01). Lo que está en el spa choca con las cenas y el wellness de ahí.
+  const celdaLugar = lugares
+    ? `<td>${puedeEscribir("spa") && !apagada
+        ? `<select onchange="moverCita(${c.id}, {lugar: this.value})"
+             style="font-size:calc(var(--t-xs) * var(--escala));width:118px;">${opcionesLugarWellness(lugares, c.lugar)}</select>`
+        : escaparHTML(c.lugar || "—")}</td>`
+    : `<td>${puedeEscribir("spa") && !apagada
+        ? `<select onchange="moverCita(${c.id}, {lugar: this.value})"
+             title="Dónde se da el masaje. En el spa choca con las cenas privadas y el wellness de ese lugar."
+             style="font-size:calc(var(--t-xs) * var(--escala));width:118px;">${opcionesLugarSpa(c.lugar)}</select>`
+        : escaparHTML(c.lugar === "Habitación" ? "Habitación" : lugarDelSpa())}</td>`;
   return `
     <tr class="${apagada ? "fila-salio" : ""}" ${(c.choques || []).length ? 'style="background:var(--warn-bg);"' : ""}>
       <td>${c.fecha}</td>
@@ -15728,18 +15780,22 @@ function cambiarProgramaNuevaCita() {
     : `<option value="">${programa === "WELLNESS" ? "— no hay actividades: créalas en Catálogo —" : "— no hay tratamientos —"}</option>`;
   document.getElementById("nc-serv-etiqueta").textContent = P.servicio;
   document.getElementById("nc-tera-etiqueta").textContent = P.persona;
-  document.getElementById("nc-lugar-caja").style.display = programa === "WELLNESS" ? "" : "none";
+  document.getElementById("nc-lugar-caja").style.display = "";
   elegirServicioNuevaCita();
 }
 
 // Al elegir la actividad se pone su lugar de siempre, que es el que se usa casi siempre.
 function elegirServicioNuevaCita() {
+  const sel = document.getElementById("nc-lugar");
   if (programaNuevaCita() === "WELLNESS") {
     const codigo = document.getElementById("nc-serv").value;
     const s = ((_spaCat && _spaCat.servicios) || []).find(x => x.codigo === codigo);
-    document.getElementById("nc-lugar").innerHTML =
-      opcionesLugarWellness((_spaCat && _spaCat.lugares) || [], (s && s.lugar) || "");
+    sel.innerHTML = opcionesLugarWellness((_spaCat && _spaCat.lugares) || [], (s && s.lugar) || "");
+  } else if (!sel.dataset.spa) {
+    // En el spa o en la habitación. Se conserva lo elegido al cambiar de tratamiento.
+    sel.innerHTML = opcionesLugarSpa("");
   }
+  sel.dataset.spa = programaNuevaCita() === "SPA" ? "1" : "";
   horasLibresSpa();
 }
 
@@ -15772,8 +15828,9 @@ async function horasLibresSpa() {
   const hab = (document.getElementById("nc-hab")?.value || "").trim();
   const q = { fecha, servicio: serv };
   if (hab) q.room_no = hab;
-  const lugar = programaNuevaCita() === "WELLNESS"
-    ? (document.getElementById("nc-lugar")?.value || "") : "";
+  // El lugar va en los dos programas: en el spa, las horas que Casa Shebo tiene
+  // bloqueadas por una cena o el wellness no se ofrecen; en la habitación, sí.
+  const lugar = document.getElementById("nc-lugar")?.value || "";
   if (lugar) q.lugar = lugar;
   try {
     const res = await fetchAuth(
@@ -15812,7 +15869,7 @@ async function crearCitaSpa() {
     hora: document.getElementById("nc-hora").value,
     terapeuta: document.getElementById("nc-tera").value,
   };
-  if (programa === "WELLNESS") payload.lugar = document.getElementById("nc-lugar").value;
+  payload.lugar = document.getElementById("nc-lugar").value;
   if (!payload.servicio_codigo) {
     error.textContent = programa === "WELLNESS"
       ? "No hay actividades del Wellness Program: créalas primero en Catálogo."
@@ -15848,7 +15905,11 @@ async function moverCita(id, cambios) {
     body: JSON.stringify(cambios),
   });
   if (!res.ok) {
-    avisar((await res.json()).detail || "No se pudo guardar el cambio", true);
+    const detalle = (await res.json().catch(() => ({}))).detail || "No se pudo guardar el cambio";
+    // Un BLOQUEO de lugar compartido (409) es largo y dice a qué hora sí se puede: en
+    // un aviso que se va solo, no se alcanza a leer.
+    if (res.status === 409) alert("No se puede:\n\n" + detalle);
+    else avisar(detalle, true);
     loadSpa();
     return;
   }
@@ -15863,7 +15924,11 @@ async function moverCita(id, cambios) {
 async function cambiarEstadoCita(id, estado) {
   const res = await fetchAuth(`${API}/api/spa/citas/${id}/estado?estado=${estado}`,
                               { method: "POST" });
-  if (!res.ok) { avisar((await res.json()).detail || "No se pudo cambiar", true); return; }
+  if (!res.ok) {
+    const detalle = (await res.json().catch(() => ({}))).detail || "No se pudo cambiar";
+    if (res.status === 409) alert("No se puede:\n\n" + detalle); else avisar(detalle, true);
+    return;
+  }
   avisar({ CONFIRMADA: "Cita confirmada", HECHA: "Marcada como atendida",
            SOLICITADA: "Vuelve a por confirmar" }[estado] || "Guardado");
   loadSpa();
@@ -16074,7 +16139,15 @@ async function mostrarHorarioSpa() {
           <input type="time" id="hs-cierra" value="${c.cierra || "20:00"}" style="width:120px;"></div>
         <div><label style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">Minutos entre citas</label>
           <input type="number" id="hs-entre" value="${c.minutos_entre ?? 30}" min="0" max="180" style="width:100px;"></div>
+        <div><label style="display:block;font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">Dónde está el spa</label>
+          <input type="text" id="hs-lugar" value="${escaparAtributo(c.lugar || "Casa Shebo")}" maxlength="60" style="width:180px;"></div>
       </div>
+      <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:10px 0 0;">
+        <strong>Lugar compartido.</strong> Si este nombre es también un lugar de cena privada
+        o del Wellness Program, se bloquean entre ellos: nada de spa ni wellness ahí desde
+        2 horas antes de una cena hasta 1 hora después de que termine (una cena dura 2 horas;
+        sin hora puesta se toma a las 19:00), y 1 hora libre entre un masaje y una sesión de
+        wellness. El masaje en la habitación no bloquea nada.</p>
       <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:10px 0 0;">
         Los minutos entre citas no son tiempo muerto: es limpiar la cabina, cambiar
         sábanas y recibir al siguiente huésped. Con eso el sistema sabe cuándo una
@@ -16097,6 +16170,7 @@ async function guardarHorarioSpa() {
       abre: document.getElementById("hs-abre").value,
       cierra: document.getElementById("hs-cierra").value,
       minutos_entre: document.getElementById("hs-entre").value,
+      lugar: document.getElementById("hs-lugar").value,
     }),
   });
   if (!res.ok) {

@@ -491,8 +491,9 @@ def estado_lugar_de_cena(conn, lugar_id, activo):
 def poner_lugar_de_cena(conn, amenidad_id, lugar):
     """El lugar de UNA cena privada. Vacío lo quita. Queda editada a mano, para que la
     siguiente carga del reporte no lo borre (ver loader: el reporte nunca lo sabe)."""
-    fila = conn.execute("SELECT amenidad, tarea, lugar FROM amenidad_tarea WHERE id = ?",
-                        (amenidad_id,)).fetchone()
+    fila = conn.execute(
+        "SELECT amenidad, tarea, lugar, fecha, hora FROM amenidad_tarea WHERE id = ?",
+        (amenidad_id,)).fetchone()
     if not fila:
         raise LugarInvalido("No existe esa amenidad.")
     if not es_cena_privada(fila["amenidad"], fila["tarea"]):
@@ -504,10 +505,45 @@ def poner_lugar_de_cena(conn, amenidad_id, lugar):
             x["nombre"] for x in lugares_de_cena(conn, solo_activos=True)}:
         raise LugarInvalido(f"«{lugar}» no está en el catálogo de lugares. Se agregan en "
                             f"Catálogo → Lugares de cena privada.")
+    # EL LUGAR COMPARTIDO: la cena no entra en Casa Shebo si ahí hay un masaje o una
+    # sesión de wellness demasiado cerca. Ver lugar_compartido.py.
+    _bloquear_cena(conn, fila["fecha"], lugar, fila["hora"], amenidad_id)
     conn.execute("UPDATE amenidad_tarea SET lugar = ?, editado_a_mano = 1 WHERE id = ?",
                  (lugar, amenidad_id))
     conn.commit()
     return lugar
+
+
+def _bloquear_cena(conn, fecha, lugar, hora, amenidad_id=None):
+    """Lanza lugar_compartido.Bloqueo si la cena choca en su lugar. Un solo sitio para
+    todas las puertas que le cambian día, lugar u hora a una cena privada."""
+    import lugar_compartido as _lc
+    mensajes = _lc.revisar_cena(conn, fecha, lugar, hora, amenidad_id)
+    if mensajes:
+        raise _lc.Bloqueo(mensajes)
+
+
+def poner_hora_de_cena(conn, amenidad_id, hora):
+    """La hora de UNA cena privada (2027-01-01). Vacía la quita: entonces, para el lugar
+    compartido, se toma a las 19:00. Queda editada a mano, como el lugar, para que la
+    siguiente carga del reporte no la borre."""
+    import spa as _spa
+    fila = conn.execute(
+        "SELECT amenidad, tarea, lugar, fecha FROM amenidad_tarea WHERE id = ?",
+        (amenidad_id,)).fetchone()
+    if not fila:
+        raise LugarInvalido("No existe esa amenidad.")
+    if not es_cena_privada(fila["amenidad"], fila["tarea"]):
+        raise LugarInvalido("La hora es de las cenas privadas.")
+    texto = str(hora or "").strip()
+    hora = _spa.normalizar_hora(texto) if texto else None
+    if texto and not hora:
+        raise LugarInvalido("La hora no tiene el formato hora:minutos.")
+    _bloquear_cena(conn, fila["fecha"], fila["lugar"], hora, amenidad_id)
+    conn.execute("UPDATE amenidad_tarea SET hora = ?, editado_a_mano = 1 WHERE id = ?",
+                 (hora, amenidad_id))
+    conn.commit()
+    return hora
 
 
 def es_sunset(amenidad):
@@ -760,7 +796,7 @@ def info_cenas_privadas(conn, fecha):
     """
     filas = conn.execute(
         f"""SELECT a.id, a.conf_no, a.amenidad, a.detalle, a.tarea, a.estado, a.lugar,
-                   r.room_no, r.nombre_principal, (r.adl + r.chl) AS pax,
+                   a.hora, r.room_no, r.nombre_principal, (r.adl + r.chl) AS pax,
                    r.arr_date, r.dep_date
             FROM amenidad_tarea a JOIN reserva r ON r.conf_no = a.conf_no
             WHERE a.fecha = ? AND {_filtro_privada('a')}
