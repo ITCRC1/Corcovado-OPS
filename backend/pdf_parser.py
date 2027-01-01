@@ -1059,6 +1059,17 @@ _DIA_CON_EVENTO = re.compile(
     r"^\s*\d{1,2}\s*:\s*(?:Check ?In|Check ?Out|Ingreso|Salida|In|Out)\b", re.IGNORECASE)
 _DIA_CON_TEXTO = re.compile(r"^\s*\d{1,2}\s*:\s*(?=[^\d\s])(.+)$")
 
+# UNA FECHA «dd/mm» ESCRITA EN EL RENGLÓN: «08/08 SNK para bruce», «PNC 26/11». Es la
+# señal de que el renglón es una nota con fechas y no un día del itinerario.
+#
+# LOS DÍGITOS NO PUEDEN ESTAR PEGADOS A OTROS, y ese era el fallo. Lo reportó el lodge
+# con la habitación 24 (estadía partida 30-12 → 05-01): «02: PNC 209329 / 204083» —dos
+# entradas del parque separadas por una barra— tenía «29 / 20» en medio de los dos
+# números, se tomaba por una fecha, y el renglón entero se apartaba como nota. El PNC
+# del 2 de enero no llegaba a la agenda ni a la previsualización, sin ningún aviso. La
+# 27, con la misma excursión escrita «02: PNC 204083», sí aparecía.
+_FECHA_DD_MM = re.compile(r"(?<!\d)\d{1,2}\s*/\s*\d{1,2}(?!\d)")
+
 
 def _es_dia_de_itinerario(line):
     """¿Esta línea es un día del itinerario, aunque nadie haya escrito el encabezado?"""
@@ -1070,7 +1081,7 @@ def _es_dia_de_itinerario(line):
     resto = m.group(1)
     # «08/08 SNK para bruce» es una nota con fechas, no un día del itinerario. Es la
     # misma distinción que ya hace el lector dentro de la sección.
-    if re.search(r"\d{1,2}\s*[/]\s*\d{1,2}", resto):
+    if _FECHA_DD_MM.search(resto):
         return False
     for code in TOUR_CODES:
         if re.search(rf"\b{code}\b", resto, re.IGNORECASE):
@@ -1280,7 +1291,7 @@ def procesar_linea(line, current, section):
                 # (ej. "08/08 SNK para bruce - shared DIVING 09/08 PNC"). Esas notas se
                 # reconocen por el patrón DD/MM y se guardan aparte, para no crear tours
                 # fantasma con el día equivocado.
-                parece_nota_con_fechas = bool(re.search(r"\d{1,2}\s*[/]\s*\d{1,2}", line))
+                parece_nota_con_fechas = bool(_FECHA_DD_MM.search(line))
                 # «09:CIS» y «09: CIS» y «09 CIS». Lo primero se escribe de verdad —en
                 # la base hay «09:C-EBT» y «09:CIS»— y se perdía entero porque el patrón
                 # exigía un espacio detrás de los dos puntos.

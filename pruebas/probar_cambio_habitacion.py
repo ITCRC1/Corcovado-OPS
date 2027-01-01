@@ -330,14 +330,19 @@ def la_nota_de_la_noche_adicional_la_caza_sin_el_nombre(c):
     b["nombre_principal"] = "Haas/Joanne"          # quien duerme
     a["notas"] = f"Noche adicional para reserva principal {B}"
     with _base([a, b]) as conn:
-        pend = est.pendientes(conn)
-        c.igual(len(pend), 1, "la nota lo dice aunque los nombres no se parezcan")
-        if pend:
-            c.igual(pend[0]["motivo"], "noche_adicional",
+        # Desde el 2027-01-01 este caso YA NO SE PREGUNTA: la nota cita una sola reserva,
+        # en el mismo cuarto, con las fechas pegadas. Se confirma solo. Ver
+        # estadias.confirmar_lo_que_la_reserva_dice y la_noche_adicional_que_la_nota_dice_se_confirma_sola.
+        c.igual(len(est.pendientes(conn)), 0, "no queda como pregunta: se confirma sola")
+        conf = est.confirmados(conn)
+        c.igual(len(conf), 1, "la nota lo dice aunque los nombres no se parezcan")
+        if conf:
+            c.igual(conf[0]["motivo"], "noche_adicional",
                     "y se sabe que salio de la nota, no de un parecido")
-            c.igual(pend[0]["confianza"], "ALTA", "cita UNA reserva: no hay ambiguedad")
-            c.igual(pend[0]["desde"]["conf_no"], A, "la noche suelta va primero")
-            c.cierto(pend[0]["mismo_cuarto"], "y no cambia de cuarto")
+            c.igual(conf[0]["desde"]["conf_no"], A, "la noche suelta va primero")
+            c.cierto(conf[0]["mismo_cuarto"], "y no cambia de cuarto")
+            c.igual(conf[0]["resuelto_por"], est.POR_LA_NOTA,
+                    "y queda dicho que lo confirmo el sistema, no una persona")
 
 
 def una_nota_que_solo_cita_otra_reserva_no_une_nada(c):
@@ -1782,6 +1787,167 @@ def el_boton_manual_elige_un_huesped_y_un_cuarto_libre(c):
              "elegir una ocupada no hace nada, ni aunque se llame la funcion a mano")
 
 
+# LA NOTA DE LAS HABITACIONES 24 Y 27 (30-12 → 05-01), con los nombres cambiados. Son
+# dos reservas por habitación: la noche adicional del 30 y el paquete desde el 31.
+NOTA_NOCHE_EXTRA = """Extension de reserva 1N + Pension completa
+--------------------------------------------------
+Entrada:  Via Drake Adventure Air @9:00 AM
+Salida:
+--------------------------------------------------
+Rooming:
+Ana Prueba A00000001
+Luis Prueba A00000002
+--------------------------------------------------
+Operación:
+30: IN
+01:
+RSV continua en la misma habitación
+--------------------------------------------------
+Notas:
+
+Noche adicional para reserva principal {principal}
+"""
+NOTA_PAQUETE = """Paquete 5N/6D Inmersión Extendida
+Pensión completa
+ PNC + CIS + NW + C-EBT + SIR + SFH
+--------------------------------------------------
+Entrada:  Via Drake Adventure Air @9:00 AM
+Salida: Via Drake Sansa RZ1069 @9:00 AM
+--------------------------------------------------
+Rooming:
+Ana Prueba A00000001
+Luis Prueba A00000002
+--------------------------------------------------
+Operación:
+31: In
+01: SFH / TNE
+02: PNC 209329 / 204083
+03: CIS
+03: NW
+04: SIR 209331
+04: SPA
+05: Out
+
+Solicitan coordinar serv. de spa para el 01/03
+-------------------------------------------------
+Notas:
+TIENEN CREDITO DEL TN POR CANCELACION
+"""
+
+
+def la_noche_adicional_que_la_nota_dice_se_confirma_sola(c):
+    """LO REPORTO EL LODGE con las habitaciones 24 y 27: «se habia hecho una extension de
+    noches… confundio fechas de tours y no jalaba la info al resumen (previsualizacion)».
+
+    Eran DOS fallos en la misma estadia, y se prueban los dos hasta la previsualizacion:
+
+      1. «02: PNC 209329 / 204083» —dos entradas del parque separadas por una barra— se
+         tomaba por una nota con fecha («29 / 20» parecia un dd/mm) y el PNC del 2 de
+         enero no existia. La 27, con «02: PNC 204083», si salia.
+      2. La nota de la noche extra dice «Noche adicional para reserva principal X». El
+         sistema lo detectaba con confianza ALTA y se quedaba esperando a que alguien lo
+         confirmara; como nadie lo hizo, el 31 la habitacion salia ENTRANDO Y SALIENDO.
+         Ahora ese caso —la nota cita una sola reserva, mismo cuarto, fechas pegadas— se
+         confirma solo.
+
+    Y como toda proteccion, se prueba como se esquiva: una mudanza a otro cuarto, una nota
+    que cita dos reservas o una decision de recepcion NO se confirman ni se pisan solas.
+    """
+    import estadias as est
+    import main
+    import opera_mapeo as om
+
+    NOCHE, PAQ = "600900001", "600900002"
+
+    def par(cuarto_paquete="24", nota_extra=None):
+        a = reserva(NOCHE, "24", "30-12-26", "31-12-26", estado="SALIO",
+                    nombre_principal="Prueba/Quien Paga")
+        b = reserva(PAQ, cuarto_paquete, "31-12-26", "05-01-27", estado="EN CASA",
+                    nombre_principal="Prueba/Quien Duerme")
+        om.incorporar_texto_de_nota(a, nota_extra or NOTA_NOCHE_EXTRA.format(principal=PAQ))
+        om.incorporar_texto_de_nota(b, NOTA_PAQUETE)
+        return [a, b]
+
+    def resumen(dia):
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return main._datos_del_resumen(dia)
+
+    def en(d, clave):
+        return sorted(str(x["conf_no"]) for x in d.get(clave) or [] if str(x["conf_no"]) in (NOCHE, PAQ))
+
+    with _base(par()) as conn:
+        # 1. LOS TOURS, CON SU DIA, CRUZANDO EL AÑO.
+        tours = sorted((t["fecha"], t["tour_codigo"]) for t in conn.execute(
+            "SELECT fecha, tour_codigo FROM tour_asignado WHERE conf_no = ?", (PAQ,)))
+        c.cierto(("2027-01-02", "PNC") in tours,
+                 "el PNC del 02 entra aunque lleve dos entradas separadas por una barra")
+        for esperado in (("2027-01-01", "PESCA"), ("2027-01-01", "TREENET"),
+                         ("2027-01-03", "SNORKEL"), ("2027-01-03", "NW"),
+                         ("2027-01-04", "SIRENA")):
+            c.cierto(esperado in tours, f"y {esperado[1]} el {esperado[0]}")
+        c.cierto(all(f.startswith("2027-01") for f, _ in tours),
+                 "ningun tour cae en diciembre: los dias 01-05 son de enero")
+        notas = conn.execute("SELECT notas_operacion FROM reserva WHERE conf_no = ?",
+                             (PAQ,)).fetchone()[0] or ""
+        c.cierto("PNC" not in notas, "y el renglon del PNC ya no se aparta como nota")
+
+        # 2. LA ESTADIA QUEDA UNIDA SOLA.
+        c.igual(len(est.pendientes(conn)), 0, "no queda ninguna pregunta pendiente")
+        c.igual([(x["desde"]["conf_no"], x["hacia"]["conf_no"], x["resuelto_por"])
+                 for x in est.confirmados(conn)], [(NOCHE, PAQ, est.POR_LA_NOTA)],
+                "la noche extra y el paquete son UNA estadia, confirmada por la nota")
+
+        # HASTA LA PREVISUALIZACION.
+        d31 = resumen("2026-12-31")
+        c.igual(en(d31, "ingresos"), [], "el 31 la habitacion NO entra")
+        c.igual(en(d31, "salidas"), [], "el 31 la habitacion NO sale")
+        c.igual(en(d31, "en_casa"), [PAQ], "el 31 esta en casa")
+        c.igual(en(resumen("2027-01-05"), "salidas"), [PAQ], "y sale el 05, una sola vez")
+        pnc = [t for t in resumen("2027-01-02")["tours"] if t["tour_codigo"] == "PNC"]
+        c.cierto(any(PAQ in str(t.get("reservas")) for t in pnc),
+                 "la previsualizacion del 02 lleva a la habitacion en el PNC")
+
+        # LA SIGUIENTE SINCRONIZACION no duplica nada ni deshace la union.
+        cargar(par())
+        c.igual(len(est.confirmados(conn)), 1, "otra carga de Opera deja la misma union")
+        c.igual(conn.execute("SELECT COUNT(*) FROM tour_asignado WHERE conf_no = ? AND "
+                             "tour_codigo = 'PNC'", (PAQ,)).fetchone()[0], 1,
+                "y el PNC sigue siendo uno")
+
+        # LAS QUE YA ESTABAN PENDIENTES ANTES DE ESTE ARREGLO (como en produccion): la
+        # siguiente carga las confirma.
+        conn.execute("UPDATE estadia_tramo SET estado = 'PENDIENTE', resuelto_por = NULL")
+        conn.commit()
+        c.igual(len(est.pendientes(conn)), 1, "(asi estaba: pendiente de confirmar)")
+        cargar(par())
+        c.igual(len(est.pendientes(conn)), 0,
+                "la siguiente sincronizacion confirma la que estaba pendiente")
+
+        # LA DECISION DE RECEPCION MANDA: lo que se deshace no vuelve a unirse solo.
+        tramo = conn.execute("SELECT id FROM estadia_tramo").fetchone()[0]
+        est.deshacer(conn, tramo, "recepcion")
+        conn.commit()
+        cargar(par())
+        c.igual(len(est.confirmados(conn)), 0,
+                "si recepcion la separo, la siguiente carga no la vuelve a unir")
+        c.igual(len(resumen("2026-12-31")["salidas"]) >= 1, True,
+                "(y entonces el 31 vuelve a contar la salida, como decidio recepcion)")
+
+    # COMO SE ESQUIVA: una MUDANZA a otro cuarto sigue preguntandose.
+    with _base(par(cuarto_paquete="27")) as conn:
+        c.igual(len(est.confirmados(conn)), 0, "con cambio de cuarto no se confirma solo")
+        c.igual(len(est.pendientes(conn)), 1, "se sigue preguntando a recepcion")
+
+    # Y una nota que cita DOS reservas tampoco: ahi hay que elegir.
+    otra = reserva("600900003", "24", "31-12-26", "03-01-27", estado="CANCELADA")
+    dos = par(nota_extra=NOTA_NOCHE_EXTRA.format(principal=f"{PAQ} y 600900004"))
+    cuarta = reserva("600900004", "25", "31-12-26", "03-01-27", estado="EN CASA",
+                     nombre_principal="Otra/Persona")
+    with _base(dos + [otra, cuarta]) as conn:
+        c.igual(len(est.confirmados(conn)), 0, "si la nota cita dos reservas, no se elige sola")
+
+
 def los_tours_se_agregan_en_toda_la_estadia_partida(c):
     """LO REPORTO EL LODGE (2026-12-30, hab. 24): «trato de agregar un tour para el 1 de
     enero de forma manual y no me lo permite». Dos reservas de Opera, la noche adicional
@@ -1963,6 +2129,7 @@ PRUEBAS = [
     el_boton_manual_elige_un_huesped_y_un_cuarto_libre,
     # Los tours de una estadia partida
     los_tours_se_agregan_en_toda_la_estadia_partida,
+    la_noche_adicional_que_la_nota_dice_se_confirma_sola,
 ]
 
 if __name__ == "__main__":

@@ -538,7 +538,59 @@ def detectar(conn):
             (anterior, siguiente, fecha, PENDIENTE, motivo, detalle, confianza))
         conocidas.add((anterior, siguiente))
         nuevas += 1
+    confirmar_lo_que_la_reserva_dice(conn)
     return nuevas
+
+
+# Quién figura como el que confirmó, cuando lo confirma el propio sistema.
+POR_LA_NOTA = "sistema · la reserva cita la otra"
+
+
+def confirmar_lo_que_la_reserva_dice(conn):
+    """Confirma SOLO el empalme que no deja ninguna duda. Devuelve cuántos confirmó.
+
+    LO REPORTÓ EL LODGE con las habitaciones 24 y 27 (30-12 → 05-01): cada una tenía la
+    noche adicional del 30 en una reserva y el paquete del 31 en otra, y la nota de la
+    primera decía con todas las letras «Noche adicional para reserva principal 600905078».
+    El sistema lo detectaba —con confianza alta— y se quedaba esperando que alguien lo
+    confirmara en Reservas. Nadie lo hizo a tiempo, y el 31 la previsualización mostró las
+    dos habitaciones entrando Y saliendo: un bote de más, una cena de bienvenida de más y
+    un itinerario partido.
+
+    La regla de este módulo es PREGUNTAR, y sigue siéndolo: el falso positivo que la
+    justifica —dos familias con el mismo apellido, una que sale el día que la otra entra—
+    es una deducción por nombre. Aquí no se deduce nada. Se confirma solo si se cumplen
+    las cuatro a la vez:
+
+      · lo dice la NOTA de la reserva, citando el número de la otra (motivo
+        'noche_adicional'), y cita una sola (confianza ALTA);
+      · es la MISMA habitación: no hay mudanza que decidir;
+      · una termina el día exacto en que empieza la otra;
+      · sigue PENDIENTE. Lo que recepción descartó o deshizo queda DESCARTADO y no se
+        vuelve a tocar: la decisión de una persona manda sobre la del sistema.
+
+    Si recepción se equivoca al revés, `deshacer()` lo separa igual que cualquier otro.
+    """
+    filas = {str(r["conf_no"]): dict(r) for r in conn.execute(
+        "SELECT conf_no, room_no, arr_date, dep_date FROM reserva WHERE res_status != 'CANCELADA'")}
+    hechas = 0
+    for t in conn.execute(
+            """SELECT id, conf_no_anterior, conf_no_siguiente, motivo FROM estadia_tramo
+               WHERE estado = ? AND motivo = 'noche_adicional' AND confianza = 'ALTA'
+               ORDER BY id""", (PENDIENTE,)).fetchall():
+        a = filas.get(str(t["conf_no_anterior"]))
+        b = filas.get(str(t["conf_no_siguiente"]))
+        if not a or not b or not _mismo_cuarto(a["room_no"], b["room_no"]):
+            continue
+        if a["dep_date"] != b["arr_date"]:
+            continue
+        try:
+            ligar(conn, a["conf_no"], b["conf_no"], usuario=POR_LA_NOTA, motivo=t["motivo"])
+        except CambioInvalido:
+            # Alguna de las dos ya empalma con otra reserva: eso lo resuelve una persona.
+            continue
+        hechas += 1
+    return hechas
 
 
 # ---------------------------------------------------------------------------
