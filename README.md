@@ -7,7 +7,7 @@ Sistema local para la operación diaria de Sierpe y Drake. Funciona sin internet
 
 | Pantalla | Para qué sirve |
 |---|---|
-| **Dashboard** | El día de hoy: quién entra, sale y está en casa, tours, alertas y la preparación de mañana |
+| **Dashboard** | El día de hoy: quién entra, sale y está en casa, y **la jornada** —comidas, botes de Drake y Sierpe, tours, spa, wellness y cenas privadas, cada cosa a su hora—. Los tours y el spa van plegados, y un **calendario** enseña cómo vienen los días siguientes |
 | **Reservas** | Listado con colores por estado, búsqueda, detalle completo e itinerario de cada huésped. Desde el itinerario se le agregan o quitan tours, y quedan cargados en la operación |
 | **Agenda de tours** | Asignar guía y bote, dividir salidas en grupos, con aviso de conflictos de horario. Incluye **los ingresos y salidas por locación**: quién va al muelle de Sierpe o a la pista de Drake |
 | **Transporte** | Entradas y salidas por Sierpe o Drake, con horas de vuelo y **quién lleva a cada huésped** |

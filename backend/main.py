@@ -419,26 +419,9 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
     alertas_sueltas = [a for a in sin_fecha if a["id"] not in duenos]
     alertas_en_reservas = len(sin_fecha) - len(alertas_sueltas)
 
-    # Resumen de entradas SINAC cuyo plazo de compra (15 días antes) está vencido o
-    # por vencer, para avisarlo en el dashboard sin tener que entrar a esa pantalla.
-    hoy_d = reloj.hoy()
-    pendientes = conn.execute(
-        "SELECT fecha, tour_codigo, pax_total_grupo FROM entrada_sinac WHERE estado != 'COMPRADA'"
-    ).fetchall()
-    sinac_vencidas, sinac_urgentes = [], []
-    for p in pendientes:
-        try:
-            ft = datetime.date.fromisoformat(p["fecha"])
-        except (ValueError, TypeError):
-            continue
-        if ft < hoy_d:
-            continue
-        dias = (ft - datetime.timedelta(days=15) - hoy_d).days
-        item = {"fecha": p["fecha"], "tour": p["tour_codigo"], "pax": p["pax_total_grupo"], "dias": dias}
-        if dias < 0:
-            sinac_vencidas.append(item)
-        elif dias <= 7:
-            sinac_urgentes.append(item)
+    # LAS ENTRADAS SINAC YA NO VAN AQUÍ (2027-01-02): lo pidió el lodge al rehacer el
+    # dashboard —«vamos a eliminar el apartado de entradas de SINAC que aparece ahí»—.
+    # Siguen en su pantalla y en su aviso del plazo de compra (ver alertas del SINAC).
 
     # El spa del día. Va con las citas que están vivas —una cancelada no es trabajo— y
     # con las solicitudes contadas aparte: esas son lo que hay que resolver hoy, no lo
@@ -463,11 +446,15 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
         c["revisar"] = bool(c.get("embarazo") or c.get("cirugia_reciente")
                             or c.get("buceo_24h"))
 
+    # LA JORNADA ENTERA: comidas, botes de Drake y Sierpe, cenas privadas. Lo pidió el
+    # lodge para ver de un vistazo toda la operación del hotel. Ver jornada.py.
+    import jornada as _jornada
+    jornada_dia = _jornada.del_dia(conn, fecha)
+
     conn.close()
     return {
         "fecha": fecha,
-        "sinac_vencidas": sinac_vencidas,
-        "sinac_urgentes": sinac_urgentes,
+        "jornada": jornada_dia,
         "entran_hoy": [reserva_resumen(r) for r in entran],
         "salen_hoy": [reserva_resumen(r) for r in salen],
         "en_casa": [reserva_resumen(r) for r in en_casa],
@@ -479,6 +466,29 @@ def dashboard(fecha: str, user: dict = Depends(exige("dashboard"))):
         "spa": spa_citas,
         "spa_por_confirmar": len([c for c in spa_citas if c["estado"] == "SOLICITADA"]),
     }
+
+
+@app.get("/api/jornadas/calendario")
+def calendario_de_jornadas(desde: str, hasta: str, user: dict = Depends(exige("dashboard"))):
+    """Cómo viene cada día entre `desde` y `hasta`, para el calendario del dashboard.
+
+    Lo pidió el lodge: «un calendario desplegable para ver las futuras jornadas». Va en
+    su propia ruta y no bajo /api/dashboard/ porque esa ya es /api/dashboard/{fecha}, y
+    «calendario» se leería como una fecha.
+    """
+    import jornada as _jornada
+    try:
+        datetime.date.fromisoformat(desde)
+        datetime.date.fromisoformat(hasta)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fechas inválidas (usa AAAA-MM-DD)")
+    conn = get_connection()
+    try:
+        return {"desde": desde, "hasta": hasta, "dias": _jornada.calendario(conn, desde, hasta)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
 
 
 @app.get("/api/resumen-operacion")

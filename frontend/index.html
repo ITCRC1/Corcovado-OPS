@@ -265,6 +265,54 @@
   .jornada-leyenda span { display:flex; align-items:center; gap:5px; }
   .jornada-leyenda i { width:12px; height:12px; border-radius:3px; display:inline-block; }
 
+  /* LA JORNADA ENTERA (2027-01-02): además de los tours, un carril por cada cosa que
+     pasa en el hotel —botes, spa, wellness, cenas privadas—, con su nombre a la
+     izquierda. Lo pidió el lodge para ver de un vistazo toda la operación. */
+  .jornada-marco { margin-left:100px; position:relative; }
+  .jornada-cuerpo { position:relative; padding-top:6px; }
+  .jornada-carril { position:relative; padding-top:5px; border-top:1px dashed #E8E3D6; }
+  .jornada-carril:first-of-type { border-top:none; }
+  .jornada-carril-nombre { position:absolute; left:-100px; width:92px; top:5px;
+    min-height:38px; display:flex; align-items:center; justify-content:flex-end;
+    text-align:right; line-height:1.25; font-size:10px; font-weight:600; color:#6E6653;
+    text-transform:uppercase; letter-spacing:.4px; overflow:hidden; }
+  .jornada-tour.jt-entra { background:#2E6A8E; }
+  .jornada-tour.jt-sale { background:#B0702A; }
+  .jornada-tour.jt-bt { background:#5C6B7A; }
+  .jornada-tour.jt-spa { background:#8A5A9C; }
+  .jornada-tour.jt-wellness { background:#2B7A78; }
+  .jornada-tour.jt-cena { background:#8C3F4F; }
+  /* Lo que todavía no está firme —una cita solicitada, una cena sin hora puesta que se
+     dibuja a las 19:00— va rayado, para que no se lea como algo confirmado. */
+  .jornada-tour.jt-supuesta { background-image:repeating-linear-gradient(135deg,
+    rgba(255,255,255,.16) 0 6px, transparent 6px 12px); outline:1px dashed rgba(0,0,0,.25); }
+
+  /* Las secciones que se pliegan con flecha: tours y Wellness y Spa del día. */
+  .plegable-titulo { cursor:pointer; user-select:none; font-weight:600; margin:18px 0 6px;
+    font-size:calc(var(--t-md) * var(--escala)); }
+  .plegable-titulo .flecha { display:inline-block; width:16px; color:var(--forest); }
+  .plegable-titulo small { font-weight:400; color:var(--muted);
+    font-size:calc(var(--t-sm) * var(--escala)); margin-left:6px; }
+
+  /* El calendario de jornadas. */
+  .cal-jornadas { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:4px; }
+  .cal-cab { font-size:10px; text-transform:uppercase; letter-spacing:.5px; color:var(--muted);
+    text-align:center; padding:2px 0; }
+  .cal-dia { border:1px solid var(--border); border-radius:7px; padding:4px 6px; min-height:70px;
+    cursor:pointer; background:#fff; font-size:10.5px; line-height:1.35; color:#4A4536;
+    overflow:hidden; }
+  .cal-dia:hover { border-color:var(--forest); box-shadow:0 2px 8px rgba(0,0,0,.08); }
+  .cal-dia.vacio { visibility:hidden; }
+  .cal-dia.pasado { opacity:.5; }
+  .cal-dia.hoy { border:2px solid #B91C1C; padding:3px 5px; }
+  .cal-dia.sel { background:var(--forest); color:#fff; border-color:var(--forest); }
+  .cal-dia.sel .cal-num, .cal-dia.sel .cal-ln { color:#fff; }
+  .cal-num { font-weight:700; font-size:12.5px; color:#2F2B21; }
+  .cal-ln { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .cal-ent { color:#2E6A8E; font-weight:600; }
+  .cal-sal { color:#B0702A; font-weight:600; }
+  .cal-dia.sel .cal-ent, .cal-dia.sel .cal-sal { color:#fff; }
+
   /* Indicador de que el sistema está trabajando. Leer un PDF de 77 reservas toma
      unos segundos y sin aviso la pantalla parece congelada. */
   .trabajando { text-align:center; padding:34px 16px; }
@@ -1975,16 +2023,21 @@ async function loadDashboard(fecha) {
   window._dashAbierto = null;
   const res = await fetchAuth(`${API}/api/dashboard/${FECHA_DASH}`);
   const d = await res.json();
-  // Preparación del día siguiente: la asignación de guías y botes se hace la tarde
-  // anterior, así que se muestra aquí para no tener que ir a buscarla.
+  // REHECHO EL 2027-01-02, a pedido del lodge: fuera las entradas SINAC y la
+  // preparación de mañana; los tours y el Wellness y Spa del día se pliegan con una
+  // flecha; la jornada lleva TODO lo que pasa en el hotel (comidas, botes, spa,
+  // wellness, cenas privadas) y un calendario para ver las que vienen.
   let conflictosHoy = [];
   try {
     conflictosHoy = (await (await fetchAuth(`${API}/api/agenda/conflictos?fecha=${FECHA_DASH}`)).json()).conflictos || [];
   } catch (e) {}
-  let manana = null;
-  try {
-    manana = await (await fetchAuth(`${API}/api/pendientes-manana?fecha=${shiftDate(FECHA_DASH,1)}`)).json();
-  } catch (e) {}
+  const J = d.jornada || {};
+  const extraJornada = { comidas: J.comidas, traslados: J.traslados, cenas: J.cenas, spa: d.spa || [] };
+  const jornadaHTML = lineaDelDia(d.tours, conflictosHoy, FECHA_DASH, extraJornada);
+  const spaCitas = (d.spa || []).filter(c => c.programa !== "WELLNESS");
+  const wellCitas = (d.spa || []).filter(c => c.programa === "WELLNESS");
+  const paxTours = d.tours.reduce((s, t) => s + (t.pax || 0), 0);
+  const salidasTours = new Set(d.tours.map(t => `${t.tour_codigo}|${t.grupo_operativo || "A"}|${t.es_privado ? 1 : 0}`)).size;
   const app = document.getElementById("app");
   app.innerHTML = `
     <div class="card">
@@ -1999,8 +2052,11 @@ async function loadDashboard(fecha) {
           <button class="btn" onclick="loadDashboard(shiftDate('${FECHA_DASH}',1))">›</button>
           <button class="btn" onclick="loadDashboard(hoyISO())">Hoy</button>
           <button class="btn" onclick="loadDashboard(masDiasISO(1))">Mañana</button>
+          <button class="btn ${FILTROS.dashboard.calAbierto ? "btn-primary" : ""}" id="dash-cal-btn"
+                  onclick="alternarCalendarioJornadas()" title="Ver cómo vienen las próximas jornadas">📅 Calendario ${FILTROS.dashboard.calAbierto ? "▾" : "▸"}</button>
         </div>
       </div>
+      <div id="dash-calendario"></div>
       <div class="stats">
         <div class="stat stat-ent" onclick="mostrarListaDash('entran_hoy')"><p class="stat-label">Entran hoy</p><p class="stat-value">${d.entran_hoy.length}</p></div>
         <div class="stat stat-sal" onclick="mostrarListaDash('salen_hoy')"><p class="stat-label">Salen hoy</p><p class="stat-value">${d.salen_hoy.length}</p></div>
@@ -2009,75 +2065,52 @@ async function loadDashboard(fecha) {
       </div>
       <div id="dash-detalle"></div>
       <div id="dash-comps"></div>
-      ${(d.sinac_vencidas?.length || d.sinac_urgentes?.length) ? `
-        <div style="background:${d.sinac_vencidas?.length ? 'var(--danger-bg)' : 'var(--warn-bg)'};border-radius:8px;padding:12px 14px;margin-bottom:16px;">
-          <p style="font-weight:600;font-size:calc(var(--t-sm) * var(--escala));margin:0 0 6px;color:${d.sinac_vencidas?.length ? 'var(--danger-text)' : 'var(--warn-text)'};">
-            ⚠ Entradas SINAC por comprar
-          </p>
-          ${d.sinac_vencidas?.length ? `<p style="font-size:calc(var(--t-sm) * var(--escala));margin:0 0 4px;color:var(--danger-text);"><strong>${d.sinac_vencidas.length} con plazo VENCIDO:</strong> ${d.sinac_vencidas.slice(0,4).map(s=>`${s.tour} ${s.fecha}`).join(" · ")}${d.sinac_vencidas.length>4?" …":""}</p>` : ""}
-          ${d.sinac_urgentes?.length ? `<p style="font-size:calc(var(--t-sm) * var(--escala));margin:0;color:var(--warn-text);"><strong>${d.sinac_urgentes.length} urgentes (≤7 días):</strong> ${d.sinac_urgentes.slice(0,4).map(s=>`${s.tour} ${s.fecha} (faltan ${s.dias}d)`).join(" · ")}${d.sinac_urgentes.length>4?" …":""}</p>` : ""}
-          <button class="btn" style="margin-top:8px;" onclick="irAPantalla(4)">Ver Entradas SINAC</button>
-        </div>` : ""}
-      ${(manana && manana.total_salidas) ? `
-        <div style="background:${(manana.sin_guia.length || manana.conflictos.length) ? 'var(--warn-bg)' : 'var(--ok-bg)'};border-radius:8px;padding:12px 14px;margin-bottom:16px;">
-          <p style="font-weight:600;font-size:calc(var(--t-sm) * var(--escala));margin:0 0 6px;color:${(manana.sin_guia.length || manana.conflictos.length) ? 'var(--warn-text)' : 'var(--ok-text)'};">
-            Preparación de mañana (${manana.fecha}) — ${manana.total_salidas} salida${manana.total_salidas>1?'s':''}
-          </p>
-          ${manana.conflictos.length ? `<p style="margin:0 0 5px;font-size:calc(var(--t-sm) * var(--escala));color:var(--danger-text);">
-            <strong>⚠ ${manana.conflictos.length} conflicto${manana.conflictos.length>1?'s':''} de horario:</strong>
-            ${manana.conflictos.slice(0,2).map(x=>x.mensaje).join(" ")}</p>` : ""}
-          ${manana.sin_guia.length ? `<p style="margin:0 0 4px;font-size:calc(var(--t-sm) * var(--escala));">
-            <strong>Sin guía (${manana.sin_guia.length}):</strong>
-            ${manana.sin_guia.map(s=>`${s.tour_codigo}${s.grupo!=='A'?' '+s.grupo:''} ${s.horario||''} (${s.pax} pax)`).join(" · ")}</p>` : ""}
-          ${manana.sin_bote.length ? `<p style="margin:0 0 4px;font-size:calc(var(--t-sm) * var(--escala));">
-            <strong>Sin bote (${manana.sin_bote.length}):</strong>
-            ${manana.sin_bote.map(s=>`${s.tour_codigo}${s.grupo!=='A'?' '+s.grupo:''}`).join(" · ")}</p>` : ""}
-          ${(!manana.sin_guia.length && !manana.sin_bote.length && !manana.conflictos.length) ?
-            `<p style="margin:0;font-size:calc(var(--t-sm) * var(--escala));">Todo asignado para mañana.</p>` : ""}
-          <button class="btn" style="margin-top:8px;" onclick="loadAgenda(masDiasISO(1))">Ir a asignar</button>
-        </div>` : ""}
-      ${d.tours.length ? `
-        <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin-bottom:2px;">La jornada</p>
-        <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 6px;">Del desayuno a la cena · toca una salida para ir a la agenda</p>
-        ${lineaDelDia(d.tours, conflictosHoy, FECHA_DASH)}
-        <div style="height:14px;"></div>` : ""}
-      <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));">Tours de hoy</p>
-      ${d.tours.length ? `
+      <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:6px 0 2px;">La jornada</p>
+      <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 6px;">Todo lo que pasa en el hotel, en su hora · toca una caja para ir a su pantalla</p>
+      ${jornadaHTML || `<p class="empty">Nada programado para esta fecha.</p>`}
+
+      ${seccionPlegableDash("tours", "Tours de hoy",
+        d.tours.length ? `${salidasTours} salida${salidasTours !== 1 ? "s" : ""} · ${paxTours} pax` : "sin tours",
+        d.tours.length ? `
       <table>
         <tr><th>Hora</th><th>Tour</th><th>Huésped / Hab.</th><th>Guía</th><th>Bote</th><th>Pax</th></tr>
         ${d.tours.map(t => `
           <tr>
-            <td>${t.horario_inicio || "-"}</td>
-            <td>${t.tour_codigo}</td>
-            <td>${t.nombre_principal} · ${t.room_no}</td>
-            <td>${t.guia_nombre || "Sin asignar"}</td>
-            <td>${t.bote_nombre || (t.requiere_bote ? '<span style="color:var(--warn-text);">Sin asignar</span>' : '<span style="color:var(--muted);">no lleva bote</span>')}</td>
+            <td>${escaparHTML(t.horario_inicio || "-")}</td>
+            <td>${escaparHTML(t.tour_codigo)}${t.es_privado ? ' <span class="badge badge-tour">privado</span>' : ""}</td>
+            <td>${escaparHTML(t.nombre_principal || "")} · ${escaparHTML(t.room_no || "")}</td>
+            <td>${escaparHTML(t.guia_nombre || "Sin asignar")}</td>
+            <td>${t.bote_nombre ? escaparHTML(t.bote_nombre) : (t.requiere_bote ? '<span style="color:var(--warn-text);">Sin asignar</span>' : '<span style="color:var(--muted);">no lleva bote</span>')}</td>
             <td>${t.pax}</td>
           </tr>`).join("")}
-      </table>` : `<p class="empty">No hay tours para esta fecha.<small>Se cargan al importar el PDF de reservas.</small></p>`}
+      </table>` : `<p class="empty">No hay tours para esta fecha.<small>Se cargan al importar el PDF de reservas.</small></p>`)}
 
-      ${(d.spa || []).length ? `
-        <p style="font-weight:600;font-size:calc(var(--t-md) * var(--escala));margin:20px 0 2px;">Wellness y Spa de hoy
-          ${d.spa_por_confirmar ? `<span class="badge badge-warn">${d.spa_por_confirmar} por confirmar</span>` : ""}</p>
+      ${seccionPlegableDash("spa", "Wellness y Spa de hoy",
+        (d.spa || []).length
+          ? `${spaCitas.length} de spa · ${wellCitas.length} de wellness`
+            + (d.spa_por_confirmar ? ` <span class="badge badge-warn">${d.spa_por_confirmar} por confirmar</span>` : "")
+          : "sin citas",
+        (d.spa || []).length ? `
         <p style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin:0 0 6px;">Toca una cita para ir a Wellness y Spa</p>
         <table>
           <tr><th style="width:70px;">Hora</th><th style="width:60px;">Hab.</th><th>Huésped</th>
               <th>Tratamiento</th><th style="width:130px;">Terapeuta</th><th style="width:96px;">Estado</th></tr>
-          ${d.spa.map(c => `<tr onclick="irAPantalla(7)" style="cursor:pointer;"
+          ${d.spa.map(c => `<tr onclick="FILTROS.spa.programa='${c.programa === "WELLNESS" ? "WELLNESS" : "SPA"}'; loadSpa('${FECHA_DASH}')" style="cursor:pointer;"
               ${c.revisar ? 'title="Hay algo que revisar antes de empezar"' : ""}>
-            <td>${c.hora || '<span style="color:var(--warn-text);">sin hora</span>'}</td>
+            <td>${c.hora ? escaparHTML(c.hora) : '<span style="color:var(--warn-text);">sin hora</span>'}</td>
             <td><strong>${escaparHTML(c.room_no || "—")}</strong></td>
             <td>${escaparHTML(c.nombre_huesped || "")}</td>
-            <td>${servicioDeCitaHTML(c)}
+            <td>${c.programa === "WELLNESS" ? '<span class="badge badge-tour">wellness</span> ' : ""}${servicioDeCitaHTML(c)}
               <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);">${c.minutos || "?"}′</span>
               ${c.revisar ? ' <span class="badge badge-warn">⚕ revisar</span>' : ""}</td>
-            <td>${escaparHTML(c.terapeuta || '<span style="color:var(--warn-text);">sin asignar</span>')}</td>
+            <td>${c.terapeuta ? escaparHTML(c.terapeuta) : '<span style="color:var(--warn-text);">sin asignar</span>'}</td>
             <td><span class="badge ${(ESTADO_SPA[c.estado] || ["badge-tour"])[0]}">${(ESTADO_SPA[c.estado] || ["", c.estado])[1]}</span></td>
           </tr>`).join("")}
-        </table>` : ""}
+        </table>` : `<p class="empty">No hay citas de spa ni de wellness para esta fecha.</p>`)}
     </div>
   `;
   cfPintarComps("dash-comps");
+  if (FILTROS.dashboard.calAbierto) pintarCalendarioJornadas();
 
   window._dashData = d;
 }
@@ -2117,9 +2150,10 @@ function horaEnMinutos(texto) {
 // corrección son esta —estirar en vez de recortar, y repartir en pistas por el hueco
 // que ocupa la caja y no solo por el horario— y la de backend/horas.py, que arregla la
 // hora de origen.
-function lineaDelDia(tours, conflictos, fecha) {
+function lineaDelDia(tours, conflictos, fecha, extra) {
   const JORNADA_INICIO = 5 * 60 + 45, JORNADA_FIN = 20 * 60 + 30;
   const min = horaEnMinutos;
+  extra = extra || {};
 
   // Se agrupan por salida: mismo tour y mismo grupo operativo van juntos
   const salidas = {};
@@ -2136,9 +2170,14 @@ function lineaDelDia(tours, conflictos, fecha) {
   // le olvidó el horario en el catálogo. Descartarlas en silencio era la otra forma de
   // que una salida de verdad desapareciera de esta pantalla.
   const sinHora = todas.filter(t => t.ini === null);
-  const lista = todas.filter(t => t.ini !== null).sort((a, b) => a.ini - b.ini);
+  const lista = todas.filter(t => t.ini !== null).sort((a, b) => a.ini - b.ini)
+    .map(t => ({ ...t, dur: Math.max((t.fin || t.ini + 120) - t.ini, 45) }));
 
-  if (!lista.length && !sinHora.length) return "";
+  // LO DEMÁS QUE PASA EN EL HOTEL: botes, spa, wellness, cenas privadas. Cada cosa en
+  // su carril. Ver eventosDeLaJornada.
+  const otros = eventosDeLaJornada(extra, fecha);
+
+  if (!lista.length && !sinHora.length && !otros.conHora.length && !otros.sinHora.length) return "";
 
   const enConflicto = new Set();
   (conflictos || []).forEach(cf => {
@@ -2147,35 +2186,43 @@ function lineaDelDia(tours, conflictos, fecha) {
   });
 
   // La ventana se estira hasta donde haga falta, redondeando a la media hora, para que
-  // ninguna salida quede fuera del dibujo.
+  // NADA quede fuera del dibujo: ni una salida, ni un bote de madrugada, ni una cena.
   let INICIO = JORNADA_INICIO, FIN = JORNADA_FIN;
-  lista.forEach(t => {
-    const dur = Math.max((t.fin || t.ini + 120) - t.ini, 45);
+  lista.concat(otros.conHora).forEach(t => {
+    const dur = t.dur;
     if (t.ini - 10 < INICIO) INICIO = Math.max(0, Math.floor((t.ini - 10) / 30) * 30);
     if (t.ini + dur + 10 > FIN) FIN = Math.min(24 * 60, Math.ceil((t.ini + dur + 10) / 30) * 30);
   });
   const SPAN = FIN - INICIO;
   const pos = (m) => Math.max(0, Math.min(100, ((m - INICIO) / SPAN) * 100));
 
-  // Se reparten en pistas para que dos salidas no se tapen. El hueco que se compara NO
+  // Se reparten en pistas para que dos cajas no se tapen. El hueco que se compara NO
   // es el horario sino lo que ocupa la caja: tiene un ancho mínimo (52 px), así que dos
   // salidas con media hora de diferencia se pisan en pantalla aunque no coincidan en el
   // tiempo. Se mide en minutos equivalentes al ancho mínimo dentro de esta ventana.
+  // Cada carril reparte las suyas.
   const MINIMO_VISIBLE = Math.max(45, Math.round(SPAN / 14));
-  const pistas = [];
-  lista.forEach(t => {
-    const dur = Math.max((t.fin || t.ini + 120) - t.ini, 45);
-    const hueco = Math.max(dur, MINIMO_VISIBLE);
-    const item = { ...t, dur, hueco };
-    let puesto = pistas.find(p => p.every(x => t.ini >= (x.ini + x.hueco) || (t.ini + hueco) <= x.ini));
-    if (puesto) puesto.push(item); else pistas.push([item]);
-  });
+  // Un bote, una cita de spa o una cena duran poco en el reloj, pero su caja tiene que
+  // dejar leer «↓ Drake» o el nombre del tratamiento: esas llevan un mínimo más ancho.
+  const ANCHO_OTRA = Math.max(90, Math.round(SPAN / 8));
+  const repartir = (items) => {
+    const pistas = [];
+    items.slice().sort((a, b) => a.ini - b.ini).forEach(t => {
+      const hueco = Math.max(t.dur, t.minimo || MINIMO_VISIBLE);
+      const item = { ...t, hueco };
+      let puesto = pistas.find(p => p.every(x => t.ini >= (x.ini + x.hueco) || (t.ini + hueco) <= x.ini));
+      if (puesto) puesto.push(item); else pistas.push([item]);
+    });
+    return pistas;
+  };
 
   // Marcas de hora cada dos horas, dentro de la ventana que haya quedado.
   const horas = [];
   for (let h = Math.ceil(INICIO / 60); h * 60 <= FIN; h++) if (h % 2 === 0) horas.push(h);
 
-  const comidas = [
+  // Las comidas, del horario del lodge (el mismo que lee el huésped en su itinerario).
+  // Si el servidor no las manda, las de siempre.
+  const comidas = (extra.comidas && extra.comidas.length) ? extra.comidas : [
     { nombre: "Desayuno", ini: 5 * 60 + 45, fin: 9 * 60 },
     { nombre: "Almuerzo", ini: 12 * 60, fin: 14 * 60 },
     { nombre: "Cena", ini: 18 * 60, fin: 20 * 60 + 30 },
@@ -2187,45 +2234,82 @@ function lineaDelDia(tours, conflictos, fecha) {
   const minAhora = ahora.getHours() * 60 + ahora.getMinutes();
   const mostrarAhora = esHoy && minAhora >= INICIO && minAhora <= FIN;
 
+  const cajaTour = (t) => {
+    // Solo se marca como incompleto si falta lo que ese tour realmente
+    // necesita: las caminatas y actividades en el lodge no llevan bote.
+    const faltaBote = t.requiere_bote && !t.bote_nombre;
+    const clase = enConflicto.has(t.tour_codigo) ? "conflicto"
+                : ((!t.guia_nombre || faltaBote) ? "sin-asignar" : "");
+    const grupo = (t.grupo_operativo && t.grupo_operativo !== "A") ? ` ${t.grupo_operativo}` : "";
+    const quien = [t.guia_nombre, t.bote_nombre].filter(Boolean).join(" · ") || "sin asignar";
+    return `<div class="jornada-tour ${clase}"
+        style="left:${pos(t.ini)}%;width:${Math.max(pos(t.ini + t.dur) - pos(t.ini), 6)}%;"
+        title="${escaparAtributo(`${t.tour_codigo}${grupo} · ${t.horario_inicio}–${t.horario_fin || ''} · ${t.pax} pax · ${quien} · Hab. ${t.habitaciones.join(", ")}`)}"
+        onclick="loadAgenda('${fecha}')">
+        <b>${escaparHTML(t.tour_codigo + grupo)} <span style="font-weight:400;opacity:.8;">${t.pax}p</span></b>
+        <small>${escaparHTML(t.horario_inicio)} · ${escaparHTML(quien)}</small>
+      </div>`;
+  };
+  const cajaOtra = (e) => `<div class="jornada-tour ${e.clase}"
+        style="left:${pos(e.ini)}%;width:${pos(e.ini + Math.max(e.dur, ANCHO_OTRA)) - pos(e.ini)}%;"
+        title="${escaparAtributo(e.titulo)}" onclick="${e.onclick}">
+        <b>${escaparHTML(e.nombre)}</b>
+        <small>${escaparHTML(e.detalle)}</small>
+      </div>`;
+
+  // LOS CARRILES, en el orden en que se lee el día: lo que llega y se va, lo que se
+  // sale a hacer, lo que pasa en el lodge.
+  const delCarril = (nombre) => otros.conHora
+    .filter(e => e.carril === nombre).map(e => ({ ...e, minimo: ANCHO_OTRA }));
+  const carriles = [
+    { nombre: "Botes", items: delCarril("Botes"), caja: cajaOtra },
+    { nombre: "Tours", items: lista, caja: cajaTour },
+    { nombre: "Spa", items: delCarril("Spa"), caja: cajaOtra },
+    { nombre: "Wellness", items: delCarril("Wellness"), caja: cajaOtra },
+    { nombre: "Cenas y especiales", items: delCarril("Cenas y especiales"), caja: cajaOtra },
+  ].filter(c => c.items.length);
+
+  const todoSinHora = sinHora.map(t => escaparHTML(
+      `${t.tour_codigo}${(t.grupo_operativo && t.grupo_operativo !== "A") ? " " + t.grupo_operativo : ""} ${t.pax}p`))
+    .concat(otros.sinHora.map(e => escaparHTML(e.corto)));
+
+  const colores = [
+    ["var(--forest)", "Tour asignado", lista.length],
+    ["#8B7B4E", "Falta guía o bote", lista.length],
+    ["#9B2C2C", "Conflicto de horario", lista.length],
+    ["#2E6A8E", "Ingreso", otros.conHora.some(e => e.clase.includes("jt-entra"))],
+    ["#B0702A", "Salida", otros.conHora.some(e => e.clase.includes("jt-sale"))],
+    ["#8A5A9C", "Spa", otros.conHora.some(e => e.carril === "Spa")],
+    ["#2B7A78", "Wellness", otros.conHora.some(e => e.carril === "Wellness")],
+    ["#8C3F4F", "Cena privada / especial", otros.conHora.some(e => e.carril === "Cenas y especiales")],
+  ].filter(c => c[2]);
+
   return `
-    <div class="jornada" style="padding-left:2px;">
-      <div class="jornada-eje" style="margin-top:18px;">
-        ${horas.map(h => `<div class="jornada-hora" style="left:${pos(h * 60)}%;">${h}:00</div>`).join("")}
-      </div>
-      <div style="position:relative;">
-        <div class="jornada-comidas">
-          ${comidas.map(m => `<div class="jornada-comida" style="left:${pos(m.ini)}%;width:${pos(m.fin) - pos(m.ini)}%;"><span>${m.nombre}</span></div>`).join("")}
+    <div class="jornada">
+      <div class="jornada-marco">
+        <div class="jornada-eje" style="margin-top:18px;">
+          ${horas.map(h => `<div class="jornada-hora" style="left:${pos(h * 60)}%;">${h}:00</div>`).join("")}
         </div>
-        ${mostrarAhora ? `<div class="jornada-ahora" style="left:${pos(minAhora)}%;" title="Ahora"></div>` : ""}
-        <div class="jornada-pistas">
-          ${pistas.map(p => `
-            <div class="jornada-pista">
-              ${p.map(t => {
-                // Solo se marca como incompleto si falta lo que ese tour realmente
-                // necesita: las caminatas y actividades en el lodge no llevan bote.
-                const faltaBote = t.requiere_bote && !t.bote_nombre;
-                const clase = enConflicto.has(t.tour_codigo) ? "conflicto"
-                            : ((!t.guia_nombre || faltaBote) ? "sin-asignar" : "");
-                const grupo = (t.grupo_operativo && t.grupo_operativo !== "A") ? ` ${t.grupo_operativo}` : "";
-                const quien = [t.guia_nombre, t.bote_nombre].filter(Boolean).join(" · ") || "sin asignar";
-                return `<div class="jornada-tour ${clase}"
-                    style="left:${pos(t.ini)}%;width:${Math.max(pos(t.ini + t.dur) - pos(t.ini), 6)}%;"
-                    title="${escaparAtributo(`${t.tour_codigo}${grupo} · ${t.horario_inicio}–${t.horario_fin || ''} · ${t.pax} pax · ${quien} · Hab. ${t.habitaciones.join(", ")}`)}"
-                    onclick="loadAgenda('${fecha}')">
-                    <b>${escaparHTML(t.tour_codigo + grupo)} <span style="font-weight:400;opacity:.8;">${t.pax}p</span></b>
-                    <small>${escaparHTML(t.horario_inicio)} · ${escaparHTML(quien)}</small>
-                  </div>`;
-              }).join("")}
-            </div>`).join("")}
+        <div class="jornada-cuerpo">
+          <div class="jornada-comidas" style="top:16px;">
+            ${comidas.map(m => `<div class="jornada-comida" title="${escaparAtributo(`${m.nombre} ${m.horario || ""}`)}" style="left:${pos(m.ini)}%;width:${pos(m.fin) - pos(m.ini)}%;"><span>${escaparHTML(m.nombre)}${m.horario ? " " + escaparHTML(m.horario) : ""}</span></div>`).join("")}
+          </div>
+          ${mostrarAhora ? `<div class="jornada-ahora" style="left:${pos(minAhora)}%;" title="Ahora"></div>` : ""}
+          <div class="jornada-pistas" style="padding-top:18px;">
+            ${carriles.map(c => `
+              <div class="jornada-carril">
+                <span class="jornada-carril-nombre" title="${escaparAtributo(c.nombre)}">${escaparHTML(c.nombre)}</span>
+                ${repartir(c.items).map(p => `
+                  <div class="jornada-pista">${p.map(c.caja).join("")}</div>`).join("")}
+              </div>`).join("")}
+          </div>
         </div>
       </div>
-      ${sinHora.length ? `
+      ${todoSinHora.length ? `
         <div class="jornada-sinhora" onclick="loadAgenda('${fecha}')"
              title="Escribí la hora en el itinerario de esa reserva, o en Catálogo si el tour sale siempre a la misma">
           <b>Sin hora</b>
-          ${sinHora.map(t => escaparHTML(
-              `${t.tour_codigo}${(t.grupo_operativo && t.grupo_operativo !== "A") ? " " + t.grupo_operativo : ""} ${t.pax}p`
-            )).join(" · ")}
+          ${todoSinHora.join(" · ")}
           <!-- EL CLARO DEL BOSQUE NO LLEVA HORA EN EL CATÁLOGO: la suya cambia cada día
                y se acuerda con el huésped. Este cartel decía «ponele horario en
                Catálogo», que para esos tours es el consejo equivocado —se la pondría a
@@ -2234,10 +2318,197 @@ function lineaDelDia(tours, conflictos, fecha) {
           <span>— escribile la hora en el itinerario de la reserva y se dibuja acá</span>
         </div>` : ""}
       <div class="jornada-leyenda">
-        <span><i style="background:var(--forest);"></i>Asignado</span>
-        <span><i style="background:#8B7B4E;"></i>Falta guía o bote</span>
-        <span><i style="background:#9B2C2C;"></i>Conflicto de horario</span>
+        ${colores.map(c => `<span><i style="background:${c[0]};"></i>${c[1]}</span>`).join("")}
+        ${otros.conHora.some(e => e.clase.includes("jt-supuesta")) ? '<span><i style="background:#999;background-image:repeating-linear-gradient(135deg,rgba(255,255,255,.5) 0 3px,transparent 3px 6px);"></i>Por confirmar / sin hora puesta</span>' : ""}
         ${mostrarAhora ? '<span><i style="background:#B91C1C;border-radius:50%;width:8px;height:8px;"></i>Ahora</span>' : ""}
+      </div>
+    </div>`;
+}
+
+// Lo que la jornada dibuja además de los tours, ya en cajas: cada una con su carril, su
+// hora en minutos, lo que dura, su color y a qué pantalla lleva al tocarla.
+//
+// El WELLNESS SE AGRUPA POR SESIÓN: una clase de yoga con cuatro huéspedes es UNA cosa
+// que pasa a las 7, no cuatro cajas apiladas. El spa no: cada tratamiento es una cabina
+// y una terapeuta.
+function eventosDeLaJornada(extra, fecha) {
+  const min = horaEnMinutos;
+  const conHora = [], sinHora = [];
+  const poner = (e) => (e.ini === null ? sinHora : conHora).push(e);
+
+  (extra.traslados || []).forEach(c => {
+    // Entrada, salida o BT lo decide etiquetaDeCorrida, igual que en Transporte y en la
+    // Agenda: una tercera copia de esa regla es la que acaba diciendo otra cosa.
+    const etiqueta = etiquetaDeCorrida(c);
+    const bt = etiqueta.esBT;
+    const entra = etiqueta.fila === "fila-ent";
+    const flecha = bt ? "⇄" : (entra ? "↓" : "↑");
+    const que = bt ? `BT hab. ${c.punto}` : `${entra ? "Ingreso" : "Salida"} ${c.punto}`;
+    const habs = (c.habitaciones || []).filter(Boolean);
+    poner({
+      carril: "Botes", ini: min(c.hora), dur: 45,
+      clase: bt ? "jt-bt" : (entra ? "jt-entra" : "jt-sale"),
+      nombre: `${flecha} ${bt ? "BT" : c.punto} ${c.pax}p`,
+      detalle: `${c.hora || ""} · ${c.bote_nombre || "sin bote"}`,
+      titulo: `${que} · ${c.hora || "sin hora"} · ${c.pax} pax · Hab. ${habs.join(", ") || "—"}`
+              + `${c.bote_nombre ? " · " + c.bote_nombre : ""}${c.capitan_nombre ? " · " + c.capitan_nombre : ""}`
+              + `${(c.falta || []).length ? " · falta " + c.falta.join(", ") : ""}`,
+      corto: `${que} ${c.pax}p`,
+      onclick: `loadTransporte('${fecha}')`,
+    });
+  });
+
+  const sesiones = {};
+  (extra.spa || []).forEach(c => {
+    const w = c.programa === "WELLNESS";
+    const servicio = c.servicio_nombre || (w ? "Wellness" : "Spa");
+    const porConfirmar = c.estado === "SOLICITADA";
+    if (w) {
+      const k = `${servicio}|${c.hora || ""}|${c.lugar || ""}`;
+      if (!sesiones[k]) {
+        sesiones[k] = {
+          carril: "Wellness", ini: min(c.hora), dur: c.minutos || 60,
+          clase: "jt-wellness", nombre: servicio, habs: [], porConfirmar: false,
+          hora: c.hora, lugar: c.lugar,
+          onclick: `FILTROS.spa.programa='WELLNESS'; loadSpa('${fecha}')`,
+        };
+        poner(sesiones[k]);
+      }
+      sesiones[k].habs.push(c.room_no || "—");
+      sesiones[k].porConfirmar = sesiones[k].porConfirmar || porConfirmar;
+      return;
+    }
+    poner({
+      carril: "Spa", ini: min(c.hora), dur: c.minutos || 60,
+      clase: "jt-spa" + (porConfirmar ? " jt-supuesta" : ""),
+      nombre: `${servicio}`,
+      detalle: `${c.hora || ""} · hab. ${c.room_no || "—"}${c.terapeuta ? " · " + c.terapeuta : ""}`,
+      titulo: `${servicio} · ${c.hora || "sin hora"} · ${c.minutos || "?"}′ · Hab. ${c.room_no || "—"}`
+              + ` · ${c.nombre_huesped || ""}${c.terapeuta ? " · " + c.terapeuta : " · sin terapeuta"}`
+              + `${c.lugar ? " · " + c.lugar : ""}${porConfirmar ? " · POR CONFIRMAR" : ""}`,
+      corto: `Spa hab. ${c.room_no || "—"}`,
+      onclick: `FILTROS.spa.programa='SPA'; loadSpa('${fecha}')`,
+    });
+  });
+  Object.values(sesiones).forEach(s => {
+    s.clase = "jt-wellness" + (s.porConfirmar ? " jt-supuesta" : "");
+    s.detalle = `${s.hora || ""} · ${s.habs.length} hab.${s.lugar ? " · " + s.lugar : ""}`;
+    s.titulo = `${s.nombre} · ${s.hora || "sin hora"} · Hab. ${s.habs.join(", ")}${s.lugar ? " · " + s.lugar : ""}`
+               + `${s.porConfirmar ? " · hay solicitudes por confirmar" : ""}`;
+    s.corto = `${s.nombre} (${s.habs.length} hab.)`;
+  });
+
+  (extra.cenas || []).forEach(c => {
+    poner({
+      carril: "Cenas y especiales", ini: min(c.hora), dur: c.minutos || 120,
+      clase: "jt-cena" + (c.hora_supuesta ? " jt-supuesta" : ""),
+      nombre: `${c.que} · hab. ${c.room_no || "—"}`,
+      detalle: `${c.hora || ""}${c.hora_supuesta ? " (sin hora)" : ""} · ${c.lugar || "sin lugar"}`,
+      titulo: `${c.que} · ${c.hora || "sin hora"}${c.hora_supuesta ? " (no tiene hora puesta: se toma a las 19:00)" : ""}`
+              + ` · Hab. ${c.room_no || "—"} · ${c.huesped || ""} · ${c.lugar || "sin lugar"}`,
+      corto: `${c.que} hab. ${c.room_no || "—"}`,
+      onclick: `loadRestaurantes('${fecha}')`,
+    });
+  });
+  return { conHora, sinHora };
+}
+
+// Una sección del dashboard que se pliega con una flecha. Empieza cerrada —lo pidió el
+// lodge: «para mantenerlo minimizado y cuando se ocupe detalle se despliegue»— y
+// recuerda si se abrió mientras se navega entre días.
+function seccionPlegableDash(id, titulo, resumen, contenido) {
+  const abierta = !!(window._dashPlegables || {})[id];
+  return `
+    <p class="plegable-titulo" onclick="plegarDash('${id}')">
+      <span class="flecha" id="pf-${id}">${abierta ? "▾" : "▸"}</span>${titulo}<small>${resumen}</small>
+    </p>
+    <div id="pc-${id}" style="${abierta ? "" : "display:none;"}">${contenido}</div>`;
+}
+
+function plegarDash(id) {
+  window._dashPlegables = window._dashPlegables || {};
+  const abierta = !window._dashPlegables[id];
+  window._dashPlegables[id] = abierta;
+  const caja = document.getElementById("pc-" + id), flecha = document.getElementById("pf-" + id);
+  if (caja) caja.style.display = abierta ? "" : "none";
+  if (flecha) flecha.textContent = abierta ? "▾" : "▸";
+}
+
+// ---------- EL CALENDARIO DE JORNADAS ----------
+//
+// Lo pidió el lodge: «un calendario desplegable para ver las futuras jornadas». Un mes
+// por vez; cada día dice cuántos entran y salen, cuántas salidas de tour, spa, wellness
+// y cenas privadas hay. Tocar un día abre SU jornada aquí mismo, y el calendario queda
+// abierto para seguir mirando.
+function alternarCalendarioJornadas() {
+  FILTROS.dashboard.calAbierto = !FILTROS.dashboard.calAbierto;
+  const b = document.getElementById("dash-cal-btn");
+  if (b) {
+    b.classList.toggle("btn-primary", FILTROS.dashboard.calAbierto);
+    b.textContent = `📅 Calendario ${FILTROS.dashboard.calAbierto ? "▾" : "▸"}`;
+  }
+  pintarCalendarioJornadas();
+}
+
+async function pintarCalendarioJornadas(mes) {
+  const caja = document.getElementById("dash-calendario");
+  if (!caja) return;
+  if (!FILTROS.dashboard.calAbierto) { caja.innerHTML = ""; return; }
+  const seleccion = FILTROS.dashboard.fecha;
+  mes = mes || FILTROS.dashboard.calMes || seleccion.slice(0, 7);
+  FILTROS.dashboard.calMes = mes;
+  const [y, m] = mes.split("-").map(Number);
+  const dos = (n) => String(n).padStart(2, "0");
+  const desde = `${y}-${dos(m)}-01`;
+  const ultimoDia = new Date(y, m, 0).getDate();
+  const hasta = `${y}-${dos(m)}-${dos(ultimoDia)}`;
+  const mesAntes = m === 1 ? `${y - 1}-12` : `${y}-${dos(m - 1)}`;
+  const mesDespues = m === 12 ? `${y + 1}-01` : `${y}-${dos(m + 1)}`;
+  const nombreMes = new Date(y, m - 1, 1).toLocaleDateString("es-CR", { month: "long", year: "numeric" });
+
+  let dias = null;
+  try {
+    const r = await fetchAuth(`${API}/api/jornadas/calendario?desde=${desde}&hasta=${hasta}`);
+    if (r.ok) dias = (await r.json()).dias;
+  } catch (e) {}
+  // Si mientras cargaba se cerró o se cambió de mes, no se pinta encima.
+  if (!FILTROS.dashboard.calAbierto || FILTROS.dashboard.calMes !== mes) return;
+  if (!dias) { caja.innerHTML = `<p class="empty">No se pudo cargar el calendario.</p>`; return; }
+
+  const hoy = hoyISO();
+  const hueco = (new Date(y, m - 1, 1).getDay() + 6) % 7;   // la semana empieza el lunes
+  const celdas = [];
+  for (let i = 0; i < hueco; i++) celdas.push(`<div class="cal-dia vacio"></div>`);
+  for (let dia = 1; dia <= ultimoDia; dia++) {
+    const f = `${y}-${dos(m)}-${dos(dia)}`;
+    const x = dias[f] || {};
+    const clases = ["cal-dia", f < hoy ? "pasado" : "", f === hoy ? "hoy" : "", f === seleccion ? "sel" : ""].join(" ");
+    const lineas = [];
+    if (x.entran || x.salen) lineas.push(`<span class="cal-ent">↓${x.entran || 0}</span> <span class="cal-sal">↑${x.salen || 0}</span>`);
+    if (x.en_casa) lineas.push(`${x.en_casa} hab · ${x.pax_en_casa} pax`);
+    if (x.tours) lineas.push(`${x.tours} tour${x.tours !== 1 ? "s" : ""}`);
+    const lodge = [x.spa ? `💆${x.spa}` : "", x.wellness ? `🧘${x.wellness}` : "", x.cenas ? `🍽${x.cenas}` : ""].filter(Boolean).join(" ");
+    if (lodge) lineas.push(lodge);
+    const titulo = `${f}: entran ${x.entran || 0}, salen ${x.salen || 0}, en casa ${x.en_casa || 0} hab (${x.pax_en_casa || 0} pax), `
+                 + `${x.tours || 0} salidas de tour, ${x.spa || 0} de spa, ${x.wellness || 0} de wellness, `
+                 + `${x.cenas || 0} cenas privadas, ${x.botes || 0} botes de entrada o salida`;
+    celdas.push(`<div class="${clases}" title="${escaparAtributo(titulo)}" onclick="loadDashboard('${f}')">
+        <div class="cal-num">${dia}</div>
+        ${lineas.map(l => `<div class="cal-ln">${l}</div>`).join("")}
+      </div>`);
+  }
+  caja.innerHTML = `
+    <div style="background:#FBFAF6;border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:4px 0 14px;">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+        <button class="btn" onclick="pintarCalendarioJornadas('${mesAntes}')">‹</button>
+        <strong style="text-transform:capitalize;min-width:150px;text-align:center;">${escaparHTML(nombreMes)}</strong>
+        <button class="btn" onclick="pintarCalendarioJornadas('${mesDespues}')">›</button>
+        <span style="font-size:calc(var(--t-xs) * var(--escala));color:var(--muted);margin-left:6px;">
+          <span class="cal-ent">↓ entran</span> · <span class="cal-sal">↑ salen</span> · 💆 spa · 🧘 wellness · 🍽 cenas privadas · toca un día para ver su jornada</span>
+      </div>
+      <div class="cal-jornadas">
+        ${["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map(n => `<div class="cal-cab">${n}</div>`).join("")}
+        ${celdas.join("")}
       </div>
     </div>`;
 }
