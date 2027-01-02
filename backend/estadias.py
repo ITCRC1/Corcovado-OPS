@@ -1087,6 +1087,11 @@ def avisar(conn):
     # Lo que Opera escribe por reserva y pertenece a la ESTADÍA. Ver unificar_tours.
     unificar_tours(conn)
     unificar_traslados_extra(conn)
+    # Y EL ITINERARIO, que también es de la estadía y no de la reserva. Va después de los
+    # tours porque el documento se pone al día con ellos. Ver itinerario_estadia.unificar:
+    # la unión automática de la noche adicional dejaba dos documentos (hab. 27).
+    import itinerario_estadia
+    itinerario_estadia.unificar(conn)
     return puestos
 
 
@@ -1135,7 +1140,10 @@ def _cerrar_avisos_de_viaje(conn):
 # unir dos filas repetidas, sobrevive la que más lleve: borrar la que tiene el guía
 # asignado obliga a asignarlo otra vez, y nadie se entera de que hay que hacerlo.
 _TRABAJO_A_MANO = ("guia_nombre", "bote_nombre", "capitan_nombre", "ayudante_nombre",
-                   "conf_entrada_sinac")
+                   "conf_entrada_sinac",
+                   # El día del reporte de un tour que recepción movió de día: es la
+                   # marca que impide que la siguiente carga lo devuelva al de la nota.
+                   "fecha_reporte")
 
 
 def _peso_de_recepcion(t):

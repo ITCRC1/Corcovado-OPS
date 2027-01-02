@@ -41,12 +41,18 @@ def _filas_fuera_de_estadia(filas, arr_date, dep_date):
     ini, fin = a_par(arr_date), a_par(dep_date)
     if not ini or not fin:
         return []
+    # UNA ESTADÍA QUE CRUZA EL AÑO —del 30 de diciembre al 5 de enero— tiene el fin
+    # «antes» que el inicio si se compara solo (mes, día). Así todas sus filas salían
+    # «fuera de la estadía», el aviso se ponía en cada carga y no decía nada de verdad
+    # (lo enseñaba la hab. 27). Ahí dentro es «desde el inicio O hasta el fin».
+    cruza = fin < ini
     fuera = []
     for f in filas:
-        clave = _it._clave_orden(f)
+        clave = _it._clave_orden(f)[:2]
         if clave == (0, 0):
             continue
-        if clave < ini or clave > fin:
+        dentro = (clave >= ini or clave <= fin) if cruza else (ini <= clave <= fin)
+        if not dentro:
             fuera.append(f"{f.get('dia')} {' '.join((f.get('actividad') or '').split())}")
     return fuera
 
@@ -780,6 +786,17 @@ def _guardar_tours(cur, r, borrar_si_vacio=True):
 
     asignaciones_previas = {}
     asignaciones_por_tour = {}
+    # LOS QUE RECEPCIÓN MOVIÓ DE DÍA: {(día del reporte, tour): día de recepción}. Mientras
+    # el reporte siga diciendo el mismo día, se respeta el de recepción —el huésped ya lo
+    # tiene en su itinerario y la operación ya lo planeó—. Si el reporte cambia de día,
+    # alguien lo corrigió en Opera y manda el reporte. Lo vio el lodge con el Treenet de
+    # la hab. 27: movido del 1 al 2 de enero, la siguiente carga lo devolvía al 1.
+    movidos = {}
+    for prev in cur.execute(
+        "SELECT fecha, fecha_reporte, tour_codigo FROM tour_asignado "
+        "WHERE conf_no = ? AND fecha_reporte IS NOT NULL AND fecha_reporte <> fecha "
+        "AND IFNULL(origen, 'PDF') <> 'MANUAL'", (r["conf_no"],)).fetchall():
+        movidos.setdefault((prev["fecha_reporte"], prev["tour_codigo"]), []).append(prev["fecha"])
     for prev in cur.execute(
         "SELECT fecha, tour_codigo, guia_nombre, bote_nombre, grupo_operativo, "
         "       pax, pax_editado_a_mano "
@@ -833,6 +850,13 @@ def _guardar_tours(cur, r, borrar_si_vacio=True):
                  f"código no está en el catálogo de tours. Agrégalo desde Catálogo o "
                  f"corrige la nota en Opera."))
             continue
+        # Si recepción lo movió de día y el reporte sigue diciendo el mismo, va el de
+        # recepción (ver `movidos` arriba). Se copia para no tocar lo que trajo la fuente.
+        fecha_reporte = None
+        lista_movidos = movidos.get((a["fecha"], a["tour"]))
+        if lista_movidos:
+            fecha_reporte = a["fecha"]
+            a = dict(a, fecha=lista_movidos.pop(0))
         # Cuánta gente va a este tour. Si la fuente lo dice, se respeta; si no, se
         # asume que va toda la habitación, que es lo que hacía el PDF.
         pax_del_tour = a.get("pax")
@@ -893,10 +917,12 @@ def _guardar_tours(cur, r, borrar_si_vacio=True):
         cur.execute(
             """INSERT INTO tour_asignado
                (conf_no, fecha, tour_codigo, pax, pax_editado_a_mano, conf_entrada_sinac,
-                guia_nombre, bote_nombre, grupo_operativo, es_privado, origen)
-               VALUES (?,?,?,?,?,?,?,?,?,?,'PDF')""",
+                guia_nombre, bote_nombre, grupo_operativo, es_privado, origen,
+                fecha_reporte)
+               VALUES (?,?,?,?,?,?,?,?,?,?,'PDF',?)""",
             (r["conf_no"], a["fecha"], a["tour"], pax_del_tour, pax_a_mano,
-             a.get("conf_entrada"), guia_prev, bote_prev, grupo_prev, es_privado),
+             a.get("conf_entrada"), guia_prev, bote_prev, grupo_prev, es_privado,
+             fecha_reporte),
         )
 
 
@@ -1501,94 +1527,69 @@ def load_batch(batch, fuente_pdf="Arrivals__Detailed.PDF", marcar_ausentes_como_
     # NO se sobrescribe: se conserva y más adelante el sistema avisa si la reserva
     # cambió respecto a lo editado.
     try:
-        import json as _json
-        import itinerario as _itin
+        import estadias as _est
+        import itinerario_estadia as _ie
         # Las canceladas se saltan. Sin esto el itinerario se volvía a escribir aquí
         # justo después de que `_sacar_de_la_operacion` lo borrara, y la reserva caída
         # seguía teniendo su página de bienvenida como si el huésped viniera.
         cancelados = {x["conf_no"] for x in cur.execute(
             "SELECT conf_no FROM reserva WHERE res_status = 'CANCELADA'")}
+        # UN DOCUMENTO POR ESTADÍA, en su ancla. Antes se escribía uno por cada reserva
+        # del lote, y la segunda mitad de una estadía partida volvía a tener el suyo en
+        # cada carga —con los cambios de su paquete, que la pantalla no abría—. Fue lo
+        # que dejó a la hab. 27 sin el Treenet en su itinerario.
+        anclas = []
         for conf_no in confs_del_lote:
             if conf_no in cancelados:
                 continue
-            datos = _itin.datos_de_reserva(conn, conf_no)
-            if not datos:
+            ancla = _est.ancla(conn, conf_no)
+            if ancla not in anclas and ancla not in cancelados:
+                anclas.append(ancla)
+        for conf_no in anclas:
+            # Sin editar se rehace; editado, se le aplica lo que cambió sin pisar lo
+            # escrito (un tour movido de día, uno que pasó a privado, uno nuevo). Ver
+            # itinerario_estadia.poner_al_dia.
+            # Uno que falla —un documento con filas que el sistema no escribió— no deja
+            # sin poner al día a los demás del lote.
+            try:
+                r_it = _ie.poner_al_dia(conn, conf_no)
+            except Exception:
+                import traceback
+                traceback.print_exc()
                 continue
-            filas, _avisos = _itin.construir_itinerario(datos)
-
-            ya = cur.execute(
-                "SELECT editado, filas_json FROM itinerario WHERE conf_no = ?", (conf_no,)
-            ).fetchone()
-            if ya and ya["editado"]:
-                # El itinerario fue editado a mano: no se sobrescribe, pero SÍ se le
-                # ajustan las fechas si la reserva cambió (cambio de habitación, de
-                # check-in/check-out, o de día de un tour). Antes las filas quedaban
-                # con la fecha vieja y el huésped recibía datos incorrectos; y al
-                # "incorporar lo que falta" se duplicaban.
-                guardadas = _json.loads(ya["filas_json"])
-                ajustadas, movidas, faltantes = _itin.reconciliar_itinerario(guardadas, filas)
-
-                if movidas:
-                    # REORDENADAS, porque acaban de cambiarles la fecha. Ajustar el día de
-                    # una fila sin moverla de sitio deja el documento en desorden: un tour
-                    # que pasa del 16 al 18 se sigue imprimiendo entre los del 16. Y esto
-                    # NO lo hace nadie a mano —pasa solo, en cada importación del PDF—,
-                    # así que nadie lo ve hasta que el huésped lee su itinerario.
-                    cur.execute(
-                        "UPDATE itinerario SET filas_json = ?, actualizado_en = datetime('now') "
-                        "WHERE conf_no = ?",
-                        (_json.dumps(_itin.ordenar_filas(ajustadas), ensure_ascii=False),
-                         conf_no))
-
-                avisos_it = []
-                if movidas:
-                    avisos_it.append("Se ajustaron las fechas del itinerario: " + "; ".join(
-                        f"{m['actividad']} {m['de']} → {m['a']}" for m in movidas[:4]) + ".")
-                if faltantes:
-                    avisos_it.append("Falta agregar: " + "; ".join(
-                        f"{f['dia']} {' '.join((f.get('actividad') or '').split())}"
-                        for f in faltantes) + ".")
-                fuera = _filas_fuera_de_estadia(ajustadas, datos.get("arr_date_iso"),
-                                                datos.get("dep_date_iso"))
-                if fuera:
-                    avisos_it.append("Quedaron fuera de la estadía: " + "; ".join(fuera) + ".")
-
-                if avisos_it:
-                    aviso = " ".join(avisos_it) + " Revisar antes de enviarlo al huésped."
-                    cur.execute("UPDATE itinerario SET aviso_cambios = ? WHERE conf_no = ?",
-                                (aviso, conf_no))
-                    info = cur.execute(
-                        "SELECT room_no, nombre_principal, arr_date FROM reserva WHERE conf_no = ?",
-                        (conf_no,)).fetchone()
-                    mensaje = (f"Itinerario por revisar: {info['nombre_principal']} "
-                               f"(hab. {info['room_no']}, {info['arr_date']}) — {aviso}")
-                    existe = cur.execute(
-                        "SELECT 1 FROM alerta WHERE tipo='ITINERARIO_DESACTUALIZADO' "
-                        "AND mensaje=? AND resuelto=0", (mensaje,)).fetchone()
-                    if not existe:
-                        cur.execute(
-                            "INSERT INTO alerta (tipo, referencia_id, mensaje) "
-                            "VALUES ('ITINERARIO_DESACTUALIZADO', NULL, ?)", (mensaje,))
-                else:
-                    cur.execute("UPDATE itinerario SET aviso_cambios = NULL WHERE conf_no = ?",
-                                (conf_no,))
+            if not r_it or not r_it["editado"]:
                 continue
-            cur.execute(
-                """INSERT INTO itinerario (conf_no, nombre_bienvenida, filas_json, editado, actualizado_en)
-                   VALUES (?,?,?,0,datetime('now'))
-                   ON CONFLICT(conf_no) DO UPDATE SET
-                     nombre_bienvenida=excluded.nombre_bienvenida,
-                     filas_json=excluded.filas_json, actualizado_en=datetime('now')""",
-                (conf_no, datos["nombre_bienvenida"],
-                 # Por la misma puerta que todo lo demás. `construir_itinerario` ya las
-                 # devuelve en orden, así que hoy no cambia nada; se pone para que el día
-                 # que eso cambie no haya que acordarse de este sitio.
-                 _json.dumps(_itin.ordenar_filas(filas), ensure_ascii=False)),
-            )
+            avisos_it = [r_it["aviso_nuevo"]] if r_it.get("aviso_nuevo") else []
+            datos = r_it["datos"]
+            fuera = _filas_fuera_de_estadia(r_it["filas"], datos.get("arr_date_iso"),
+                                            datos.get("dep_date_iso"))
+            if fuera:
+                avisos_it.append("Quedaron fuera de la estadía: " + "; ".join(fuera) + ".")
+            if not avisos_it:
+                continue
+            aviso = " ".join(avisos_it)
+            if fuera:
+                cur.execute("UPDATE itinerario SET aviso_cambios = ? WHERE conf_no = ?",
+                            (aviso + " Revisar antes de enviarlo al huésped.", conf_no))
+            info = cur.execute(
+                "SELECT room_no, nombre_principal, arr_date FROM reserva WHERE conf_no = ?",
+                (conf_no,)).fetchone()
+            mensaje = (f"Itinerario por revisar: {info['nombre_principal']} "
+                       f"(hab. {info['room_no']}, {info['arr_date']}) — {aviso}")
+            existe = cur.execute(
+                "SELECT 1 FROM alerta WHERE tipo='ITINERARIO_DESACTUALIZADO' "
+                "AND mensaje=? AND resuelto=0", (mensaje,)).fetchone()
+            if not existe:
+                cur.execute(
+                    "INSERT INTO alerta (tipo, referencia_id, mensaje) "
+                    "VALUES ('ITINERARIO_DESACTUALIZADO', NULL, ?)", (mensaje,))
         conn.commit()
     except Exception:
-        # Si algo falla al armar itinerarios no se pierde la importación de reservas
-        pass
+        # Si algo falla al armar itinerarios no se pierde la importación de reservas.
+        # PERO SE DICE: un itinerario que deja de ponerse al día sin que nadie lo sepa es
+        # justo el fallo que se vino a arreglar aquí.
+        import traceback
+        traceback.print_exc()
 
     # Nota: la publicación del sitio de itinerarios NO se hace aquí. La dispara el
     # endpoint de importación en segundo plano, para que recepción no tenga que

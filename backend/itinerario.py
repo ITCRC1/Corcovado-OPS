@@ -1149,6 +1149,196 @@ def reconciliar_itinerario(filas_guardadas, filas_nuevas):
 
 
 # ---------------------------------------------------------------------------
+# Un itinerario editado a mano que SIGUE a la reserva
+# ---------------------------------------------------------------------------
+#
+# LO REPORTÓ EL LODGE (2027-01-02, hab. 27): «aparece el Treenet arriba y no en el
+# itinerario ni en la previsualización». El tour estaba en la reserva; el documento del
+# huésped no lo decía. Y el 1 de enero decía dos veces la pesca: «Private Sportfishing
+# Tour» y «Sportfishing Tour».
+#
+# Era la misma causa las dos veces. Un itinerario editado a mano se congelaba: cada
+# cambio de tour le AGREGABA la fila nueva y no le quitaba la vieja —pasar la pesca a
+# privada deja las dos—, o solo ponía un aviso —mover el Treenet de día, si la fila no
+# aparecía con el nombre exacto—. Y el sistema no podía hacer más porque no sabía qué
+# filas había escrito él y cuáles recepción.
+#
+# Ahora lo sabe: el itinerario guarda también LO QUE EL SISTEMA GENERÓ la última vez (la
+# «base»). Lo que cambió entre esa base y lo que sale hoy es lo único que se aplica, y se
+# aplica campo por campo: si recepción le cambió la hora a una fila, la hora se queda
+# aunque el tour se mueva de día. Es la mezcla de tres vías de toda la vida, la misma
+# que hace git con un archivo que tocaron dos personas.
+
+CAMPOS_DE_FILA = ("dia", "actividad", "horario", "duracion", "detalles")
+
+
+def _sin_private(texto):
+    t = _normalizar_actividad(texto)
+    return t[len("private "):] if t.startswith("private ") else t
+
+
+def _por_identidad(filas):
+    grupos = {}
+    for f in filas or []:
+        grupos.setdefault(_identidad(f), []).append(f)
+    return grupos
+
+
+def _mezclar_fila(guardada, antes, despues):
+    """La fila de recepción con lo que el sistema cambió y ella no tocó.
+
+    Cada campo que recepción dejó como lo escribió el sistema toma el valor nuevo; el
+    que ella cambió se queda como lo dejó. El nombre tiene una regla más: si recepción
+    le AGREGÓ texto al final («Tree Net Experience — con Andrey»), se cambia el nombre y
+    se conserva lo agregado.
+    """
+    junta = dict(guardada)
+    for campo in CAMPOS_DE_FILA:
+        mio, era, es = (_texto_plano(guardada.get(campo)), _texto_plano(antes.get(campo)),
+                        _texto_plano(despues.get(campo)))
+        if mio == era:
+            junta[campo] = despues.get(campo)
+        elif campo == "actividad" and era and mio.startswith(era) and era != es:
+            junta[campo] = _texto_plano(despues.get(campo)) + mio[len(era):]
+    for k, v in despues.items():
+        if k not in junta:
+            junta[k] = v
+    return junta
+
+
+def _intacta(guardada, antes):
+    return all(_texto_plano(guardada.get(c)) == _texto_plano(antes.get(c))
+               for c in CAMPOS_DE_FILA)
+
+
+def aplicar_cambios(guardadas, base, actuales):
+    """Aplica a un itinerario editado lo que cambió en la reserva desde `base`.
+
+    Devuelve (filas, informe). El informe dice lo que no se pudo hacer solo:
+      'conservadas': filas que ya no corresponden a nada de la reserva pero que
+                     recepción había modificado — no se borran; se avisa.
+
+    LO QUE RECEPCIÓN BORRÓ NO VUELVE. Si quitó la caminata nocturna porque el huésped no
+    va, la caminata sigue en la base y sigue en lo de hoy: no cambió nada, así que no se
+    toca. Solo entra lo que de verdad es nuevo desde la última vez.
+
+    LO QUE SE BORRA SOLO ES LO QUE EL SISTEMA ESCRIBIÓ Y NADIE TOCÓ. Una fila que ya no
+    corresponde a ningún tour se quita si es idéntica a como la generó el sistema; si
+    recepción le cambió algo, se conserva y se avisa. Es la regla de siempre de este
+    módulo —no se borra texto de una persona—, ahora aplicada con la información para
+    saber de quién es cada fila.
+    """
+    base_ids = {_identidad(b) for b in base or []}
+    act_ids = {_identidad(a) for a in actuales or []}
+    quitadas = [b for b in base or [] if _identidad(b) not in act_ids]
+    nuevas = [a for a in actuales or [] if _identidad(a) not in base_ids]
+
+    # CADA QUITADA SE EMPAREJA CON SU NUEVA, si la tiene: es la misma actividad que
+    # cambió. Primero por nombre (un tour movido de día), después el mismo tour en la
+    # otra modalidad el mismo día (la pesca que pasó a privada).
+    #
+    # UN TOUR CAMBIADO POR OTRO NO SE EMPAREJA: la hora que recepción le escribió al
+    # pajareo no es la de la pesca que lo reemplaza. Ese sale y el otro entra.
+    pareja = {}
+    libres = list(nuevas)
+
+    def emparejar(mismo):
+        for q in quitadas:
+            if id(q) in pareja:
+                continue
+            for n in libres:
+                if mismo(q, n):
+                    pareja[id(q)] = n
+                    libres.remove(n)
+                    break
+
+    emparejar(lambda q, n: _normalizar_actividad(q.get("actividad"))
+              == _normalizar_actividad(n.get("actividad")))
+    emparejar(lambda q, n: (q.get("dia") or "").strip().lower()
+              == (n.get("dia") or "").strip().lower()
+              and _sin_private(q.get("actividad")) == _sin_private(n.get("actividad")))
+
+    # Lo que sigue igual en la reserva pero cambió de texto (la hora del catálogo, el
+    # guía externo del Sirena): también se mezcla campo por campo.
+    cambio_de = {}
+    base_g, act_g = _por_identidad(base), _por_identidad(actuales)
+    for clave, antes in base_g.items():
+        despues = act_g.get(clave)
+        if despues:
+            for a, d in zip(antes, despues):
+                if any(_texto_plano(a.get(c)) != _texto_plano(d.get(c)) for c in CAMPOS_DE_FILA):
+                    cambio_de.setdefault(clave, []).append((a, d))
+    quitadas_g = _por_identidad(quitadas)
+
+    salida, conservadas = [], []
+    for g in guardadas or []:
+        clave = _identidad(g)
+        if quitadas_g.get(clave):
+            q = quitadas_g[clave][0]
+            n = pareja.get(id(q))
+            if n is not None:
+                salida.append(_mezclar_fila(g, q, n))
+            elif _intacta(g, q):
+                continue                      # la escribió el sistema y ya no va
+            else:
+                salida.append(g)
+                conservadas.append(g)
+            continue
+        if cambio_de.get(clave):
+            a, d = cambio_de[clave][0]
+            salida.append(_mezclar_fila(g, a, d))
+            continue
+        salida.append(g)
+
+    # Lo nuevo de verdad. Si recepción ya lo había escrito, no se repite.
+    puestas = {_identidad(f) for f in salida}
+    for n in libres:
+        if _identidad(n) not in puestas:
+            salida.append(n)
+            puestas.add(_identidad(n))
+
+    salida, _ = quitar_duplicadas(salida)
+    return ordenar_filas(salida), {"conservadas": conservadas}
+
+
+def poner_al_dia_sin_base(guardadas, actuales):
+    """Lo mismo para un itinerario editado ANTES de que existiera la base.
+
+    Sin base no se sabe qué borró recepción a propósito, así que lo que falta se AGREGA
+    —es lo que hace el botón «incorporar», y se avisa para que lo revise—. Y se quitan
+    las dos clases de fila que seguro sobran, que son justo las de la hab. 27:
+
+      · la misma actividad dos veces el mismo día (ver quitar_duplicadas);
+      · la gemela de otra modalidad: «Sportfishing Tour» al lado de «Private
+        Sportfishing Tour» cuando la reserva solo tiene una de las dos.
+
+    Los días se ajustan como en cada importación (ver reconciliar_itinerario).
+
+    Devuelve (filas, agregadas, quitadas).
+    """
+    ajustadas, _movidas, faltantes = reconciliar_itinerario(guardadas or [], actuales or [])
+    act_ids = {_identidad(a) for a in actuales or []}
+    # Los nombres que la reserva tiene hoy, por día.
+    del_dia = {}
+    for a in actuales or []:
+        del_dia.setdefault((a.get("dia") or "").strip().lower(), set()).add(
+            _normalizar_actividad(a.get("actividad")))
+    quitadas, quedan = [], []
+    for f in ajustadas:
+        if _identidad(f) not in act_ids:
+            nombre = _normalizar_actividad(f.get("actividad"))
+            gemela = _sin_private(nombre) if nombre.startswith("private ") else "private " + nombre
+            if gemela in del_dia.get((f.get("dia") or "").strip().lower(), set()):
+                quitadas.append(f)
+                continue
+        quedan.append(f)
+    puestas = {_identidad(f) for f in quedan}
+    agregadas = [f for f in faltantes if _identidad(f) not in puestas]
+    filas, _ = quitar_duplicadas(quedan + agregadas)
+    return ordenar_filas(filas), agregadas, quitadas
+
+
+# ---------------------------------------------------------------------------
 # La hora que recepción escribió en el itinerario
 # ---------------------------------------------------------------------------
 

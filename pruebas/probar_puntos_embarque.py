@@ -791,7 +791,9 @@ def al_cambiar_el_punto_se_rehace_el_itinerario_del_huesped(c):
                  "y ahora dice Sierpe, como la pantalla de Transporte")
     conn.close()
 
-    # Si el itinerario lo escribio una persona NO se toca, pero se avisa.
+    # EN UN ITINERARIO EDITADO, desde 2027-01-02 (ver itinerario.aplicar_cambios): si
+    # recepción NO tocó el día de llegada, el punto nuevo llega solo —el huésped tiene que
+    # leer el muelle correcto—. Si lo escribió a mano, su texto no se toca y se avisa.
     conn = comun.conexion()
     conn.execute("UPDATE itinerario SET editado = 1 WHERE conf_no = '880001'")
     conn.commit()
@@ -800,8 +802,23 @@ def al_cambiar_el_punto_se_rehace_el_itinerario_del_huesped(c):
     conn = comun.conexion()
     f = dict(conn.execute(
         "SELECT * FROM itinerario WHERE conf_no = '880001'").fetchone())
-    c.cierto("La Hacienda, Sierpe" in f["filas_json"],
-             "lo editado a mano no se reescribe solo")
+    c.cierto("La Hacienda, Sierpe" not in f["filas_json"] and f["editado"] == 1,
+             "editado pero con la llegada intacta: el punto nuevo llega solo")
+
+    filas = json.loads(f["filas_json"])
+    for fila in filas:
+        if "Arrival" in (fila.get("actividad") or ""):
+            fila["detalles"] = "Recepcion: los recogemos en el muelle del hotel vecino."
+    conn.execute("UPDATE itinerario SET filas_json = ? WHERE conf_no = '880001'",
+                 (json.dumps(filas),))
+    conn.commit()
+    conn.close()
+    main.confirmar_transporte("880001", "entrada", "Sierpe", user=USUARIO)
+    conn = comun.conexion()
+    f = dict(conn.execute(
+        "SELECT * FROM itinerario WHERE conf_no = '880001'").fetchone())
+    c.cierto("muelle del hotel vecino" in f["filas_json"],
+             "lo que recepcion escribio en la llegada no se reescribe solo")
     c.cierto(f["aviso_cambios"] and "punto de entrada" in f["aviso_cambios"],
              "pero la pantalla avisa que hay que revisarlo")
     conn.close()

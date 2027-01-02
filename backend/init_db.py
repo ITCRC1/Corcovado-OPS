@@ -316,6 +316,10 @@ COLUMNAS_NUEVAS = [
     ("amenidad_tarea", "oculta", "INTEGER NOT NULL DEFAULT 0"),
     ("tour_asignado", "origen", "TEXT NOT NULL DEFAULT 'PDF'"),
     ("tour_asignado", "pax_editado_a_mano", "INTEGER NOT NULL DEFAULT 0"),
+    # El día del reporte de un tour que recepción movió, y lo que el sistema generó la
+    # última vez en cada itinerario. Ver los comentarios en schema.sql.
+    ("tour_asignado", "fecha_reporte", "TEXT"),
+    ("itinerario", "filas_base_json", "TEXT"),
     # La marca de modificación de Opera, para no reprocesar lo que no cambió.
     ("reserva", "opera_modificado_en", "TEXT"),
     # El punto de embarque que puso recepción a mano. Ver el comentario de las columnas

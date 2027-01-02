@@ -466,6 +466,12 @@ CREATE TABLE IF NOT EXISTS tour_asignado (
     -- desde el reporte. Los agregados a mano desde el itinerario no están en el reporte,
     -- así que sin esta marca desaparecían en la siguiente importación.
     origen TEXT NOT NULL DEFAULT 'PDF',
+    -- El día que dice el REPORTE, cuando recepción movió el tour a otro. Sin esto la
+    -- siguiente sincronización de Opera lo devolvía al día de la nota —lo vio el lodge
+    -- con el Treenet de la hab. 27, movido del 1 al 2 de enero—. Mientras el reporte siga
+    -- diciendo ese mismo día, manda el de recepción; si el reporte cambia de día, manda
+    -- el reporte, porque entonces alguien lo corrigió en Opera. Ver loader._guardar_tours.
+    fecha_reporte TEXT,
     creado_en TEXT DEFAULT (datetime('now'))
 );
 
@@ -1071,6 +1077,11 @@ CREATE TABLE IF NOT EXISTS itinerario (
     editado INTEGER NOT NULL DEFAULT 0,   -- 1 si recepción lo modificó a mano
     idioma TEXT NOT NULL DEFAULT 'en',   -- idioma en que se entrega al huésped
     aviso_cambios TEXT,                   -- si la reserva cambió tras la edición
+    -- Lo que el SISTEMA generó la última vez que se puso al día. Es lo que deja seguir
+    -- a los tours en un itinerario editado a mano sin pisar lo escrito: lo que cambió
+    -- entre esta base y lo que sale hoy es lo único que se aplica. Ver
+    -- itinerario.aplicar_cambios. NULL en los itinerarios anteriores a la columna.
+    filas_base_json TEXT,
     actualizado_en TEXT DEFAULT (datetime('now'))
 );
 

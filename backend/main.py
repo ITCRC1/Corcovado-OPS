@@ -7601,22 +7601,28 @@ def confirmar_transporte(conf_no: str, tipo: str, punto: str,
 def _reflejar_punto_en_itinerario(conn, conf_no, tipo):
     """Pone al día el itinerario del huésped tras cambiarle el punto de embarque.
 
-    Si nadie lo editó a mano se rehace entero y queda exacto. Si sí, NO se toca —ahí hay
-    texto de una persona— pero se avisa en la pantalla de Itinerario: el día de llegada
-    o de salida de ese itinerario quedó diciendo el punto viejo, y lo cambia quien lo
-    escribió. Es la misma regla que ya se aplica al quitar un tour o una cita de spa.
+    Si nadie lo editó a mano se rehace entero y queda exacto. Si está editado pero nadie
+    tocó el día de llegada (o de salida), ese día también se pone al día solo: el huésped
+    tiene que leer el muelle correcto. Si recepción lo escribió a mano, su texto NO se
+    toca y se avisa en la pantalla de Itinerario, como antes.
     """
+    import itinerario_estadia
     conf_no = _est.ancla(conn, conf_no)   # un itinerario por estadía, no por reserva
     fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
     if not fila:
         return "sin itinerario guardado"
-    datos = itin.datos_de_reserva(conn, conf_no)
-    if not datos:
-        return "sin datos"
-    if not dict(fila)["editado"]:
-        filas, _ = itin.construir_itinerario(datos)
-        _guardar_itinerario(conn, conf_no, datos["nombre_bienvenida"], filas, editado=0)
-        return "regenerado"
+    r = itinerario_estadia.poner_al_dia(conn, conf_no)
+    resultado = itinerario_estadia.resultado_para_pantalla(r)
+    if not r or not r["editado"]:
+        return resultado
+    # ¿El día de llegada (o de salida) dice ahora lo que genera el sistema? Si no, queda
+    # texto de recepción con el punto viejo, y eso es lo que hay que revisar.
+    lado = 0 if tipo == "entrada" else -1      # la llegada abre el documento; la salida lo cierra
+    campos = itin.CAMPOS_DE_FILA
+    if r["filas"] and r["actuales"] and all(
+            itin._texto_plano(r["filas"][lado].get(k)) == itin._texto_plano(r["actuales"][lado].get(k))
+            for k in campos):
+        return resultado
     dia = "llegada" if tipo == "entrada" else "salida"
     conn.execute(
         "UPDATE itinerario SET aviso_cambios = ? WHERE conf_no = ?",
@@ -8744,30 +8750,25 @@ def _itinerario_guardado(conn, conf_no):
                         (_est.ancla(conn, conf_no),)).fetchone()
 
 
-def _guardar_itinerario(conn, conf_no, nombre, filas, editado=0, aviso=None, idioma=None):
-    conf_no = _est.ancla(conn, conf_no)
-    # EN SU ORDEN, Y AQUÍ, que es por donde pasan TODOS los guardados: el de recepción, el
-    # de regenerar y el de incorporar lo que la reserva trajo nueva. El documento se
-    # imprime en el orden en que se guardaron las filas, así que una actividad agregada
-    # después salía al final del itinerario entero — una cena privada del 18 impresa
-    # debajo del día de salida, que es el 19. Lo vio el lodge en la hab 22.
-    #
-    # Puesto en el guardado y no en cada pantalla porque es UNA regla: ver
-    # itinerario.ordenar_filas.
-    filas = itin.ordenar_filas(filas or [])
-    if idioma is None:
-        prev = conn.execute("SELECT idioma FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
-        idioma = dict(prev)["idioma"] if prev else "en"
-    conn.execute(
-        """INSERT INTO itinerario (conf_no, nombre_bienvenida, filas_json, editado,
-                                   aviso_cambios, idioma, actualizado_en)
-           VALUES (?,?,?,?,?,?,datetime('now'))
-           ON CONFLICT(conf_no) DO UPDATE SET
-             nombre_bienvenida=excluded.nombre_bienvenida, filas_json=excluded.filas_json,
-             editado=excluded.editado, aviso_cambios=excluded.aviso_cambios,
-             idioma=excluded.idioma, actualizado_en=datetime('now')""",
-        (conf_no, nombre, _json.dumps(filas, ensure_ascii=False), editado, aviso, idioma),
-    )
+def _guardar_itinerario(conn, conf_no, nombre, filas, editado=0, aviso=None, idioma=None,
+                        base=None):
+    # EN SU ORDEN y en el ancla, por una sola puerta: ver itinerario_estadia.guardar. El
+    # documento se imprime en el orden en que se guardaron las filas —una cena privada
+    # del 18 salía debajo del día de salida, el 19; lo vio el lodge en la hab 22—.
+    import itinerario_estadia
+    itinerario_estadia.guardar(conn, conf_no, nombre, filas, editado=editado, aviso=aviso,
+                               idioma=idioma, base=base)
+
+
+def _poner_itinerario_al_dia(conn, conf_no):
+    """Después de cualquier cambio de la reserva: el documento del huésped la sigue.
+
+    Sin editar se rehace; editado, se le aplica solo lo que cambió, sin pisar lo escrito.
+    Ver itinerario_estadia.poner_al_dia. Devuelve la palabra que la pantalla entiende.
+    """
+    import itinerario_estadia
+    return itinerario_estadia.resultado_para_pantalla(
+        itinerario_estadia.poner_al_dia(conn, conf_no))
 
 
 @app.post("/api/tours/agenda")
@@ -8979,47 +8980,17 @@ def quitar_tour(tour_id: int, user: dict = Depends(exige("agenda", "reservas", e
 def _reflejar_tour_en_itinerario(conn, conf_no, quitado=None):
     """Pone al día el itinerario del huésped después de agregarle o quitarle un tour.
 
-    Si nadie lo editó a mano, se rearma completo y queda exacto. Si sí, se le agregan
-    solo las filas que faltan y se conservan las ediciones — que es lo que ya hace el
-    botón "incorporar cambios", reutilizado aquí para que se comporten igual.
+    Si nadie lo editó a mano, se rearma completo y queda exacto. Si sí, se le aplica solo
+    lo que cambió desde la última vez —la fila del tour que entra, o la del que sale si
+    nadie la tocó— y se conserva lo escrito. Ver itinerario.aplicar_cambios.
 
-    Al QUITAR un tour de un itinerario editado no se borra nada solo: no hay forma
-    segura de saber cuál de las filas escritas a mano corresponde al tour, y borrar la
-    equivocada le quita al huésped algo que sí va a hacer. Se avisa y decide recepción,
-    que es lo mismo que el sistema ya hace cuando el reporte cambia.
+    ANTES, al quitar un tour de un itinerario editado no se borraba nada y solo se
+    avisaba, porque no había forma de saber qué fila había escrito el sistema. Ahora la
+    hay (la base), y lo que se borra solo es la fila idéntica a la que generó el sistema;
+    si recepción la había cambiado, se queda y se avisa, como antes. `quitado` ya no
+    hace falta para decidir nada: se deja por los que lo llaman.
     """
-    conf_no = _est.ancla(conn, conf_no)   # un itinerario por estadía, no por reserva
-    fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
-    datos = itin.datos_de_reserva(conn, conf_no)
-    if not datos:
-        return "sin datos"
-    if not fila:
-        # Todavía no existe: se crea entero, ya con el tour nuevo dentro.
-        filas, _ = itin.construir_itinerario(datos)
-        _guardar_itinerario(conn, conf_no, datos["nombre_bienvenida"], filas, editado=0)
-        return "creado"
-
-    d = dict(fila)
-    actuales, _ = itin.construir_itinerario(datos)
-    if not d["editado"]:
-        _guardar_itinerario(conn, conf_no, datos["nombre_bienvenida"], actuales, editado=0)
-        return "regenerado"
-
-    guardadas = _json.loads(d["filas_json"])
-    if quitado:
-        aviso = (f"Se quitó {quitado} de esta reserva, pero el itinerario fue editado a "
-                 f"mano y no se pudo ajustar solo. Quita esa fila antes de enviarlo.")
-        conn.execute("UPDATE itinerario SET aviso_cambios = ? WHERE conf_no = ?",
-                     (aviso, conf_no))
-        return "requiere revisión manual"
-
-    faltantes = itin.detectar_faltantes(guardadas, actuales)
-    if not faltantes:
-        return "sin cambios"
-    combinadas = itin.incorporar_faltantes(guardadas, faltantes)
-    _guardar_itinerario(conn, conf_no, d["nombre_bienvenida"], combinadas,
-                        editado=1, aviso=None)
-    return "agregado al editado"
+    return _poner_itinerario_al_dia(conn, conf_no)
 
 
 @app.post("/api/tours/agenda/{tour_id}/fecha")
@@ -9074,7 +9045,17 @@ def cambiar_fecha_tour(tour_id: int, fecha: str, user: dict = Depends(exige("age
         conn.close()
         return {"status": "ok", "sin_cambios": True}
 
-    conn.execute("UPDATE tour_asignado SET fecha = ? WHERE id = ?", (fecha, tour_id))
+    # EL DÍA QUE DECÍA EL REPORTE SE GUARDA, la primera vez que se mueve. Sin esto la
+    # siguiente sincronización de Opera devolvía el tour al día de la nota —el Treenet de
+    # la hab. 27 volvía del 2 al 1 de enero— y recepción no se enteraba. Si se mueve otra
+    # vez, el del reporte sigue siendo el primero. Los agregados a mano no vienen de
+    # ningún reporte: el cargador ya no los toca. Ver loader._guardar_tours.
+    conn.execute(
+        """UPDATE tour_asignado
+              SET fecha = ?,
+                  fecha_reporte = CASE WHEN IFNULL(origen, 'PDF') = 'MANUAL' THEN NULL
+                                       ELSE COALESCE(fecha_reporte, ?) END
+            WHERE id = ?""", (fecha, fecha_anterior, tour_id))
 
     # La entrada al SINAC va atada al tour y a su fecha: si el tour se mueve, la
     # entrada también, y con ella el plazo de compra de 15 días.
@@ -9124,52 +9105,16 @@ def cambiar_fecha_tour(tour_id: int, fecha: str, user: dict = Depends(exige("age
 
 def _actualizar_itinerario_por_fecha(conn, conf_no, tour_codigo, fecha_vieja, fecha_nueva):
     """Mueve la fila del itinerario que corresponde a ese tour a la fecha nueva,
-    conservando cualquier texto que recepción haya ajustado a mano."""
-    conf_no = _est.ancla(conn, conf_no)   # un itinerario por estadía, no por reserva
-    fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
-    if not fila:
-        return "sin itinerario"
-    d = dict(fila)
-    filas = _json.loads(d["filas_json"])
+    conservando cualquier texto que recepción haya ajustado a mano.
 
-    import catalogo_itinerario as cat
-    nombre_en = cat.texto_tour(tour_codigo)["nombre"].replace("\n", " ").strip().lower()
-    dia_viejo = itin._fecha_larga(fecha_vieja).lower()
-    dia_nuevo = itin._fecha_larga(fecha_nueva)
-
-    movida = False
-    for f in filas:
-        actividad = " ".join((f.get("actividad") or "").split()).lower()
-        if (f.get("dia") or "").strip().lower() != dia_viejo:
-            continue
-        # Coincidencia flexible: recepción puede haberle agregado texto al nombre
-        # (ej. "Scuba Diving — SALIDA ESPECIAL"), y aun así es el mismo tour.
-        if actividad == nombre_en or nombre_en in actividad or actividad.startswith(nombre_en[:14]):
-            f["dia"] = dia_nuevo
-            movida = True
-            break
-
-    if movida:
-        filas = itin.incorporar_faltantes(filas, [])   # reordena por fecha
-        _guardar_itinerario(conn, conf_no, d["nombre_bienvenida"], filas,
-                            editado=d["editado"], aviso=None)
-        return "actualizado"
-
-    # No se encontró la fila (itinerario editado con otro texto): se avisa
-    if d["editado"]:
-        aviso = (f"El tour {tour_codigo} se movió del {fecha_vieja} al {fecha_nueva}, "
-                 f"pero el itinerario fue editado a mano y no se pudo ajustar solo. "
-                 f"Revísalo antes de enviarlo.")
-        conn.execute("UPDATE itinerario SET aviso_cambios = ? WHERE conf_no = ?", (aviso, conf_no))
-        return "requiere revisión manual"
-
-    # Si no está editado se rearma completo
-    datos = itin.datos_de_reserva(conn, conf_no)
-    if datos:
-        nuevas, _ = itin.construir_itinerario(datos)
-        _guardar_itinerario(conn, conf_no, datos["nombre_bienvenida"], nuevas, editado=0)
-        return "regenerado"
-    return "sin cambios"
+    ANTES BUSCABA LA FILA POR EL NOMBRE del archivo de textos, y se equivocaba de dos
+    maneras: con el nombre que el lodge puso en el Catálogo no la encontraba —y entonces
+    solo avisaba, y el tour se quedaba en el día viejo del documento—, y con los 14
+    primeros caracteres «Hike in Corcov» podía mover el Sirena en vez del PNC. Ahora la
+    fila se reconoce por lo que el sistema generó la última vez (ver
+    itinerario.aplicar_cambios), que es exactamente el texto que tiene ese tour.
+    """
+    return _poner_itinerario_al_dia(conn, conf_no)
 
 
 @app.get("/api/reservas/{conf_no}/itinerario")
@@ -9180,38 +9125,40 @@ def obtener_itinerario(conf_no: str, user: dict = Depends(exige("reservas"))):
     de la estadía entera: es uno solo, y abrirlo por cualquiera de las dos habitaciones
     tiene que enseñar lo mismo.
     """
+    import itinerario_estadia
     conn = get_connection()
-    conf_no = _est.ancla(conn, conf_no)
-    fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
-    datos = itin.datos_de_reserva(conn, conf_no)
-    if not datos:
+    # PUESTO AL DÍA AL ABRIRLO. Sin editar, es lo que sale de la reserva hoy —antes se
+    # servía lo guardado, y podía ir atrasado—; editado, se le aplica lo que cambió sin
+    # pisar lo escrito. Ver itinerario_estadia.poner_al_dia.
+    r = itinerario_estadia.poner_al_dia(conn, conf_no)
+    if not r:
         conn.close()
         raise HTTPException(status_code=404, detail="Reserva no encontrada")
-
-    filas_auto, avisos = itin.construir_itinerario(datos)
-
-    if fila:
-        d = dict(fila)
-        filas = _json.loads(d["filas_json"])
-        editado = bool(d["editado"])
-        aviso_cambios = d["aviso_cambios"]
-        # Si recepción ya lo editó, se compara contra lo que saldría hoy para avisar
-        # si la reserva cambió después (ej. se agregó un tour en el PDF actualizado).
-        if editado:
-            dias_actuales = {f["dia"] + "|" + f["actividad"] for f in filas}
-            nuevos = [f for f in filas_auto if f["dia"] + "|" + f["actividad"] not in dias_actuales]
-            if nuevos:
-                aviso_cambios = ("La reserva cambió después de editar el itinerario. "
-                                 "No está incluido: "
-                                 + "; ".join(f"{f['dia']} {f['actividad']}".replace("\n", " ") for f in nuevos))
-            else:
-                aviso_cambios = None
-            conn.execute("UPDATE itinerario SET aviso_cambios = ? WHERE conf_no = ?", (aviso_cambios, conf_no))
-            conn.commit()
-    else:
-        filas, editado, aviso_cambios = filas_auto, False, None
-        _guardar_itinerario(conn, conf_no, datos["nombre_bienvenida"], filas)
-        conn.commit()
+    conf_no, datos, avisos = r["conf_no"], r["datos"], r["avisos"]
+    filas, editado = r["filas"], r["editado"]
+    fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
+    aviso_cambios = r["aviso"]
+    if editado:
+        # Lo que la reserva tiene y el documento no dice. Con la puesta al día, lo único
+        # que puede faltar es lo que recepción QUITÓ a propósito (o, en un documento
+        # anterior a la base, lo que todavía no se ha revisado); se sigue diciendo para
+        # que quien lo mande sepa que no va.
+        #
+        # El aviso viejo de este mismo tipo se reemplaza por el de hoy; los demás (los de
+        # la puesta al día, el del punto de embarque) se quedan hasta que recepción lo
+        # guarde.
+        PREFIJO = "La reserva cambió después de editar el itinerario."
+        if aviso_cambios and aviso_cambios.startswith(PREFIJO):
+            aviso_cambios = None
+        nuevos = itin.detectar_faltantes(filas, r["actuales"])
+        if nuevos:
+            falta = (PREFIJO + " No está incluido: "
+                     + "; ".join(f"{f['dia']} {f['actividad']}".replace("\n", " ") for f in nuevos))
+            aviso_cambios = f"{aviso_cambios} {falta}" if aviso_cambios else falta
+        if aviso_cambios != (dict(fila)["aviso_cambios"] if fila else None):
+            conn.execute("UPDATE itinerario SET aviso_cambios = ? WHERE conf_no = ?",
+                         (aviso_cambios, conf_no))
+    conn.commit()
 
     # La estadía y los tours que la reserva YA tiene. Van aquí para que el botón de
     # agregar un tour pueda acotar el selector de fecha y no ofrecer uno repetido, sin
@@ -9292,8 +9239,9 @@ def incorporar_cambios_itinerario(conf_no: str, user: dict = Depends(exige("rese
     actuales, _ = itin.construir_itinerario(datos)
     faltantes = itin.detectar_faltantes(guardadas, actuales)
     combinadas = itin.incorporar_faltantes(guardadas, faltantes)
+    # La base pasa a ser lo de hoy: lo incorporado ya está revisado por recepción.
     _guardar_itinerario(conn, conf_no, dict(fila)["nombre_bienvenida"], combinadas,
-                        editado=1, aviso=None)
+                        editado=1, aviso=None, base=actuales)
     conn.execute("UPDATE alerta SET resuelto = 1 WHERE tipo='ITINERARIO_DESACTUALIZADO' "
                  "AND mensaje LIKE ?", (f"%{conf_no}%",))
     conn.commit()
@@ -9303,19 +9251,17 @@ def incorporar_cambios_itinerario(conf_no: str, user: dict = Depends(exige("rese
 
 @app.get("/api/reservas/{conf_no}/itinerario/pdf")
 def descargar_itinerario(conf_no: str, user: dict = Depends(exige("reservas"))):
+    import itinerario_estadia
     conn = get_connection()
-    conf_no = _est.ancla(conn, conf_no)   # un PDF por estadía, no por reserva
-    fila = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?", (conf_no,)).fetchone()
-    datos = itin.datos_de_reserva(conn, conf_no)
+    # Un PDF por estadía, y PUESTO AL DÍA: el mismo documento que enseña la pantalla.
+    r = itinerario_estadia.poner_al_dia(conn, conf_no)
+    conn.commit()
     conn.close()
-    if not datos:
+    if not r:
         raise HTTPException(status_code=404, detail="Reserva no encontrada")
-    if fila:
-        d = dict(fila)
-        buf = itin.generar_pdf_de_filas(d["nombre_bienvenida"] or datos["nombre_bienvenida"],
-                                        _json.loads(d["filas_json"]), d.get("idioma") or "en")
-    else:
-        buf = itin.generar_pdf(datos)
+    conf_no, datos = r["conf_no"], r["datos"]
+    buf = itin.generar_pdf_de_filas(r["nombre"] or datos["nombre_bienvenida"],
+                                    r["filas"], r["idioma"] or "en")
     nombre = (datos["nombre_bienvenida"] or conf_no).replace(" ", "_").replace("&", "y")
     return Response(content=buf.getvalue(), media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="Itinerary_{nombre}.pdf"'})
@@ -9377,18 +9323,16 @@ def _pagina_huesped(room_no: str):
         # EL QR DE LA 8 ENSEÑA LA ESTADÍA ENTERA, no solo la mitad que se vive ahí. El
         # huésped que se mudó escanea el código de su cuarto nuevo y tiene que seguir
         # viendo sus tours de los primeros días y su día de salida. Ver estadias.py.
-        it = conn.execute("SELECT * FROM itinerario WHERE conf_no = ?",
-                          (_est.ancla(conn, reserva["conf_no"]),)).fetchone()
-        if it:
-            d = dict(it)
-            filas = _json.loads(d["filas_json"])
-            nombre = d["nombre_bienvenida"] or ""
-            idioma_pag = d.get("idioma") or "en"
-        else:
-            datos = itin.datos_de_reserva(conn, reserva["conf_no"])
-            if datos:
-                filas, _ = itin.construir_itinerario(datos)
-                nombre = datos["nombre_bienvenida"]
+        #
+        # Y AL DÍA, sin escribir nada: es una página que cualquiera abre, y no tiene por
+        # qué tocar la base. Ver itinerario_estadia.poner_al_dia.
+        import itinerario_estadia
+        r_it = itinerario_estadia.poner_al_dia(conn, reserva["conf_no"],
+                                               guardar_cambios=False)
+        if r_it:
+            filas = r_it["filas"]
+            nombre = r_it["nombre"] or ""
+            idioma_pag = r_it["idioma"] or "en"
     # Los restaurantes se calculan aquí mismo, así el huésped ve la distribución
     # vigente aunque haya cambiado hoy. Por eso no van en el PDF impreso.
     comidas = pub.comidas_de(conn, reserva, idioma_pag) if reserva else None

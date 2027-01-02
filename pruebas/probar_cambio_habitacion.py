@@ -937,9 +937,15 @@ def el_itinerario_vive_en_la_primera_reserva(c):
         c.igual(est.ancla(conn, A), A, "y la de la primera es ella misma")
         c.igual(est.cadena_de(conn, B), [A, B], "la cadena sale en orden desde cualquiera")
 
+    # Desde 2027-01-02 buena parte de esos caminos pasa por itinerario_estadia (guardar y
+    # poner_al_dia), que resuelve el ancla una vez para todos. Se cuentan los dos sitios.
     fuente = _fuente()
-    c.cierto(fuente.count("_est.ancla(conn,") >= 6,
+    with open(os.path.join(RAIZ, "backend", "itinerario_estadia.py"), encoding="utf-8") as f:
+        fuente_ie = f.read()
+    c.cierto(fuente.count("_est.ancla(conn,") + fuente_ie.count("est.ancla(conn,") >= 6,
              "los caminos del itinerario resuelven el ancla antes de leer o escribir")
+    c.cierto("est.ancla(conn, conf_no)" in fuente_ie.split("def guardar(")[1].split("\ndef ")[0],
+             "y la unica puerta de escritura lo resuelve antes de guardar")
 
 
 def deshacerlo_devuelve_cada_reserva_a_lo_suyo(c):
